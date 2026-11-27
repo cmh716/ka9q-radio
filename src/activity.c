@@ -524,6 +524,7 @@ static int audit_refused(int64_t now,double secs){
 static bool audit_waiting(int64_t now,bool listed_only){
   for(int k = 0; k < Nwatch; k++)
     if(!(listed_only && Watch[k].unlisted) && Watch[k].refused != 0 && !Watch[k].done
+       && !(Watch[k].asked != 0 && (double)(now - Watch[k].asked) / BILLION < Audit_life) // (holding a channel already: not waiting)
        && (double)(now - Watch[k].refused) / BILLION < 10 && now >= Watch[k].rest_until)
       return true;
   return false;
@@ -628,6 +629,7 @@ static void audit(double f,int64_t now){
 	fprintf(stderr,"audit: %.5f MHz (in no list) gives its channel to %.5f MHz\n",u->freq * 1e-6,w->freq * 1e-6);
     }
     w->opened = now;
+    w->refused = 0; // (a channel now: no longer waiting)
     if(Verbose)
       fprintf(stderr,"audit: %.5f MHz heard: a channel\n",w->freq * 1e-6);
   }
