@@ -518,11 +518,12 @@ static int audit_refused(int64_t now,double secs){
       n++;
   return n;
 }
-// A listed frequency waiting (refused lately): what ends another's turn.
-// An unlisted one waiting doesn't: they have spare channels only
-static bool audit_waiting(int64_t now){
+// A frequency waiting (refused lately): what ends another's turn. A listed
+// one's turn ends only for a listed waiter (the unlisted have spare
+// channels only); an unlisted one's for any
+static bool audit_waiting(int64_t now,bool listed_only){
   for(int k = 0; k < Nwatch; k++)
-    if(!Watch[k].unlisted && Watch[k].refused != 0 && !Watch[k].done
+    if(!(listed_only && Watch[k].unlisted) && Watch[k].refused != 0 && !Watch[k].done
        && (double)(now - Watch[k].refused) / BILLION < 10 && now >= Watch[k].rest_until)
       return true;
   return false;
@@ -597,7 +598,7 @@ static void audit(double f,int64_t now){
     return; // its turn was had: others first
   bool const live = w->asked != 0 && (double)(now - w->asked) / BILLION < Audit_life;
   if(live && (double)(now - w->opened) / BILLION >= Audit_turn){
-    if(audit_waiting(now)){
+    if(audit_waiting(now,!w->unlisted)){
       // Its turn is over, and others are waiting: its channel goes now, and it rests
       audit_close(w);
       w->rest_until = now + (int64_t)(Audit_rest * BILLION);
@@ -645,8 +646,10 @@ static void audit(double f,int64_t now){
 }
 
 // In a results line, the transmissions that say nothing of a tone or mode:
-// its heard column's "carrier xN" and "noise xN"
-static long no_evidence(char const *line){
+// its heard column's "carrier xN" and "noise xN"; with legacy_none, "none
+// xN" too (untoned, from before voice detection: no basis for an unlisted
+// frequency's proposal, which needs voice)
+static long no_evidence(char const *line,bool legacy_none){
   long n = 0;
   for(char const *p = line; (p = strstr(p," x")) != NULL; p += 2){
     // the label before " xN": from the last '"' or "; " before p
@@ -654,7 +657,8 @@ static long no_evidence(char const *line){
     while(start > line && start[-1] != '"' && !(start[-1] == ' ' && start - 1 > line && start[-2] == ';'))
       start--;
     size_t const len = (size_t)(p - start);
-    if((len == 7 && strncmp(start,"carrier",7) == 0) || (len == 5 && strncmp(start,"noise",5) == 0))
+    if((len == 7 && strncmp(start,"carrier",7) == 0) || (len == 5 && strncmp(start,"noise",5) == 0)
+       || (legacy_none && len == 4 && strncmp(start,"none",4) == 0))
       n += strtol(p + 2,NULL,10);
   }
   return n;
@@ -679,8 +683,9 @@ static void audit_read_results(void){
     // (transmissions that say something: carriers and noise, tone-survey's
     // "carrier" and "noise" in its heard column, left out, so a frequency
     // isn't retired before anyone has been heard)
-    long n = strtol(end + 1,NULL,10);
-    n -= no_evidence(line);
+    long const all = strtol(end + 1,NULL,10);
+    long const n = all - no_evidence(line,false);  // a listed frequency's
+    long const n_unlisted = all - no_evidence(line,true);
     double const f = mhz * 1e6;
     int lo = 0,hi = Nwatch;
     while(lo < hi){
@@ -691,7 +696,7 @@ static void audit_read_results(void){
 	hi = mid;
     }
     for(int k = lo; k < Nwatch && Watch[k].freq <= f + 100; k++)
-      if(n >= Audit_enough && !Watch[k].done){
+      if((Watch[k].unlisted ? n_unlisted : n) >= Audit_enough && !Watch[k].done){
 	Watch[k].done = true;
 	done++;
 	if(Watch[k].asked != 0 && (double)(now - Watch[k].asked) / BILLION < Audit_life){

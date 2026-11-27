@@ -236,7 +236,7 @@ def in_profile(profiles, profile):
 
 
 RECEIVE_FIELDS = ('RX MHz', 'RX Mode', 'RX Squelch Type', 'RX Squelch Value', 'RX DCS Polarity', 'P25 NAC',
-                  'DMR Color Code', 'NXDN RAN')
+                  'DMR Color Code', 'DMR Timeslot', 'NXDN RAN')  # (what the export makes the receiver's filter of)
 
 
 def confirmed_on_air(r):
@@ -262,8 +262,8 @@ def confirmed_on_air(r):
             if w.split()[0] != word:
                 continue
             heard = re.match(r'P25 NAC ([0-9A-F]{3})', w)
-            if nac and heard and heard.group(1) != nac:
-                continue  # (another NAC: the listing's filter would leave it out)
+            if nac and (heard is None or heard.group(1) != nac):
+                continue  # (a NAC listed: only hits naming that one confirm it; another, or none decoded, don't)
             n += k
         what = mode + (f' NAC {nac}' if nac else '')
     if n >= survey.ENOUGH and n >= survey.SHARE * total:

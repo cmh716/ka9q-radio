@@ -338,5 +338,11 @@ check((cat / 'master.csv').read_text() == before, 'an approval for settings sinc
 rows = quiet(freqs.review, s)
 check(all(r['Decision'] == '' for r in rows if r['Name'] == 'Silent'), 'a typed decision not carried to a different proposal')
 
+# A listed NAC confirmed only by hits naming it; the timeslot among the receive settings
+def p25(heard):
+    return freqs.confirmed_on_air({'RX Mode': 'P25', 'P25 NAC': '293', 'Heard': heard})
+check(p25('P25 TG 1 x15') is None and p25('P25 (no voice) x15') is None, 'a listed NAC: hits naming none don\'t confirm it')
+check(p25('P25 NAC 293 (no voice) x15') is not None, 'a listed NAC: hits naming it do')
+check('DMR Timeslot' in freqs.RECEIVE_FIELDS, 'the DMR timeslot guards an approval')
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
