@@ -48,13 +48,18 @@ for ident, name, mhz, kind, value in (('m1', 'Wrong tone', '453.475000', 'DCS', 
                                        ('m2', 'Silent', '453.900000', 'Carrier', ''),
                                        ('m3', 'On a trunk', '463.300000', 'Carrier', ''),
                                        ('m4', 'Off the air', '456.000000', 'CTCSS', '100.0'),
-                                       ('m5', 'Switched off', '456.500000', 'CTCSS', '88.5')):
+                                       ('m5', 'Switched off', '456.500000', 'CTCSS', '88.5'),
+                                       ('m6', 'Other NAC', '457.000000', 'Digital', ''),
+                                       ('m7', 'Comma profiles', '457.500000', 'CTCSS', '88.5'),
+                                       ('m8', 'Star profile', '458.000000', 'CTCSS', '88.5')):
     r = dict.fromkeys(catalog.FIELDS, '')
     r.update({'ID': ident, 'Name': name, 'RX MHz': mhz, 'RX Mode': 'FMN', 'RX Squelch Type': kind,
               'RX Squelch Value': value, 'RX DCS Polarity': 'Normal' if kind == 'DCS' else '',
               'Service': 'Ham' if ident == 'm2' else 'Fire-Tac', 'Group': 'ham' if ident == 'm2' else 'fire-tac',
               'Receive Only': 'yes', 'Operation': 'Unknown',
-              'Profiles': '' if ident in ('m4', 'm5') else 'uhf'})
+              'Profiles': {'m4': '', 'm5': '', 'm6': '', 'm7': 'vhf,uhf', 'm8': '*'}.get(ident, 'uhf')})
+    if ident == 'm6':
+        r.update({'RX Mode': 'P25', 'P25 NAC': '293'})
     rows.append(catalog.upgrade(r))
 catalog.write_csv(cat / 'master.csv', catalog.FIELDS, rows)
 catalog.write_csv(cat / 'ignored.csv', catalog.FIELDS, [])
@@ -69,6 +74,10 @@ with open(downloads / 'County.csv', 'w', newline='') as f:
     w.writerow(['424.300000', '', '', 'County', 'Trunked', 'Trunk', '', '', 'P25', 'FB', 'Law Dispatch'])
     w.writerow(['463.300000', '', '', 'SaiaNet', 'Site 008', '', '', '', 'DMR', '', 'TRS'])          # a trunked site, in the county list
     w.writerow(['463.300000', '', '', 'Town', 'Town Fire Tac', 'Fire Tac', '', '', 'FMN', 'FB', 'Fire-Tac'])  # sharing it
+    w.writerow(['464.400000', '', '', 'SaiaNet', 'Site 009', '', '', '', 'DMR', '', 'TRS'])          # a trunked site, not in Master
+    w.writerow(['464.400000', '', '', 'Town', 'Town Works', 'Works B', '', '', 'FMN', 'FB', 'Public Works'])
+    w.writerow(['465.500000', '', '', 'SaiaNet', 'Site 010', '', '', '', 'DMR', '', 'TRS'])          # a site...
+    w.writerow(['465.500600', '', '', 'Town', 'Town Parks', 'Parks C', '', '', 'FMN', 'FB', 'Public Works'])  # ...a listing 600 Hz off
 with open(downloads / 'sites' / 'trs_sites_1.csv', 'w', newline='') as f:
     f.write('Site Dec,Site Hex,Description,County Name,Lat,Lon,Range,Frequencies\n001,1,"Site","County",43,-78,10,424.300000c\n')
 # The evidence: two days watched; transmissions on each heard one
@@ -76,7 +85,7 @@ log = d / 'activity.csv'
 with open(log, 'w', newline='') as f:
     w = csv.writer(f)
     w.writerow(['start', 'end', 'frequency_mhz', 'channel_mhz', 'width_khz', 'seconds', 'db_over_floor', 'dbfs', 'known', 'mode_guess'])
-    for mhz in (453.475, 460.1, 461.2, 424.3, 463.3, 456.0, 456.5):
+    for mhz in (453.475, 460.1, 461.2, 424.3, 463.3, 456.0, 456.5, 457.0, 457.5, 458.0, 464.4, 465.501):
         stamp = '2026-11-25 10:00:00Z'
         w.writerow([stamp, stamp, f'{mhz:.4f}', f'{mhz:.5f}', '12.5', 3, 20, -90, '', ''])
     for k in range(100):  # in no list, busy (40 a day), irregular: audited by activity -U
@@ -98,6 +107,11 @@ with open(tones, 'w', newline='') as f:
     w.writerow(['455.50000', '30', '', '', '127.3 PL', '127.3 PL x30'])
     w.writerow(['456.00000', '20', '', '', '100.0 PL', '100.0 PL x20'])
     w.writerow(['456.50000', '20', '', '', '88.5 PL', '88.5 PL x20'])
+    w.writerow(['457.00000', '15', '', '', 'P25 NAC 469 (no voice)', 'P25 NAC 469 (no voice) x15'])
+    w.writerow(['457.50000', '20', '', '', '88.5 PL', '88.5 PL x20'])
+    w.writerow(['458.00000', '20', '', '', '88.5 PL', '88.5 PL x20'])
+    w.writerow(['464.40000', '30', '', '', 'DMR TG 3', 'DMR TG 3 x30'])
+    w.writerow(['465.50100', '30', '', '', 'DMR TG 4', 'DMR TG 4 x30'])
     w.writerow(['463.30000', '40', '', '', 'DMR TG 9', 'DMR TG 9 x40'])
 conf = d / 'freqs.conf'
 conf.write_text(f'[freqs]\ncatalog = {cat}\ndownloads = {downloads}\nsites = {downloads / "sites"}\n'
@@ -113,10 +127,23 @@ check(by.get('Twn PD', {}).get('Proposal') == 'Add as DMR (listed FMN)', 'a down
 check('Quiet' not in by and 'Trunk' not in by, 'neither the unheard nor a trunked system\'s channel proposed')
 check(by.get('Off the air', {}).get('Proposal') == 'Put on the air (uhf profile)' and by.get('Switched off', {}).get('Proposal', '').startswith('Put on the air'),
       'catalog channels off the air, heard as listed: proposed for the profile')
+check('Other NAC' not in by, 'a P25 listing with a NAC, heard with another: not confirmed')
+check('Comma profiles' not in by and 'Star profile' not in by, 'in the profile by the export\'s rule (commas, *): not proposed')
+check('Works B' not in by, "a county list's TRS row away from Master: a listing sharing it not added")
+check('Parks C' not in by, 'a listing 600 Hz from a trunked site: its evidence not taken for its own')
 check('On a trunk' not in by, "a catalog channel on a trunked site's frequency: the system's DMR not taken for its own")
 check('Fire Tac' not in by and not any(n.startswith('Site 008') for n in by), "a county list's TRS row: neither it nor a listing sharing it added")
 check(by.get('Unknown 455.50000', {}).get('Proposal') == 'Add (in no list) with 127.3 PL',
       'a busy frequency in no list, measured: added under a placeholder')
+
+# The unlisted proposal's key unchanged by more traffic
+key_before = by['Unknown 455.50000']['Key']
+with open(log, 'a', newline='') as f:
+    w = csv.writer(f)
+    for k in range(5):
+        w.writerow([f'2026-11-26 0{k}:00:00Z', f'2026-11-26 0{k}:00:04Z', '455.5000', '455.50000', '12.5', 4, 20, -90, '', 'narrow'])
+by = {r['Name']: r for r in quiet(freqs.review, s)}
+check(by['Unknown 455.50000']['Key'] == key_before, 'more traffic: the unlisted proposal keeps its key (and its decision)')
 
 # Approve the change and the tone add; reject the DMR add; leave the removal
 sheet = cat / 'review.csv'
@@ -277,5 +304,39 @@ check(verdict('carrier x30', voice_only=True) is None and verdict('noise x30') i
 check(verdict('voice x12; carrier x40') is not None, 'a listed untoned channel: its voice counts, carriers between it no evidence against')
 check(verdict('127.3 PL x10; noise x40') is not None and verdict('127.3 PL x10; noise x40')[0].startswith('Add with 127.3 PL'),
       'a tone among noise: the noise no evidence against it')
+# Legacy "none" out of an unlisted verdict: the tone heard more than voice wins
+v = verdict('voice x10; none x90; 127.3 PL x40', voice_only=True)
+check(v is not None and v[0].startswith('Add with 127.3 PL'), 'in no list: older "none" left out, the tone wins')
+
+# An approved Put on the air refused once the listing's receive settings changed
+m = catalog.read_csv(cat / 'master.csv')
+for r in m:
+    if r['Name'] == 'Silent':
+        r['Profiles'] = ''
+catalog.write_csv(cat / 'master.csv', catalog.FIELDS, m)
+with open(tones, 'a', newline='') as f:
+    csv.writer(f).writerow(['453.90000', '20', '', '', 'none', 'voice x20'])
+with open(log, 'a', newline='') as f:
+    csv.writer(f).writerow(['2026-11-26 05:00:00Z', '2026-11-26 05:00:04Z', '453.9000', '453.90000', '12.5', 4, 20, -90, '', 'narrow'])
+rows = quiet(freqs.review, s)
+rows = [dict(r, Decision='Approve') if r['Name'] == 'Silent' else r for r in rows]
+check(any(r['Name'] == 'Silent' and r['Proposal'].startswith('Put on the air') for r in rows), 'the fixture: Silent proposed for the air')
+catalog.write_csv(sheet, freqs.COLUMNS, rows)
+m = catalog.read_csv(cat / 'master.csv')
+for r in m:
+    if r['Name'] == 'Silent':
+        r['RX Squelch Type'], r['RX Squelch Value'] = 'CTCSS', '131.8'   # edited after the review
+catalog.write_csv(cat / 'master.csv', catalog.FIELDS, m)
+before = (cat / 'master.csv').read_text()
+try:
+    quiet(freqs.apply, s)
+    check(False, 'an approval for settings since changed refused')
+except SystemExit:
+    pass
+check((cat / 'master.csv').read_text() == before, 'an approval for settings since changed: nothing written')
+# ...and a fresh review doesn't carry that decision over to the changed channel
+rows = quiet(freqs.review, s)
+check(all(r['Decision'] == '' for r in rows if r['Name'] == 'Silent'), 'a typed decision not carried to a different proposal')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

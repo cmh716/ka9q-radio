@@ -144,7 +144,7 @@ TRUNKED_TAGS = ('TRS', 'DEPRECATED')  # RadioReference's tags for trunked system
 
 
 def trunked_frequencies(s):
-    """Trunked systems' frequencies (kHz): their site lists (downloads/sites),
+    """Trunked systems' frequencies (Hz, sorted): their site lists (downloads/sites),
     and the county downloads' own TRS rows (RadioReference lists each
     system's sites there too). Digital heard there is the system's, not a
     conventional listing's"""
@@ -165,8 +165,17 @@ def trunked_frequencies(s):
                     continue
                 f = survey.frequency_of(r)
                 if f:
-                    out.add(round(f / 1000))
-    return out
+                    out.add(round(f))
+    return sorted(out)
+
+
+def near_trunked(trunked, hz, within=2000):
+    """hz within 2 kHz of a trunked system's frequency: a listing matches
+    tone-survey's results within 1 kHz, so evidence from a site up to that
+    far away could be taken for its own"""
+    import bisect
+    k = bisect.bisect_left(trunked, hz - within)
+    return k < len(trunked) and trunked[k] <= hz + within
 
 
 def change_rows(s, logged_tx, coverage, results):
@@ -188,7 +197,7 @@ def change_rows(s, logged_tx, coverage, results):
     for ident in list(found):
         r = by_id[ident]
         if (any(c['Field'] == 'RX Mode' for c in found[ident])
-                and round(float(r.get('RX MHz') or 0) * 1000) in trunked):
+                and near_trunked(trunked, float(r.get('RX MHz') or 0) * 1e6)):
             del found[ident]
     for ident, cs in found.items():
         r = by_id[ident]
@@ -219,6 +228,17 @@ def change_rows(s, logged_tx, coverage, results):
     return out
 
 
+def in_profile(profiles, profile):
+    """Profile membership as the catalog's export has it: separated by
+    semicolons, commas or spaces, and * for every profile"""
+    names = [p for p in re.split(r'[;,\s]+', profiles or '') if p]
+    return profile in names or '*' in names
+
+
+RECEIVE_FIELDS = ('RX MHz', 'RX Mode', 'RX Squelch Type', 'RX Squelch Value', 'RX DCS Polarity', 'P25 NAC',
+                  'DMR Color Code', 'NXDN RAN')
+
+
 def confirmed_on_air(r):
     """A catalog row's case for being on the air: its listing confirmed by
     what's heard, as strongly as an addition needs (10 identified, 60% of
@@ -236,8 +256,16 @@ def confirmed_on_air(r):
         what = listed if listed != 'none' else 'voice, no tone'
     else:
         word = {'D-STAR': 'DSTAR'}.get(mode, mode)
-        n = sum(k for w, k in evidence.items() if w.split()[0] == word)
-        what = mode
+        nac = (r.get('P25 NAC') or '').upper().removeprefix('0X').zfill(3) if r.get('P25 NAC') else ''
+        n = 0
+        for w, k in evidence.items():
+            if w.split()[0] != word:
+                continue
+            heard = re.match(r'P25 NAC ([0-9A-F]{3})', w)
+            if nac and heard and heard.group(1) != nac:
+                continue  # (another NAC: the listing's filter would leave it out)
+            n += k
+        what = mode + (f' NAC {nac}' if nac else '')
     if n >= survey.ENOUGH and n >= survey.SHARE * total:
         return f'heard {what}, as listed, on {n} of {total} transmissions'
     return None
@@ -252,18 +280,21 @@ def enable_rows(s, rows):
     profile = s['profile']
     trunked = trunked_frequencies(s)
     for r in rows:
-        profiles = [p for p in (r.get('Profiles') or '').split(';') if p]
-        if profile in profiles or r.get('Survey') != survey.ACTIVE or not r.get('ID'):
+        if in_profile(r.get('Profiles'), profile) or r.get('Survey') != survey.ACTIVE or not r.get('ID'):
             continue
         if s['skip'] and any(re.search(s['skip'], r.get(k) or '', re.I) for k in ('Service', 'Group', 'Name')):
             continue
-        if (r.get('Service') or '').strip().upper() in TRUNKED_TAGS or round(float(r.get('RX MHz') or 0) * 1000) in trunked:
+        if (r.get('Service') or '').strip().upper() in TRUNKED_TAGS or near_trunked(trunked, float(r.get('RX MHz') or 0) * 1e6):
             continue
         why = confirmed_on_air(r)
         if why is None:
             continue
-        new = ';'.join(profiles + [profile])
-        payload = [{'ID': r['ID'], 'Action': 'change', 'Field': 'Profiles', 'From': r.get('Profiles', ''), 'To': new}]
+        old = r.get('Profiles', '')
+        new = f'{old};{profile}' if old.strip() else profile
+        # (and the receive settings it was heard as: an approval applies
+        # only while they're as they were)
+        payload = [{'ID': r['ID'], 'Action': 'change', 'Field': 'Profiles', 'From': old, 'To': new}] + \
+            [{'ID': r['ID'], 'Action': 'change', 'Field': f, 'From': r.get(f, ''), 'To': r.get(f, '')} for f in RECEIVE_FIELDS]
         out.append({'Frequency': mhz_text(r.get('RX MHz')), 'Name': r.get('Name', ''), 'Proposal': f'Put on the air ({profile} profile)',
                     'Why': why, 'List': 'catalog', 'Key': key_of('enable', r['ID'], {'profile': profile}),
                     'Payload': json.dumps({'kind': 'enable', 'corrections': payload})})
@@ -300,7 +331,7 @@ def add_rows(s, logged_tx, coverage, results):
         if (row.get('Service') or '').strip().upper() in TRUNKED_TAGS:
             continue
         hz = round(float(row['RX MHz']) * 1e6)
-        if in_catalog(hz) or round(hz / 1000) in trunked:
+        if in_catalog(hz) or near_trunked(trunked, hz):
             continue
         candidates.setdefault(round(hz / 100), []).append((ident, catalog.upgrade(dict(row))))
     rows, originals = [], {}
@@ -370,7 +401,7 @@ def unlisted_rows(s, found, results):
                     'RX Mode': 'FM' if 'wide' in (u.get('mode_guess') or '') else 'FMN',
                     'Service': 'Unknown', 'Group': 'unknown', 'Profiles': 'uhf', 'Receive Only': 'yes',
                     'Operation': 'Unknown', 'Source': 'freqs: heard, in no list',
-                    'Description': f"heard {u['transmissions']} times, busiest {u['busiest_hours']}; first {u['first']}"})
+                    'Description': 'heard on the air, in no list (freqs)'})
         row = catalog.upgrade(row)
         judged = dict(row, Heard=heard[1])
         verdict = add_verdict(judged, voice_only=True)
@@ -381,7 +412,7 @@ def unlisted_rows(s, found, results):
         proposal = proposal.replace('Add', 'Add (in no list)', 1).replace(' (listed none)', '').replace(' (listed FMN)', '').replace(' (listed FM)', '')
         out.append({'Frequency': f'{mhz:.4f}', 'Name': row['Name'], 'Proposal': proposal,
                     'Why': f"{why}; heard {u['transmissions']} times, {u['average_s']} s each, busiest {u['busiest_hours']}",
-                    'List': '(none)', 'Key': key_of('add', row['ID'], {k: row[k] for k in sorted(row)}),
+                    'List': '(none)', 'Key': key_of('add', row['ID'], {k: row.get(k, '') for k in RECEIVE_FIELDS}),
                     'Payload': json.dumps({'kind': 'add', 'row': row, 'source': row})})
     return out
 
@@ -391,6 +422,15 @@ def add_verdict(r, voice_only=False):
     or None. voice_only (a frequency in no list): untoned only on "voice",
     someone heard talking, not on "none" from before voice detection"""
     kinds = survey.heard_kinds(r.get('Heard'), evidence=True)
+    if voice_only:
+        # (older "none", untoned but not told apart, left out: only voice
+        # counts as untoned, in the winner and its share both)
+        merged = collections.Counter()
+        for w, k in survey.heard_kinds(r.get('Heard')):
+            if w in survey.NOT_EVIDENCE or w == 'none':
+                continue
+            merged['none' if w == 'voice' else w] += k
+        kinds = list(merged.items())
     total = sum(n for _, n in kinds)
     if not total:
         return None
@@ -465,12 +505,14 @@ def review(s, quiet=False):
     if sheet.exists():
         for r in catalog.read_csv(sheet):
             if r.get('Key') and r.get('Decision'):
-                typed[r['Key']] = r['Decision']
+                typed[r['Key']] = (r['Decision'], r.get('Payload', ''))
     rows = []
     for p in proposals:
         if p['Key'] in state['rejected']:
             continue
-        p['Decision'] = typed.get(p['Key'], '')
+        # (a decision typed carries over only to the very proposal it was for)
+        d, basis = typed.get(p['Key'], ('', None))
+        p['Decision'] = d if basis == p['Payload'] else ''
         rows.append(p)
     order = {'change': 0, 'enable': 1, 'remove': 2, 'add': 3}
     rows.sort(key=lambda r: (order[r['Key'].split(':')[0]], float(r['Frequency'] or 0)))
