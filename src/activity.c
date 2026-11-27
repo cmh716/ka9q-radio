@@ -112,6 +112,7 @@ static int Audit_enough = 10;          // (-N) transmissions judged
 // Unlisted channels (-U): heard this often in a day, audited too. Counted
 // on the 6.25 kHz raster, transmissions that look real only
 static int Unlisted_min;               // 0: off
+static double Frame_fe_center;         // the front end's centre, as read (under Lock) for the spectrum being processed
 #define MAX_UNLISTED 4096
 static struct { double chan; int n; int64_t since; bool promoted; } Unlisted[MAX_UNLISTED];
 static int Nunlisted;
@@ -517,8 +518,14 @@ static int audit_refused(int64_t now,double secs){
       n++;
   return n;
 }
+// A listed frequency waiting (refused lately): what ends another's turn.
+// An unlisted one waiting doesn't: they have spare channels only
 static bool audit_waiting(int64_t now){
-  return audit_refused(now,10) > 0;
+  for(int k = 0; k < Nwatch; k++)
+    if(!Watch[k].unlisted && Watch[k].refused != 0 && !Watch[k].done
+       && (double)(now - Watch[k].refused) / BILLION < 10 && now >= Watch[k].rest_until)
+      return true;
+  return false;
 }
 // The frequency to audit nearest f, within Known_hz, or NULL
 static struct watch *watch_near(double f){
@@ -544,16 +551,24 @@ static struct watch *watch_near(double f){
 static void unlisted_heard(double chan,double seconds,double width,int64_t now){
   if(!Audit || Unlisted_min <= 0 || seconds < 1.0 || width > 50e3)
     return;
-  if(fabs(chan - Fe_center) <= 12500 || fabs(chan - 433.92e6) <= 250e3 || watch_near(chan) != NULL)
+  if(fabs(chan - Frame_fe_center) <= 12500 || fabs(chan - 433.92e6) <= 250e3 || watch_near(chan) != NULL)
     return;
   int k;
   for(k = 0; k < Nunlisted; k++)
     if(fabs(Unlisted[k].chan - chan) < 1)
       break;
   if(k == Nunlisted){
-    if(Nunlisted >= MAX_UNLISTED)
-      return;
-    Unlisted[Nunlisted++] = (typeof(Unlisted[0])){ .chan = chan, .since = now };
+    if(Nunlisted >= MAX_UNLISTED){
+      // Full: a slot whose day is over (not promoted: those are audited
+      // now) taken over; none: this one not counted
+      for(k = 0; k < Nunlisted; k++)
+	if(!Unlisted[k].promoted && (double)(now - Unlisted[k].since) / BILLION > 86400)
+	  break;
+      if(k == Nunlisted)
+	return;
+    } else
+      Nunlisted++;
+    Unlisted[k] = (typeof(Unlisted[0])){ .chan = chan, .since = now };
   }
   if((double)(now - Unlisted[k].since) / BILLION > 86400){
     Unlisted[k].n = 0;  // a new day's count
@@ -629,6 +644,22 @@ static void audit(double f,int64_t now){
   send_command(buffer,bp);
 }
 
+// In a results line, the transmissions that say nothing of a tone or mode:
+// its heard column's "carrier xN" and "noise xN"
+static long no_evidence(char const *line){
+  long n = 0;
+  for(char const *p = line; (p = strstr(p," x")) != NULL; p += 2){
+    // the label before " xN": from the last '"' or "; " before p
+    char const *start = p;
+    while(start > line && start[-1] != '"' && !(start[-1] == ' ' && start - 1 > line && start[-2] == ';'))
+      start--;
+    size_t const len = (size_t)(p - start);
+    if((len == 7 && strncmp(start,"carrier",7) == 0) || (len == 5 && strncmp(start,"noise",5) == 0))
+      n += strtol(p + 2,NULL,10);
+  }
+  return n;
+}
+
 // tone-survey's results (frequency_mhz, transmissions, ...): a frequency
 // to audit with Audit_enough or more judged is done. Read every minute
 static void audit_read_results(void){
@@ -645,7 +676,11 @@ static void audit_read_results(void){
     double const mhz = strtod(line,&end);
     if(end == line || *end != ',' || !(mhz > 0))
       continue; // (the header)
-    long const n = strtol(end + 1,NULL,10);
+    // (transmissions that say something: carriers and noise, tone-survey's
+    // "carrier" and "noise" in its heard column, left out, so a frequency
+    // isn't retired before anyone has been heard)
+    long n = strtol(end + 1,NULL,10);
+    n -= no_evidence(line);
     double const f = mhz * 1e6;
     int lo = 0,hi = Nwatch;
     while(lo < hi){
@@ -1359,6 +1394,7 @@ int main(int argc,char *argv[]){
       max_if = 0.47 * Fe_samprate;
     }
     double const center = Fe_center + (min_if + max_if) / 2;
+    Frame_fe_center = Fe_center; // (for unlisted_heard(): read here, under the lock)
     double const blocktime = Fe_blocktime > 0 ? Fe_blocktime : 0.02;
     Audit_blocktime = blocktime;
     bool const known = Fe_samprate > 0 && max_if > min_if;

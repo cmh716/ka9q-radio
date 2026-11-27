@@ -40,20 +40,21 @@ static char const *classify(int kind){
     case 3: x = 0.2f * sinf(2 * (float)M_PI * 1000 * t); break;                            // a whistle
     case 4: x = 0.2f * sinf(2 * (float)M_PI * (1200 + 1000 * (int)fmodf(t * 1200,2)) * t); break; // data
     case 5: lp += 0.5f * (gauss() - lp); x = 0.05f * lp * (fmodf(t,0.5f) < 0.25f); break;  // pulsing noise
+    case 6: x = (fmodf(t,0.5f) < 0.25f ? 0.2f : 0.05f) * sinf(2 * (float)M_PI * 1000 * t); break; // a tone at two levels, 12 dB apart
     }
     vd_sample(&v,x);
   }
   struct vd_measures const m = vd_measure(&v);
   char const *c = vd_classify(&v);
-  printf("  loud %6.1f dB  spread %5.1f dB  peaky %4.2f  -> %s\n",m.loud,m.spread,m.peaky,c);
+  printf("  loud %6.1f dB  spread %5.1f dB  peaky %4.2f  conc %4.2f  -> %s\n",m.loud,m.spread,m.peaky,m.conc,c);
   return c;
 }
 
 int main(void){
-  static char const *const want[] = {"voice","noise","carrier","noise","noise","noise"};
-  static char const *const names[] = {"voice","noise","carrier","whistle","data","pulsing noise"};
+  static char const *const want[] = {"voice","noise","carrier","noise","noise","noise","noise"};
+  static char const *const names[] = {"voice","noise","carrier","whistle","data","pulsing noise","a tone at two levels"};
   int bad = 0;
-  for(int k = 0; k < 6; k++){
+  for(int k = 0; k < 7; k++){
     printf("%s:",names[k]);
     char const *got = classify(k);
     if(strcmp(got,want[k]) != 0){

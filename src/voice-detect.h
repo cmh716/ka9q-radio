@@ -33,6 +33,7 @@ struct voice_detect {
   int n;                     // frames kept
   float level[VD_MAX_FRAMES];   // dB, 300-3400 Hz
   float flat[VD_MAX_FRAMES];    // spectral flatness
+  float conc[VD_MAX_FRAMES];    // the share of the band's energy in its strongest 3 adjacent bins
 };
 
 static inline void vd_init(struct voice_detect *v,float fs){
@@ -69,11 +70,16 @@ static inline void vd_frame(struct voice_detect *v){
     }
   }
   int const lo = (int)(300.0f * VD_N / v->fs),hi = (int)(3400.0f * VD_N / v->fs);
-  double sum = 0,logsum = 0;
+  double sum = 0,logsum = 0,top3 = 0;
   for(int k = lo; k <= hi; k++){
     double const p = (double)crealf(x[k] * conjf(x[k])) + 1e-15;
     sum += p;
     logsum += log(p);
+    if(k + 2 <= hi){
+      double const t = p + (double)crealf(x[k + 1] * conjf(x[k + 1])) + (double)crealf(x[k + 2] * conjf(x[k + 2]));
+      if(t > top3)
+	top3 = t;
+    }
   }
   int const bins = hi - lo + 1;
   v->frames++;
@@ -88,6 +94,7 @@ static inline void vd_frame(struct voice_detect *v){
     return;
   v->level[v->n] = (float)level;
   v->flat[v->n] = (float)(exp(logsum / bins) / (sum / bins));
+  v->conc[v->n] = (float)(top3 / sum);
   v->n++;
 }
 
@@ -108,12 +115,13 @@ static int vd_cmp(void const *a,void const *b){
 // percentile, dB), the spread of frame levels (dB, 80th less 20th
 // percentile), and the share of loud frames (within 20 dB of that level)
 // that are peaky (flatness under VD_PEAKY)
-struct vd_measures { double loud,spread,peaky; };
+struct vd_measures { double loud,spread,peaky,conc; };
 
 #define VD_PEAKY 0.2           // flatness under this: harmonics (voiced speech, a whistle)
+#define VD_CONCENTRATED 0.6    // and this share of the energy in 3 adjacent bins (96 Hz), or more: one tone
 
 static inline struct vd_measures vd_measure(struct voice_detect const *v){
-  struct vd_measures m = {-120,0,0};
+  struct vd_measures m = {-120,0,0,0};
   if(v->n < 8)
     return m;
   float sorted[VD_MAX_FRAMES];
@@ -122,14 +130,19 @@ static inline struct vd_measures vd_measure(struct voice_detect const *v){
   m.loud = sorted[(v->n * 8) / 10];
   m.spread = sorted[(v->n * 8) / 10] - sorted[(v->n * 2) / 10];
   int loud = 0,peaky = 0;
+  double conc = 0;
   for(int i = 0; i < v->n; i++){
     if(v->level[i] < m.loud - 20)
       continue;
     loud++;
-    if(v->flat[i] < VD_PEAKY)
+    conc += v->conc[i];
+    // Peaky with its energy spread over harmonics (speech's voiced
+    // sounds), not in one place (a tone, a whistle, data)
+    if(v->flat[i] < VD_PEAKY && v->conc[i] < VD_CONCENTRATED)
       peaky++;
   }
   m.peaky = loud > 0 ? (double)peaky / loud : 0;
+  m.conc = loud > 0 ? conc / loud : 0;
   return m;
 }
 
