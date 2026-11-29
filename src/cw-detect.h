@@ -261,8 +261,41 @@ static inline char const *cw_decode(struct cw_detect const *c,char *out,size_t s
   return out;
 }
 
-// A callsign among the words of text: letters and digits, 4 to 7 of them,
-// a digit after a letter (W2ABC, KD2XYZ, WPGY566, KA96302, WQAB123); "" if none
+// Whether word (n characters) is in a US callsign format:
+//  - amateur and older GMRS: a prefix (K, N or W, with or without a letter
+//    after it; or AA to AL), one digit, 1 to 3 letters (W2ABC, KD2XYZ, AA2B)
+//  - land mobile, newer GMRS: K or W, 2 or 3 letters, 3 digits (KAN885,
+//    KNEN375, WPZM377, WQAB123, WRAB123)
+//  - older land mobile: K, a letter, 5 digits (KA96302)
+// (A misread letter or digit seldom keeps the format: KNEN37S, A201)
+static inline int cw_us_format(char const *w,size_t n){
+  size_t letters = 0;
+  while(letters < n && isupper((unsigned char)w[letters]))
+    letters++;
+  size_t digits = 0;
+  while(letters + digits < n && isdigit((unsigned char)w[letters + digits]))
+    digits++;
+  size_t const rest = n - letters - digits;
+  int const kw = w[0] == 'K' || w[0] == 'W';
+  // land mobile: all letters then all digits
+  if(rest == 0 && kw && (letters == 3 || letters == 4) && digits == 3)
+    return 1;
+  if(rest == 0 && w[0] == 'K' && letters == 2 && digits == 5)
+    return 1;
+  // amateur: prefix, one digit, 1-3 letters (and nothing else)
+  if(digits != 1 || rest < 1 || rest > 3)
+    return 0;
+  for(size_t i = letters + 1; i < n; i++)
+    if(!isupper((unsigned char)w[i]))
+      return 0;
+  if(letters == 1)
+    return w[0] == 'K' || w[0] == 'N' || w[0] == 'W';
+  if(letters == 2)
+    return w[0] == 'K' || w[0] == 'N' || w[0] == 'W' || (w[0] == 'A' && w[1] >= 'A' && w[1] <= 'L');
+  return 0;
+}
+
+// The first word of text in a US callsign format; "" if none
 static inline char const *cw_callsign(char const *text,char *out,size_t size){
   out[0] = '\0';
   char const *p = text;
@@ -273,21 +306,7 @@ static inline char const *cw_callsign(char const *text,char *out,size_t size){
     while(*p && *p != ' ')
       p++;
     size_t const n = (size_t)(p - start);
-    if(n < 4 || n > 7 || n + 1 > size)
-      continue;
-    int letters = 0,digits = 0,bad = 0,digit_after_letter = 0;
-    for(size_t i = 0; i < n; i++){
-      if(isupper((unsigned char)start[i]))
-	letters++;
-      else if(isdigit((unsigned char)start[i])){
-	digits++;
-	if(letters > 0)
-	  digit_after_letter = 1;
-      } else
-	bad = 1;
-    }
-    if(!bad && letters >= 1 && digits >= 1 && digit_after_letter && isupper((unsigned char)start[0])
-       && strchr("AKNW",start[0]) != NULL){ // (US callsigns begin A, K, N or W)
+    if(n >= 3 && n <= 7 && n + 1 <= size && cw_us_format(start,n)){
       memcpy(out,start,n);
       out[n] = '\0';
       return out;

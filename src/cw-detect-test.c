@@ -69,6 +69,19 @@ int main(void){
     printf("%-12s %2.0f wpm %4.0f Hz: read \"%s\" -> %s %s\n",t[k].text,t[k].wpm,t[k].hz,text,call[0] ? call : "(none)",ok ? "" : "FAIL");
     bad += !ok;
   }
+  // The formats: real ones kept; misreads (heard on the air) and words not
+  struct { char const *text,*call; } const f[] = {
+    {"KNEN375","KNEN375"},{"WPZM377","WPZM377"},{"KAN885","KAN885"},{"KA96302","KA96302"},{"WRAB123","WRAB123"},
+    {"W2ABC","W2ABC"},{"KD2XYZ","KD2XYZ"},{"AA2B","AA2B"},{"N2X","N2X"},{"E KNEN375","KNEN375"},
+    {"KNEN37S",""},{"A201",""},{"AM2B",""},{"W2ABCD",""},{"WQAB12",""},{"KNENX375",""},{"K2",""},{"TEST",""},
+  };
+  for(size_t k = 0; k < sizeof f / sizeof f[0]; k++){
+    cw_callsign(f[k].text,call,sizeof call);
+    int const ok = strcmp(call,f[k].call) == 0;
+    if(!ok)
+      printf("format: \"%s\" -> \"%s\", not \"%s\" FAIL\n",f[k].text,call,f[k].call);
+    bad += !ok;
+  }
   // No ID: voice alone, noise alone
   run(&c,"",20,1000,0,0.02f,6,0);
   cw_decode(&c,text,sizeof text);

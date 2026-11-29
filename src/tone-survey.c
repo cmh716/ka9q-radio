@@ -297,6 +297,8 @@ static void load_results(void){
       if(x == NULL || f->nids >= (int)(sizeof f->ids / sizeof f->ids[0]))
 	continue;
       *x = '\0';
+      if(!cw_us_format(item,strlen(item)))
+	continue; // (a misread kept by an older, looser check: dropped)
       strlcpy(f->ids[f->nids].call,item,sizeof f->ids[0].call);
       f->ids[f->nids++].count = atoi(x + 2);
     }
