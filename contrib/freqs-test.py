@@ -344,5 +344,69 @@ def p25(heard):
 check(p25('P25 TG 1 x15') is None and p25('P25 (no voice) x15') is None, 'a listed NAC: hits naming none don\'t confirm it')
 check(p25('P25 NAC 293 (no voice) x15') is not None, 'a listed NAC: hits naming it do')
 check('DMR Timeslot' in freqs.RECEIVE_FIELDS, 'the DMR timeslot guards an approval')
+# Callsigns heard in Morse: identified on the catalog's channels, added in no list
+import sqlite3
+uls = freqs.uls_module()
+db = sqlite3.connect(d / 'uls.db')
+db.executescript(uls.SCHEMA)
+db.executemany('INSERT INTO license VALUES(?,?,?,?,?,?,?,?,?)', [
+    (1, 'WQAB123', 'IG', 'A', '2030', 'ACME TRUCKING COMPANY', 'TOWN', 'NY', 0),
+    (2, 'KNEN375', 'PW', 'A', '2033', 'NEW YORK STATE DEPARTMENT OF CORRECTIONS AND COMMUNITY SUPERVISION', 'ALBANY', 'NY', 0),
+    (3, 'W2ABC', 'HA', 'A', '2032', 'A HAM', 'TOWN', 'NY', 1)])
+db.executemany('INSERT INTO site VALUES(?,?,?,?,?,?,?,?,?,?)', [
+    (1, 1, 'F', '', 'TOWN', '', 'NY', 43, -78, None), (2, 1, 'F', '', 'ALDEN', '', 'NY', 42.9, -78.5, None)])
+db.executemany('INSERT INTO freq VALUES(?,?,?,?,?,?,?,?,?)', [
+    (1, 1, 1, 455.5, 'FB2', 50, None, None, '11K2F3E'), (2, 1, 1, 466.0, 'FB2', 100, None, None, '16K0F3E')])
+db.commit()
+db.close()
+conf.write_text(conf.read_text() + f'uls = {d / "uls.db"}\n')
+s = freqs.settings(str(conf))
+with open(tones, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(['frequency_mhz', 'transmissions', 'first', 'last', 'commonest', 'heard', 'ids'])
+    w.writerow(['455.50000', '30', '', '', '127.3 PL', '127.3 PL x30', 'WQAB123 x1'])       # once, licensed here
+    w.writerow(['453.90000', '5', '', '', 'none', 'none x5', 'KNEN375 x3'])                # heard often, not licensed here
+    w.writerow(['466.00000', '30', '', '', '114.8 PL', '114.8 PL x12; NXDN (no voice) x10; none x8', 'KNEN375 x1'])  # in no list
+    w.writerow(['467.00000', '3', '', '', 'none', 'none x3', 'W2ABC x1; KZZ999 x1'])       # once each, not licensed here: misreads?
+    w.writerow(['468.00000', '3', '', '', 'none', 'none x3', 'KZZ999 x2'])                 # not in the database
+rows = quiet(freqs.review, s)
+by = {(r['Frequency'], r['Proposal'].split(' ')[0]): r for r in rows}
+r = by.get(('455.5000', 'Identify'))
+check(r is not None and r['Proposal'] == 'Identify WQAB123 (renamed Acme Trucking Company Town)'
+      and 'licensed on this frequency' in r['Why'], 'heard once, licensed here: identified, the placeholder renamed')
+r = by.get(('453.9000', 'Identify'))
+check(r is not None and r['Proposal'] == 'Identify KNEN375' and 'NOT licensed on this frequency' in r['Why'],
+      'heard 3 times on a named channel its license doesn\'t list: identified, not renamed, said so')
+r = by.get(('466.0000', 'Add'))
+check(r is not None and r['Proposal'] == 'Add (ID KNEN375) with 114.8 PL' and r['Name'] == 'NYSDCCS Alden', 'in no list: added, named from the license')
+row = json.loads(r['Payload'])['row'] if r else {}
+check(row.get('RX Mode') == 'FM' and row.get('RX Squelch Value') == '114.8' and 'KNEN375' in row.get('Notes', ''),
+      'its mode from the emission (16K0: wide), its tone, the ID in Notes')
+check(not any(r['Frequency'] == '467.0000' for r in rows), 'heard once and not licensed here: not trusted')
+r = by.get(('468.0000', 'Add'))
+check(r is not None and r['Name'] == 'Unknown 468.00000 KZZ999' and 'not in the FCC database' in r['Why'],
+      'heard twice, not in the database: added under a placeholder')
+others = [{'Frequency': '468.0000', 'Key': 'add:x:0', 'Why': 'listed'}]
+extra = freqs.identify_rows(s, freqs.survey.read_tones(str(tones)), others)
+check('KZZ999' in others[0]['Why'] and not any(p['Frequency'] == '468.0000' for p in extra),
+      'a frequency proposed for adding already: the ID in its Why, no second add')
+for r0 in catalog.read_csv(sheet):
+    pass
+marked = []
+for r0 in catalog.read_csv(sheet):
+    r0['Decision'] = 'Approve' if r0['Proposal'].startswith(('Identify', 'Add (ID')) else ''
+    marked.append(r0)
+catalog.write_csv(sheet, freqs.COLUMNS, marked)
+quiet(freqs.apply, s)
+master = {r0['ID']: r0 for r0 in catalog.read_csv(cat / 'master.csv')}
+renamed = [r0 for r0 in master.values() if r0['Name'] == 'Acme Trucking Company Town']
+check(len(renamed) == 1 and renamed[0]['Notes'].startswith('ID WQAB123 (Morse): Acme Trucking Company'), 'applied: renamed, noted')
+check(any(r0['Name'] == 'NYSDCCS Alden' and r0['RX Squelch Value'] == '114.8' for r0 in master.values()), 'applied: the add')
+rows = quiet(freqs.review, s)
+check(not any(r0['Proposal'].startswith('Identify WQAB123') or r0['Proposal'].startswith('Add (ID KNEN375)') for r0 in rows),
+      'once noted, not proposed again')
+check(any(r0['Proposal'] == 'Identify KNEN375' and r0['Frequency'] == '466.0000' for r0 in rows) is False,
+      'the channel added with its ID: its Notes have it already')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

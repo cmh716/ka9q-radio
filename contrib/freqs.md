@@ -36,6 +36,13 @@ cd ~/ka9q-radio/contrib
      mode measured, under a placeholder name such as `Unknown 462.03125` and
      Service Unknown (its own `unknown` group in radiod). Rename it in
      `master.csv` once you know what it is.
+   - **Identify**: a callsign heard in Morse on a catalog channel, looked up in
+     the FCC's licenses. Approve, and it's noted in the channel's Notes (eg
+     `ID KNEN375 (Morse): New York State Department Of Corrections...`); a
+     placeholder name (`Unknown ...`) is replaced by the licensee's.
+   - **Add (ID ...)**: a callsign heard in Morse at a frequency no list has:
+     added under the licensee's name, with the tone heard most there. See
+     "Who is it?" below.
 
 To take a channel off the air yourself (too distant, an empty carrier), keep it
 in `master.csv` but clear its Profiles, and say why in Notes. If it's later
@@ -140,6 +147,26 @@ fcc-uls freq 452.1 --km 50  # who is licensed on a frequency
 which tells the mode: 11K2F3E or 16K0F3E analog FM, 8K10F1E P25, 7K60FXE DMR or
 NXDN, 4K00F1E NXDN 6.25 kHz.
 
+`freqs review` turns the IDs into proposals (built database or not: without
+it, a callsign goes unnamed):
+
+- on a catalog channel, **Identify**: the ID in its Notes, and a placeholder
+  name replaced by the licensee's (eg `Unknown 453.97500` becomes `NYSDCCS
+  Alden`: long names by their initials, then the site's town);
+- at a frequency in no list, **Add (ID ...)**: a new channel under the
+  licensee's name (or `Unknown 454.55000 WPZM377`, if the callsign isn't in
+  the database), FM or narrow FM from the license's emission, with the PL or
+  DCS heard most there (10 times or more), else no tone; its Service from the
+  license where the catalog has one (GMRS, Ham, Business), else Unknown;
+- at a frequency already proposed for adding (from a download, or unlisted),
+  the ID in that proposal's Why.
+
+A callsign heard once counts only if its license lists the frequency; any
+other needs to be heard twice (a misread is rarely repeated). Once a channel's
+Notes have the callsign, it isn't proposed again. The proposals appear at the
+next `freqs review`, so they wait for you rather than changing the catalog by
+themselves; run a review every day or two.
+
 An ID heard on a frequency its license doesn't list is worth a look: a
 licensee who moved, a typo in a list, or a station off its license. Many
 stations don't send Morse IDs at all (voice IDs, digital systems' own IDs),
@@ -158,7 +185,7 @@ and Canadian stations aren't in the FCC's database.
 All optional, in `~/Frequencies/freqs.conf`. `freqs --help` lists them: the
 folders, `skip` (catalog channels never changed or removed, by default
 `GMRS|FRS`) and `profile` (the catalog profile the radiod config is made from,
-by default `uhf`).
+by default `uhf`), and `uls` (fcc-uls's database, for the callsigns heard).
 
 ### Setting up the background programs (once)
 

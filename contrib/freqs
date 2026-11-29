@@ -17,6 +17,11 @@ the time. review turns it into proposals, one a row:
            tone or mode confirmed, at a frequency the catalog doesn't have yet;
            or (with activity -U) a busy frequency in no list, its tone or mode
            measured, under a placeholder name (Unknown 462.03125, Service Unknown)
+  Identify a callsign heard in Morse on a catalog channel (tone-survey's
+           ids), looked up in the FCC's licenses (fcc-uls): noted in the
+           channel's Notes, and a placeholder name (Unknown ...) replaced
+           by the licensee's; or, at a frequency in no list, added under
+           the licensee's name
 
 Type Approve or Reject in the Decision column, save, close the sheet, and
 run apply. Blank rows wait. A rejected proposal doesn't come back (unless
@@ -36,6 +41,7 @@ Settings (all optional), in ~/Frequencies/freqs.conf:
   base = ~/Frequencies/uhf.d
   config = ~/Frequencies/uhf.d/50-conventional.conf
   names = ~/Frequencies/names/uhf-names.csv
+  uls = ~/.local/share/fcc-uls/uls.db   ; fcc-uls's database: whose callsign it is
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
@@ -66,6 +72,16 @@ def module(name, filename):
 
 
 survey = module('frequency_survey', 'frequency-survey.py')
+
+
+def uls_module():
+    """fcc-uls, for its schema (the tests); a file without .py"""
+    from importlib.machinery import SourceFileLoader
+    loader = SourceFileLoader('fcc_uls', str(HERE / 'fcc-uls'))
+    spec = importlib.util.spec_from_loader('fcc_uls', loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    return m
 catalog = module('frequency_catalog', 'frequency-catalog.py')
 
 DEFAULTS = {
@@ -79,6 +95,7 @@ DEFAULTS = {
     'base': '~/Frequencies/uhf.d',
     'config': '~/Frequencies/uhf.d/50-conventional.conf',
     'names': '~/Frequencies/names/uhf-names.csv',
+    'uls': '~/.local/share/fcc-uls/uls.db',
 }
 COLUMNS = ['Decision', 'Frequency', 'Name', 'Proposal', 'Why', 'List', 'Key', 'Payload']
 APPROVE = {'approve', 'approved', 'yes', 'y', 'a', 'ok', 'keep'}
@@ -90,7 +107,7 @@ def settings(path=None):
     cp.read_dict({'freqs': DEFAULTS})
     cp.read(os.path.expanduser(path or '~/Frequencies/freqs.conf'))
     s = dict(cp['freqs'])
-    for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names'):
+    for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls'):
         s[k] = Path(os.path.expanduser(s[k]))
     return s
 
@@ -488,6 +505,185 @@ def add_verdict(r, voice_only=False):
     return (f'Add with {what} (listed {listed or "none"})', changes, f'heard {what} on {n} of {total} transmissions')
 
 
+# --- callsigns heard in Morse ---
+
+ID_ENOUGH = 2   # times heard for a callsign to be trusted alone (once: if its license lists the frequency)
+# The FCC's radio services the catalog has a Service for
+ULS_SERVICES = {'ZA': 'GMRS', 'HA': 'Ham', 'HV': 'Ham', 'IG': 'Business', 'YG': 'Business', 'IK': 'Business'}
+SMALL_WORDS = {'of', 'and', 'the', 'for', 'inc', 'inc.', 'llc', 'co', 'co.', 'corp', 'corp.', '&'}
+TONE = re.compile(r'\d+\.\d PL|[DI][0-7]{3}')
+
+
+def read_ids(path):
+    """tone-survey's Morse IDs: frequency (Hz) -> {callsign: times heard}"""
+    out = {}
+    if not path.exists():
+        return out
+    with open(path, newline='') as f:
+        for r in csv.DictReader(f):
+            calls = {}
+            for item in filter(None, (r.get('ids') or '').split('; ')):
+                call, _, n = item.rpartition(' x')
+                if call and n.isdigit():
+                    calls[call] = int(n)
+            if calls:
+                try:
+                    out[round(float(r['frequency_mhz']) * 1e6)] = calls
+                except (KeyError, ValueError):
+                    continue
+    return out
+
+
+def open_uls(s):
+    """fcc-uls's database, or None (not built: callsigns go unnamed)"""
+    if not s['uls'].exists():
+        return None
+    import sqlite3
+    db = sqlite3.connect(f"file:{s['uls']}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def license_of(db, call, hz):
+    """A callsign's license: name, place, service, whether it lists the
+    frequency (here), and that frequency's site and emission; None if it
+    isn't in the database"""
+    if db is None:
+        return None
+    lic = db.execute('SELECT * FROM license WHERE call = ? ORDER BY amateur', (call,)).fetchone()
+    if lic is None:
+        return None
+    out = {'call': call, 'name': lic['name'], 'city': lic['city'], 'state': lic['state'], 'service': lic['service'],
+           'amateur': bool(lic['amateur']), 'here': False, 'site': '', 'emission': ''}
+    f = db.execute('SELECT f.emission, s.city FROM freq f LEFT JOIN site s ON s.usi = f.usi AND s.loc = f.loc '
+                   'WHERE f.usi = ? AND f.mhz BETWEEN ? AND ? ORDER BY s.city IS NULL, f.class',
+                   (lic['usi'], hz / 1e6 - 0.0025, hz / 1e6 + 0.0025)).fetchone()
+    if f is not None:
+        out.update(here=True, site=(f['city'] or '').title(), emission=f['emission'] or '')
+    return out
+
+
+def licensee_name(lic):
+    """A channel name from a license: the licensee (its initials, if long)
+    and the site's town"""
+    words = lic['name'].title().split()
+    name = ' '.join(words)
+    if len(name) > 28:
+        name = ''.join(w[0] for w in words if w.lower() not in SMALL_WORDS and w[0].isalpha()).upper()
+    town = lic['site'] or (lic['city'] or '').title()
+    return f'{name} {town}'.strip() if town and town.lower() not in name.lower() else name
+
+
+def id_note(call, lic):
+    if lic is None:
+        return f'ID {call} (Morse; not in the FCC database)'
+    where = ', '.join(x for x in ((lic['city'] or '').title(), lic['state']) if x)
+    return (f"ID {call} (Morse): {lic['name'].title()}, {where}"
+            + ('' if lic['amateur'] or lic['here'] else "; its license doesn't list this frequency"))
+
+
+def id_why(call, n, lic):
+    heard = f"Morse ID {call} heard {n} time{'s' if n != 1 else ''}"
+    if lic is None:
+        return heard + '; not in the FCC database (fcc-uls build?)'
+    return heard + f"; FCC: {lic['name'].title()}, " + (
+        'amateur' if lic['amateur'] else 'licensed on this frequency' if lic['here'] else
+        'NOT licensed on this frequency')
+
+
+def id_tone(heard):
+    """The analog tone most heard (a PL or DCS, ENOUGH times or more), as
+    catalog fields; carrier squelch if none"""
+    tones = collections.Counter()
+    for what, n in survey.heard_kinds(heard):
+        if TONE.fullmatch(what):
+            tones[what] += n
+    if tones:
+        what, n = tones.most_common(1)[0]
+        if n >= survey.ENOUGH:
+            if what.endswith(' PL'):
+                return what, {'RX Squelch Type': 'CTCSS', 'RX Squelch Value': what[:-3], 'RX DCS Polarity': ''}
+            return what, {'RX Squelch Type': 'DCS', 'RX Squelch Value': what[1:],
+                          'RX DCS Polarity': 'Inverted' if what[0] == 'I' else 'Normal'}
+    return None, {'RX Squelch Type': 'Carrier', 'RX Squelch Value': '', 'RX DCS Polarity': ''}
+
+
+def near(table, hz, within=1000):
+    for k, v in table.items():
+        if abs(k - hz) <= within:
+            return v
+    return None
+
+
+def identify_rows(s, results, others):
+    """Callsigns heard in Morse: Identify rows for the catalog's channels
+    (the ID in Notes; a placeholder name replaced); Add rows at frequencies
+    in no list; for a frequency already proposed for adding, the ID in that
+    proposal's Why. A callsign heard once only counts if its license lists
+    the frequency (a misread seldom does)"""
+    ids = read_ids(s['tones'])
+    if not ids:
+        return []
+    db = open_uls(s)
+    master = catalog.read_csv(s['catalog'] / 'master.csv')
+    out, added = [], set()
+    try:
+        for hz, calls in sorted(ids.items()):
+            for call, n in sorted(calls.items(), key=lambda x: -x[1]):
+                lic = license_of(db, call, hz)
+                if n < ID_ENOUGH and not (lic and lic['here']):
+                    continue
+                why = id_why(call, n, lic)
+                note = id_note(call, lic)
+                channels = [r for r in master if r.get('RX MHz') and abs(float(r['RX MHz']) * 1e6 - hz) <= 1000]
+                for r in channels:
+                    if re.search(rf'\b{re.escape(call)}\b', r.get('Notes', '')):
+                        continue  # (noted already)
+                    notes = f"{r['Notes']}; {note}" if r.get('Notes') else note
+                    corrections = [{'ID': r['ID'], 'Action': 'change', 'Field': 'Notes', 'From': r.get('Notes', ''), 'To': notes}]
+                    proposal = f'Identify {call}'
+                    if lic is not None and r.get('Name', '').startswith('Unknown '):
+                        name = licensee_name(lic)
+                        corrections.append({'ID': r['ID'], 'Action': 'change', 'Field': 'Name', 'From': r['Name'], 'To': name})
+                        proposal += f' (renamed {name})'
+                    out.append({'Frequency': mhz_text(r['RX MHz']), 'Name': r.get('Name', ''), 'Proposal': proposal,
+                                'Why': why, 'List': 'catalog', 'Key': key_of('identify', r['ID'], corrections),
+                                'Payload': json.dumps({'kind': 'identify', 'corrections': corrections})})
+                if channels:
+                    continue
+                proposed = [p for p in others if p['Key'].startswith('add:')
+                            and abs(float(p['Frequency'] or 0) * 1e6 - hz) <= 1000]
+                if proposed:
+                    for p in proposed:
+                        if call not in p['Why']:
+                            p['Why'] += f'; {why}'
+                    continue
+                if hz in added:
+                    continue  # (one station added a frequency: its most heard ID)
+                added.add(hz)
+                # A frequency in no list: added under the licensee's name
+                mhz = hz / 1e6
+                tone, squelch = id_tone((near(results, hz) or ('', ''))[1])
+                wide = lic is not None and re.match(r'(1[3-9]|2\d)K', lic['emission'] or '')
+                row = dict.fromkeys(catalog.FIELDS, '')
+                row.update({'ID': f'id-{call.lower()}-{round(hz / 125)}',
+                            'Name': licensee_name(lic) if lic is not None else f'Unknown {mhz:.5f} {call}',
+                            'RX MHz': f'{mhz:.6f}', 'RX Mode': 'FM' if wide else 'FMN',
+                            'Service': ULS_SERVICES.get(lic['service'], 'Unknown') if lic else 'Unknown',
+                            'Group': 'unknown', 'Profiles': s['profile'], 'Receive Only': 'yes', 'Operation': 'Unknown',
+                            'Source': 'freqs: Morse ID heard', 'Description': f'{call}, heard in Morse (freqs)',
+                            'Notes': note, **squelch})
+                row = catalog.upgrade(row)
+                out.append({'Frequency': f'{mhz:.4f}', 'Name': row['Name'],
+                            'Proposal': f'Add (ID {call})' + (f' with {tone}' if tone else ' (no tone)'),
+                            'Why': why, 'List': '(none)', 'Key': key_of('add', row['ID'], {k: row[k] for k in sorted(row)}),
+                            'Payload': json.dumps({'kind': 'add', 'row': row, 'source': row})})
+    finally:
+        if db is not None:
+            db.close()
+    return out
+
+
 def review(s, quiet=False):
     """The sheet, from the latest evidence; decisions already typed kept"""
     logged, transmissions, coverage = survey.evidence(str(s['activity']))
@@ -496,6 +692,7 @@ def review(s, quiet=False):
     found = unknown_list(s, coverage)
     proposals = (change_rows(s, transmissions, coverage, results) + add_rows(s, transmissions, coverage, results)
                  + unlisted_rows(s, found, results))
+    proposals += identify_rows(s, results, proposals)
     for p in proposals:
         if not p['Name']:
             p['Name'] = json.loads(p['Payload']).get('row', {}).get('Name', '')
@@ -514,13 +711,14 @@ def review(s, quiet=False):
         d, basis = typed.get(p['Key'], ('', None))
         p['Decision'] = d if basis == p['Payload'] else ''
         rows.append(p)
-    order = {'change': 0, 'enable': 1, 'remove': 2, 'add': 3}
+    order = {'change': 0, 'identify': 1, 'enable': 2, 'remove': 3, 'add': 4}
     rows.sort(key=lambda r: (order[r['Key'].split(':')[0]], float(r['Frequency'] or 0)))
     survey.write_csv(str(sheet), COLUMNS, rows)
     if not quiet:
         kinds = collections.Counter(r['Key'].split(':')[0] for r in rows)
         print(f'{days:.1f} days of evidence. {len(rows)} to decide in {sheet}: '
-              f"{kinds['change']} to change, {kinds['enable']} to put on the air, {kinds['remove']} to remove, "
+              f"{kinds['change']} to change, {kinds['identify']} to identify, {kinds['enable']} to put on the air, "
+              f"{kinds['remove']} to remove, "
               f"{kinds['add']} to add.")
         print('Type Approve or Reject in the Decision column, save and close it, then: freqs apply')
         unknown_summary(found, {r['Frequency'] for r in rows if r['List'] == '(none)'})
