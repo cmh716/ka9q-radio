@@ -72,8 +72,9 @@ int main(void){
   // The formats: real ones kept; misreads (heard on the air) and words not
   struct { char const *text,*call; } const f[] = {
     {"KNEN375","KNEN375"},{"WPZM377","WPZM377"},{"KAN885","KAN885"},{"KA96302","KA96302"},{"WRAB123","WRAB123"},
+    {"KAA8142","KAA8142"},{"KAB0223","KAB0223"},{"KA2738","KA2738"},{"KAP64","KAP64"},{"WQK68","WQK68"},
     {"W2ABC","W2ABC"},{"KD2XYZ","KD2XYZ"},{"AA2B","AA2B"},{"N2X","N2X"},{"E KNEN375","KNEN375"},
-    {"KNEN37S",""},{"A201",""},{"AM2B",""},{"W2ABCD",""},{"WQAB12",""},{"KNENX375",""},{"K2",""},{"TEST",""},
+    {"KNEN37S",""},{"A201",""},{"AM2B",""},{"W2ABCD",""},{"WQAB12",""},{"KNENX375",""},{"KA1",""},{"KAAB1234",""},{"WA123456",""},{"K2",""},{"TEST",""},
   };
   for(size_t k = 0; k < sizeof f / sizeof f[0]; k++){
     cw_callsign(f[k].text,call,sizeof call);

@@ -264,9 +264,9 @@ static inline char const *cw_decode(struct cw_detect const *c,char *out,size_t s
 // Whether word (n characters) is in a US callsign format:
 //  - amateur and older GMRS: a prefix (K, N or W, with or without a letter
 //    after it; or AA to AL), one digit, 1 to 3 letters (W2ABC, KD2XYZ, AA2B)
-//  - land mobile, newer GMRS: K or W, 2 or 3 letters, 3 digits (KAN885,
-//    KNEN375, WPZM377, WQAB123, WRAB123)
-//  - older land mobile: K, a letter, 5 digits (KA96302)
+//  - land mobile and GMRS: K or W, letters then digits, in the lengths the
+//    FCC's licenses have (NY and PA, 2026: 4+3 WPZM377, KNEN375; 3+3
+//    KAN885; 3+4 legacy GMRS KAA8142; 2+5 KA96302; 3+2 KAP64; 2+4 KA2738)
 // (A misread letter or digit seldom keeps the format: KNEN37S, A201)
 static inline int cw_us_format(char const *w,size_t n){
   size_t letters = 0;
@@ -277,11 +277,13 @@ static inline int cw_us_format(char const *w,size_t n){
     digits++;
   size_t const rest = n - letters - digits;
   int const kw = w[0] == 'K' || w[0] == 'W';
-  // land mobile: all letters then all digits
-  if(rest == 0 && kw && (letters == 3 || letters == 4) && digits == 3)
-    return 1;
-  if(rest == 0 && w[0] == 'K' && letters == 2 && digits == 5)
-    return 1;
+  // land mobile and GMRS: all letters then all digits
+  if(rest == 0 && kw){
+    static int const lengths[][2] = {{4,3},{3,3},{3,4},{2,5},{3,2},{2,4}};
+    for(size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++)
+      if(letters == (size_t)lengths[i][0] && digits == (size_t)lengths[i][1])
+	return 1;
+  }
   // amateur: prefix, one digit, 1-3 letters (and nothing else)
   if(digits != 1 || rest < 1 || rest > 3)
     return 0;
