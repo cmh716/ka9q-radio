@@ -56,6 +56,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <math.h>
 #include <pthread.h>
@@ -65,6 +66,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sysexits.h>
@@ -1363,6 +1365,27 @@ int main(int argc,char *argv[]){
     }
     Audit = true;
     fprintf(stderr,"%s: auditing %d frequencies: channels to %s, at most %d at once\n",App_path,Nwatch,audit_group,Audit_max);
+  }
+  {
+    // The log's lock (the log's name with .lock), held for as long as this
+    // runs: freqs rotate, cutting the log, takes it too, so it never cuts
+    // while rows are being written, and a second activity on the same log
+    // waits rather than mixing its rows in
+    static char lock[4096];
+    snprintf(lock,sizeof lock,"%s.lock",Log_path);
+    int const fd = open(lock,O_RDWR | O_CREAT | O_CLOEXEC,0644);
+    if(fd < 0){
+      fprintf(stderr,"%s: %s\n",lock,strerror(errno));
+      exit(EX_CANTCREAT);
+    }
+    if(flock(fd,LOCK_EX | LOCK_NB) != 0){
+      fprintf(stderr,"%s: locked (freqs rotate, or another activity on this log): waiting\n",lock);
+      if(flock(fd,LOCK_EX) != 0){
+	fprintf(stderr,"%s: %s\n",lock,strerror(errno));
+	exit(EX_OSERR);
+      }
+    }
+    // (fd stays open: the lock goes when this does)
   }
   reload_log();
   {

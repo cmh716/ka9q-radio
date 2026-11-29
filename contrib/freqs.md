@@ -185,6 +185,9 @@ and Canadian stations aren't in the FCC's database.
   a week), and archives older than 4 weeks are deleted. By hand:
   `systemctl --user start freqs-rotate`, or with other limits,
   `freqs rotate --keep-days 3 --keep-weeks 4` with freqs-activity stopped.
+  activity holds `activity.csv.lock` while it runs, and the rotation takes it
+  too, so the log is never cut while rows are being written; a rotation with
+  activity running refuses, and an activity started during one waits.
   Your decisions are in the catalog and `review-state.json`, and the tones and
   IDs in `tone-survey.csv`, so none of it is lost with the log.
 

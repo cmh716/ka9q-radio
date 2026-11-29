@@ -478,5 +478,46 @@ try:
 except SystemExit as e:
     check(False, f'review from an empty coverage: {e}')
 
+# An empty coverage with rows in the log (a transmission logged before
+# activity's first new coverage row): review works
+with open(log, 'a', newline='') as f:
+    f.write('2026-12-01 10:00:00Z,2026-12-01 10:00:05Z,460.1000,460.10000,12.5,5,20,-90,"","narrow"\n')
+try:
+    quiet(freqs.review, s)
+    check(True, '')
+except (SystemExit, TypeError) as e:
+    check(False, f'review from an empty coverage with log rows: {e!r}')
+# Options grouped as getopt allows (-vl PATH), and joined (-lPATH)
+for argv in ([str(fake), '-vl', log.name, 'g'], [str(fake), '-v', f'-l{log.name}', 'g'], [str(fake), '-U', '30', '-vl', str(log), 'g']):
+    proc = _sp.Popen(argv, cwd=str(d))
+    _time.sleep(0.3)
+    try:
+        check(proc.pid in freqs.log_writers(log, freqs.coverage_path(log)), f'found with {argv[1:]}')
+    finally:
+        proc.kill()
+        proc.wait()
+proc = _sp.Popen([str(fake), '-a', '-l', 'g'], cwd=str(d))   # (-a's value is "-l": no log named)
+_time.sleep(0.3)
+try:
+    check(proc.pid not in freqs.log_writers(d / 'g', d / 'g-coverage.csv'), "an option's value not read as an option")
+finally:
+    proc.kill()
+    proc.wait()
+# The lock: held by another (activity, or a rotation), rotation refused
+holder = _sp.Popen([sys.executable, '-c', 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); print("held",flush=True); time.sleep(30)',
+                    str(log) + '.lock'], stdout=_sp.PIPE)
+holder.stdout.readline()
+try:
+    before = log.read_bytes()
+    try:
+        quiet(freqs.rotate, s, 1, 4, datetime.datetime(2026, 12, 5, tzinfo=datetime.timezone.utc), False)
+        check(False, 'rotation refused while the lock is held')
+    except SystemExit:
+        pass
+    check(log.read_bytes() == before, 'the lock held: the log untouched')
+finally:
+    holder.kill()
+    holder.wait()
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

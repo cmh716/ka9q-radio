@@ -564,7 +564,9 @@ def evidence(activity_path, coverage_path=None, lo=None, hi=None):
         if before:
             blo = lo if lo is not None else min(hz for hz, _ in before)
             bhi = hi if hi is not None else max(hz for hz, _ in before)
-            coverage.append((min(t for _, t in before), began - datetime.timedelta(seconds=1), blo, bhi))
+            # (to the coverage's start; with none, to the log's last row)
+            until = began - datetime.timedelta(seconds=1) if began is not None else max(t for _, t in before)
+            coverage.append((min(t for _, t in before), until, blo, bhi))
     return logged, transmissions, coverage
 
 

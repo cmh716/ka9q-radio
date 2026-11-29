@@ -894,6 +894,9 @@ def coverage_path(log):
     return log.with_name(re.sub(r'(\.csv)?$', '-coverage.csv', log.name, count=1))
 
 
+ACTIVITY_ARGS = set('clsutmSDwaArNU')   # activity's options that take a value (its getopt string)
+
+
 def log_writers(log, cover):
     """The running activity programs writing log or cover, whatever started
     them (a user service, by hand, another unit): from /proc, each one's -l
@@ -912,15 +915,28 @@ def log_writers(log, cover):
             cwd = Path(os.readlink(proc / 'cwd'))
         except OSError:
             continue  # (gone, or another user's)
-        opts = {'-l': 'activity.csv', '-u': None}
-        for i, a in enumerate(argv[1:], 1):
-            for o in opts:
-                if a == o and i + 1 < len(argv):
-                    opts[o] = argv[i + 1]
-                elif a.startswith(o) and len(a) > 2:
-                    opts[o] = a[2:]
-        written = (cwd / os.path.expanduser(opts['-l'])).resolve()
-        paths = {written, (cwd / os.path.expanduser(opts['-u'])).resolve() if opts['-u'] else coverage_path(written)}
+        opts = {'l': 'activity.csv', 'u': None}
+        # activity's options as its getopt() reads them: grouped (-vl
+        # PATH), joined (-lPATH) or apart; to the first operand or --
+        i = 1
+        while i < len(argv):
+            a = argv[i]
+            if a == '--' or not a.startswith('-') or a == '-':
+                break
+            k = 1
+            while k < len(a):
+                c = a[k]
+                if c in ACTIVITY_ARGS:
+                    value = a[k + 1:] if k + 1 < len(a) else (argv[i + 1] if i + 1 < len(argv) else '')
+                    if k + 1 >= len(a):
+                        i += 1
+                    if c in opts:
+                        opts[c] = value
+                    break
+                k += 1
+            i += 1
+        written = (cwd / os.path.expanduser(opts['l'])).resolve()
+        paths = {written, (cwd / os.path.expanduser(opts['u'])).resolve() if opts['u'] else coverage_path(written)}
         if paths & targets:
             found.append(int(proc.name))
     return found
@@ -940,7 +956,17 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
     if not log.exists():
         print(f'{log}: no log yet')
         return
+    import fcntl
+    # The log's lock, which activity holds while it runs (and one starting
+    # meanwhile waits for), held to the end: nothing written while it's cut
+    lock = open(log.with_name(log.name + '.lock'), 'a')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(f'{log}: activity is running (it holds {lock.name}): '
+                 'stop it first (systemctl --user stop freqs-activity, or however it was started)')
     if check_running:
+        # (an activity from before the lock doesn't take it: found by its options)
         pids = log_writers(log, cover)
         if pids:
             sys.exit(f"activity is running, writing {log} (process {', '.join(map(str, pids))}): "
