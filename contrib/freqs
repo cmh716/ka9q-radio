@@ -894,27 +894,66 @@ def coverage_path(log):
     return log.with_name(re.sub(r'(\.csv)?$', '-coverage.csv', log.name, count=1))
 
 
+def log_writers(log, cover):
+    """The running activity programs writing log or cover, whatever started
+    them (a user service, by hand, another unit): from /proc, each one's -l
+    and -u (or their defaults), from its working directory. (activity
+    opens the log for each row and closes it, so an open file isn't a sign)"""
+    targets = {log.resolve(), cover.resolve()}
+    found = []
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            argv = (proc / 'cmdline').read_bytes().split(b'\0')
+            argv = [a.decode(errors='replace') for a in argv if a]
+            if not argv or Path(argv[0]).name != 'activity':
+                continue
+            cwd = Path(os.readlink(proc / 'cwd'))
+        except OSError:
+            continue  # (gone, or another user's)
+        opts = {'-l': 'activity.csv', '-u': None}
+        for i, a in enumerate(argv[1:], 1):
+            for o in opts:
+                if a == o and i + 1 < len(argv):
+                    opts[o] = argv[i + 1]
+                elif a.startswith(o) and len(a) > 2:
+                    opts[o] = a[2:]
+        written = (cwd / os.path.expanduser(opts['-l'])).resolve()
+        paths = {written, (cwd / os.path.expanduser(opts['-u'])).resolve() if opts['-u'] else coverage_path(written)}
+        if paths & targets:
+            found.append(int(proc.name))
+    return found
+
+
 def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
     """The activity log and its coverage cut to their last keep_days (all a
     review needs: 2 days' silence, a day's busy counts), the whole of each
     as it was archived, compressed, in an archive folder beside them;
-    archives older than keep_weeks deleted. activity must be stopped (it
-    writes both): the weekly service stops it and starts it again"""
+    archives older than keep_weeks deleted (this log's and its coverage's
+    only). activity must be stopped (it writes both): the weekly service
+    stops it and starts it again. The log's rows kept are those that began
+    since the cut, so that each is inside the coverage kept"""
     import gzip
     log = s['activity']
     cover = coverage_path(log)
     if not log.exists():
         print(f'{log}: no log yet')
         return
-    if check_running and subprocess.run(['systemctl', '--user', 'is-active', '--quiet', 'freqs-activity']).returncode == 0:
-        sys.exit('freqs-activity is running (it writes the log): systemctl --user stop freqs-activity first')
+    if check_running:
+        pids = log_writers(log, cover)
+        if pids:
+            sys.exit(f"activity is running, writing {log} (process {', '.join(map(str, pids))}): "
+                     'stop it first (systemctl --user stop freqs-activity, or however it was started)')
     now = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(days=keep_days)
     archive = log.parent / 'activity-archive'
     archive.mkdir(exist_ok=True)
     stamp = now.strftime('%Y-%m-%dT%H%M%SZ')
     replaced = {}
-    for path, end_column in ((log, 1), (cover, 1)):
+    # (the log by its rows' starts: one kept begins inside the coverage
+    # kept; the coverage by its ends, clipped to the cut)
+    for path, column in ((log, 0), (cover, 1)):
         if not path.exists():
             continue
         # The whole of it, compressed first (if that fails, nothing is cut)
@@ -930,11 +969,11 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
             for line in f:
                 try:
                     row = next(csv.reader([line]))
-                    start, end = survey.parse_time(row[0]), survey.parse_time(row[end_column])
+                    start, when = survey.parse_time(row[0]), survey.parse_time(row[column])
                 except (IndexError, ValueError, StopIteration):
                     dropped += 1  # (a part-written row)
                     continue
-                if end < cutoff:
+                if when < cutoff:
                     dropped += 1
                     continue
                 if path == cover and start < cutoff:  # (watched from the cut, not before)
@@ -949,7 +988,13 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
         os.replace(tmp, path)
         print(f'{path}: {len(kept)} rows kept (since {cutoff:%Y-%m-%d %H:%M}Z), {dropped} cut; all of it in {saved}')
     old = now - datetime.timedelta(weeks=keep_weeks)
+    # (this log's archives and its coverage's, by their names: another log
+    # beside it, with an archive here too, keeps its own)
+    mine = re.compile('(?:' + '|'.join(re.escape(p.stem) for p in (log, cover))
+                      + r')-\d{4}-\d\d-\d\dT\d{6}Z\.csv\.gz')
     for p in archive.glob('*.csv.gz'):
+        if not mine.fullmatch(p.name):
+            continue
         if datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc) < old:
             p.unlink()
             print(f'{p}: older than {keep_weeks} weeks, deleted')

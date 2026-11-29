@@ -411,7 +411,7 @@ check(any(r0['Proposal'] == 'Identify KNEN375' and r0['Frequency'] == '466.0000'
 # The log cut to its last days, the whole archived
 import gzip, os as _os
 full_log, full_cover = log.read_bytes(), (d / 'activity-coverage.csv').read_bytes()
-old_archive = d / 'activity-archive' / 'activity-old.csv.gz'
+old_archive = d / 'activity-archive' / 'activity-2026-01-01T000000Z.csv.gz'
 old_archive.parent.mkdir(exist_ok=True)
 old_archive.write_bytes(b'')
 _os.utime(old_archive, (0, 0))
@@ -435,6 +435,48 @@ check(lines[0] == full_log.splitlines(keepends=True)[0] and all(l in full_log.sp
       'the rows kept byte for byte (activity reloads only rows ending in a quoted field)')
 rows = quiet(freqs.review, s)
 check(isinstance(rows, list), 'a review works from the cut log')
+
+# Rotation: the actual writer found, whatever started it; a call crossing
+# the cut; coverage all before the cut; another log's archives kept
+import shutil as _sh, subprocess as _sp, time as _time
+fake = d / 'bin' / 'activity'
+fake.parent.mkdir()
+_sp.run(['cc', '-x', 'c', '-o', str(fake), '-'], input=b'#include <unistd.h>\nint main(void){ sleep(30); return 0; }\n', check=True)
+proc = _sp.Popen([str(fake), '-l', log.name, 'fobos-uhf.local'], cwd=str(d))
+_time.sleep(0.3)
+try:
+    found = freqs.log_writers(log, freqs.coverage_path(log))
+    check(proc.pid in found, 'a running activity writing the log (by hand, a relative -l) found')
+    other = freqs.log_writers(d / 'elsewhere.csv', d / 'elsewhere-coverage.csv')
+    check(proc.pid not in other, 'one writing another log: not')
+    try:
+        quiet(freqs.rotate, s, 1.5, 4, now, True)
+        check(False, 'rotation refused while it writes')
+    except SystemExit:
+        pass
+finally:
+    proc.kill()
+    proc.wait()
+with open(log, 'w', newline='') as f:
+    f.write('start,end,frequency_mhz,channel_mhz,width_khz,seconds,db_over_floor,dbfs,known,mode_guess\n')
+    f.write('2026-11-25 11:59:00Z,2026-11-25 12:01:00Z,460.1000,460.10000,12.5,120,20,-90,"","narrow"\n')   # crosses the cut
+    f.write('2026-11-25 13:00:00Z,2026-11-25 13:00:05Z,460.1000,460.10000,12.5,5,20,-90,"","narrow"\n')
+(d / 'activity-coverage.csv').write_text('start,end,lo_mhz,hi_mhz\n2026-11-25 00:00:00Z,2026-11-25 20:00:00Z,422.00000,469.00000\n')
+theirs = d / 'activity-archive' / 'other-2026-01-01T000000Z.csv.gz'
+theirs.write_bytes(b'')
+_os.utime(theirs, (0, 0))
+quiet(freqs.rotate, s, 1.5, 4, datetime.datetime(2026, 11, 27, 0, 0, tzinfo=datetime.timezone.utc), False)
+lines = log.read_text().splitlines()
+check(len(lines) == 2 and lines[1].startswith('2026-11-25 13:00:00Z'), 'a call crossing the cut not kept (it would start outside the coverage)')
+check(theirs.exists(), "another log's archive, however old, kept")
+# Every coverage row before the cut: an empty coverage, and review still works
+quiet(freqs.rotate, s, 1, 4, datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc), False)
+check((d / 'activity-coverage.csv').read_text().strip() == 'start,end,lo_mhz,hi_mhz', 'all before the cut: a header-only coverage')
+try:
+    rows = quiet(freqs.review, s)
+    check(not any(r['Proposal'] == 'Remove' for r in rows), 'review from an empty coverage: works, nothing watched, so nothing removed')
+except SystemExit as e:
+    check(False, f'review from an empty coverage: {e}')
 
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

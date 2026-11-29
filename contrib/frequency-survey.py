@@ -553,14 +553,14 @@ def evidence(activity_path, coverage_path=None, lo=None, hi=None):
     cover_path = coverage_path or re.sub(r'(\.csv)?$', '-coverage.csv', activity_path, count=1)
     coverage = None
     if coverage_path or os.path.exists(cover_path):
+        # (no rows: nothing watched since the file began, eg the receiver
+        # down since the log was cut: an empty coverage, not an error)
         coverage = read_coverage(cover_path)
-        if not coverage:
-            sys.exit(f'{cover_path}: no coverage rows')
     if not logged and coverage is None:
         sys.exit(f'{activity_path}: no transmissions logged, and no coverage file to say it was watching')
     if coverage is not None:
-        began = min(s for s, _, _, _ in coverage)
-        before = [(t[0], t[1]) for t in logged if t[1] < began - SLACK]
+        began = min(s for s, _, _, _ in coverage) if coverage else None
+        before = [(t[0], t[1]) for t in logged if began is None or t[1] < began - SLACK]
         if before:
             blo = lo if lo is not None else min(hz for hz, _ in before)
             bhi = hi if hi is not None else max(hz for hz, _ in before)
