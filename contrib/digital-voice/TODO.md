@@ -58,22 +58,64 @@ for DMR, D-STAR and YSF.
    DMR repeater 0.4 mi away, 451.9875, as the strong local signal). radiod:
    spectrum channels no longer retune the front end (spectrum-retunes).
    Later, perhaps: listening in the browser.
-8. [ ] **Activity finder**: log carriers that come up on frequencies not in
-   the configuration (frequency, time, length, a guess at the mode), to
-   find unknown users (the "AldenMystery" channels) and build the list.
+8. [x] **Activity finder**: `activity` logs every carrier in the front
+   end's coverage; with freqs (contrib/freqs.md) the on-demand audit,
+   tone-survey (tones, DCS, digital IDs, voice/carrier/noise) and one
+   approve/reject sheet for the catalog. Unknowns triaged in
+   `frequency-survey.py --unknowns`.
 9. [ ] **NOAA weather radio alerts (SAME)**, 162.400-162.550 MHz: decode
    the alert headers (event, counties, times); the weekly test is a ready
    source.
 10. [ ] **Watchlist alerts**: notify, log or record when a talkgroup,
     callsign, radio ID or tone is heard. Two-tone paging (3) is one
     trigger: design them together.
-11. [ ] **POCSAG/FLEX paging** (hospitals, some fire departments).
+11. [ ] **POCSAG/FLEX paging** (hospitals, some fire departments): for VHF
+    (152-159 MHz) and 929 MHz. Not on this UHF window: the Part 22 paging
+    channels 454.025-454.650 are in DMR (SaiaNet), NXDN and analog use here
+    (tone-survey, 2026-11-29; 454.050, the likeliest, carries SaiaNet DMR
+    talkgroups). multimon-ng on a radiod FM channel, as rtl433-feed does.
 12. [ ] **APRS positions** (144.390): `aprs`/`aprsfeed` exist; feed their
     positions into monitor's locator display with D-STAR's and YSF's.
 13. [ ] **Reporting to other systems** (MQTT, perhaps others): calls,
     positions, alerts and receiver state as messages. Probably a wrapper
     reading radiod's status stream (as monitor and pcmrecord do) rather
-    than code in radiod.
+    than code in radiod. (rtl_433's readings already go to MQTT: see 23.)
+14. [ ] **CW IDs and the FCC's licenses**: decode the Morse IDs repeaters and
+    many Part 90 stations send (each 10-15 minutes) on the audit's channels,
+    and look the callsigns up in a local copy of the FCC's ULS downloads
+    (land mobile, amateur: licensee, location, frequencies), so the
+    unknowns are named from what's heard. The ULS data names unknowns by
+    frequency and distance too, without an ID. (In progress.)
+15. [ ] **Unit IDs on analog channels**: MDC-1200 (Motorola), FleetSync
+    (Kenwood), DTMF ANI: the radio's ID at push-to-talk, in tone-survey, to
+    tell a shared channel's users apart (freqs's "listen" cases: a DCS
+    listed, heard untoned).
+16. [ ] **Transcription and keyword alerts**: whisper.cpp on the recordings
+    (pcmrecord, tones): searchable text, alerts on chosen words (a street,
+    "structure fire"), beside the paging alerts.
+17. [ ] **Amateur satellites, 435-438 MHz**: Doppler correction by retuning a
+    radiod channel along a predicted pass; gr-satellites for the
+    telemetry; SatNOGS. After TinyGS.
+18. [ ] **Band openings (tropo)**: from activity's log, a sudden flood of new
+    weak carriers at night (Ontario across the lake): an alert.
+19. [ ] **Intermodulation finder**: check the unknowns' same-second groups
+    against sums and differences of the strong local signals (the Alden
+    school repeater 451.9875, the hotspot, the meter transmitter at
+    468.65625: 435.31875 = 2 x 451.9875 - 468.65625), to show what a notch
+    would clean up.
+20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
+    (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
+21. [ ] **DMR trunking**: follow Capacity Plus and Tier III (SaiaNet, the
+    busiest system here: 7 channels heard; the casinos likely Capacity
+    Plus). The biggest gap; a project on the scale of the P25 follower.
+22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with
+    transcripts), pages, rtl_433 devices, alerts.
+23. [x] **rtl_433** (contrib/rtl433-feed, rtl433.md): its decoders on a radiod
+    IQ channel at 433.92 MHz; JSON, MQTT, Home Assistant. Working
+    2026-11-29: 27 devices in 8 minutes (weather stations, thermometers,
+    passing cars' TPMS, interconnected smoke alarms). Later, perhaps: a
+    TPMS dashboard for our cars (if theirs are on 433.92: US cars are
+    mostly 315 MHz, out of this window).
 
 ## Ideas and open investigations
 
