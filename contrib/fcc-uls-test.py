@@ -114,11 +114,34 @@ class Uls(unittest.TestCase):
         self.assertNotIn('5551234', ' '.join(str(x) for x in lic))
 
     def test_nearest_first(self):
-        found = uls.licensed_on(self.db, 452.1, 0.0025, self.home)
+        found, unplaced = uls.licensed_on(self.db, 452.1, 0.0025, self.home)
         self.assertEqual([l['call'] for _, l in found], ['WQAB123', 'KZZ900'])
         self.assertLess(found[0][0], 1)
         self.assertGreater(found[1][0], 100)
-        self.assertEqual([l['call'] for _, l in uls.licensed_on(self.db, 452.1, 0.0025, self.home, 50)], ['WQAB123'])
+        found, unplaced = uls.licensed_on(self.db, 452.1, 0.0025, self.home, 50)
+        self.assertEqual(([l['call'] for _, l in found], unplaced), (['WQAB123'], 0))
+
+    def test_no_coordinates_not_within(self):
+        # A license whose sites have no coordinates isn't "within 50 km": counted apart
+        self.db.execute("UPDATE site SET lat = NULL, lon = NULL WHERE usi = 1")
+        found, unplaced = uls.licensed_on(self.db, 452.1, 0.0025, self.home, 50)
+        self.assertEqual((found, unplaced), ([], 1))
+        found, unplaced = uls.licensed_on(self.db, 452.1, 0.0025, self.home)
+        self.assertEqual(([l['call'] for _, l in found], unplaced), (['KZZ900', 'WQAB123'], 0))
+
+    def test_two_sites_same_city(self):
+        self.db.execute("INSERT INTO site VALUES(1, 2, 'F', '', 'NEARBY', '', 'NY', 43.1, -78.1, NULL)")
+        self.db.execute("INSERT INTO freq VALUES(1, 2, 1, 452.1, 'FB2', 50, NULL, NULL, '11K2F3E 7K60FXE')")
+        lic = self.db.execute("SELECT * FROM license WHERE call = 'WQAB123'").fetchone()
+        self.assertEqual(len(uls.describe(self.db, lic, self.home, 452.1)), 3)
+
+    def test_incomplete_download(self):
+        d = Path(self.tmp.name)
+        zip_of(d / 'bad.zip', {k: v for k, v in LAND.items() if k != 'FR.dat'})
+        with zipfile.ZipFile(d / 'bad.zip') as z, self.assertRaises(SystemExit):
+            uls.check_members(z, 'l_LMpriv', 'land')
+        with zipfile.ZipFile(d / 'amat.zip') as z:
+            uls.check_members(z, 'l_amat', 'personal')
 
     def test_describe(self):
         lic = self.db.execute("SELECT * FROM license WHERE call = 'KZZ900'").fetchone()
@@ -143,9 +166,12 @@ class Uls(unittest.TestCase):
         tones.write_text('frequency_mhz,transmissions,first,last,commonest,heard,ids\n'
                          '452.10000,5,a,b,"voice","voice x5","WQAB123 x2"\n'
                          '460.50000,3,a,b,"DMR","DMR x3","KZZ900 x1; W2ABC x1; N0NE x1"\n'
-                         '452.10000,1,a,b,"none","none x1",""\n')
+                         '452.10000,1,a,b,"none","none x1",""\n'
+                         '1500.00000,1,a,b,"none","none x1","WQAB123 x1"\n'
+                         '452.20000,1,a,b,"none","none x1","KZZ900 x1"\n')
         db = d / 'uls.db'
         disk = sqlite3.connect(db)
+        self.db.execute("INSERT INTO meta VALUES('band', '30-960')")
         self.db.commit()
         self.db.backup(disk)
         disk.close()
@@ -157,6 +183,8 @@ class Uls(unittest.TestCase):
         text = out.getvalue()
         self.assertIn('ID WQAB123 x2 (licensed here): WQAB123  Acme Trucking', text)
         self.assertIn('ID KZZ900 x1 (licensed here)', text)
+        self.assertIn("ID WQAB123 x1 (outside the database's band: not known)", text)
+        self.assertIn('ID KZZ900 x1 (NOT licensed on this frequency)', text)
         self.assertIn('ID W2ABC x1: W2ABC  A Ham', text)
         self.assertIn('ID N0NE x1: not in the database', text)
         self.assertIn('licensed: WQAB123  Acme Trucking', text)  # no ID: who's licensed, within 80 km

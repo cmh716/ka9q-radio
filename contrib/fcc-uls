@@ -88,6 +88,18 @@ def parse_home(text):
     return lat, lon
 
 
+REQUIRED = {'land': ('HD.dat', 'LO.dat', 'FR.dat', 'EM.dat', 'EN.dat'), 'personal': ('HD.dat', 'EN.dat')}
+
+
+def check_members(z, name, kind):
+    """A download with all the files it should have (a truncated or wrong
+    one would otherwise load as nothing, and replace a good database)"""
+    missing = [m for m in REQUIRED[kind] if m not in z.namelist()]
+    if missing:
+        raise SystemExit(f"{name}: not a complete ULS download (no {', '.join(missing)}): "
+                         'nothing changed; delete it and build again')
+
+
 def records(z, name):
     """A .dat file's records, as lists of fields. (Records end in \\r\\n; a
     field can hold a bare \\n, which isn't the end of one)"""
@@ -216,10 +228,13 @@ def cmd_build(s, args):
     band = tuple(float(x) for x in args.band.split('-')) if args.band else s['band']
     out = s['database']
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + '.new')
-    tmp.unlink(missing_ok=True)
     if shutil.which('curl') is None:
         sys.exit('fcc-uls build needs curl: sudo apt install curl')
+    # A staging file of its own (another build at the same time has its
+    # own), in place of the database only once complete and closed
+    fd, name = tempfile.mkstemp(prefix=out.name + '.', suffix='.new', dir=out.parent)
+    os.close(fd)
+    tmp = Path(name)
     db = sqlite3.connect(tmp)
     db.executescript(SCHEMA)
     # The downloads, in a folder of their own (untrusted data), gone after
@@ -236,6 +251,7 @@ def cmd_build(s, args):
             else:
                 path = download(name, work)
             with zipfile.ZipFile(path) as z:
+                check_members(z, name, 'personal' if name in PERSONAL else 'land')
                 if name in PERSONAL:
                     print(f'{name}: {load_amateur(db, z)} licenses', flush=True)
                 else:
@@ -255,6 +271,7 @@ def cmd_build(s, args):
         ('built', __import__('datetime').datetime.now().isoformat(timespec='seconds'))])
     db.commit()
     db.close()
+    os.chmod(tmp, 0o644)
     os.replace(tmp, out)
     print(f'{out}: {out.stat().st_size / 1e6:.0f} MB')
 
@@ -288,7 +305,7 @@ def describe(db, lic, home, mhz=None, tol=0.0025):
         params += [mhz - tol, mhz + tol]
     seen = set()
     for f in db.execute(q + ' ORDER BY f.mhz, f.class', params):
-        k = (f['mhz'], f['class'], f['emission'], f['city'])
+        k = (f['mhz'], f['class'], f['emission'], f['loc'], f['watts'])
         if k in seen:
             continue
         seen.add(k)
@@ -309,7 +326,9 @@ def cmd_call(s, args):
 
 
 def licensed_on(db, mhz, tol, home, limit_km=None):
-    """The licenses on mhz (within tol): (km or None, license), nearest first"""
+    """The licenses on mhz (within tol): (km or None, license), nearest
+    first; and how many were left out for having no site's coordinates,
+    with a distance limit (with home): they can't be said to be within it"""
     rows = db.execute('''SELECT f.usi, s.lat, s.lon FROM freq f LEFT JOIN site s ON s.usi = f.usi AND s.loc = f.loc
                          WHERE f.mhz BETWEEN ? AND ?''', (mhz - tol, mhz + tol)).fetchall()
     best = {}
@@ -318,20 +337,26 @@ def licensed_on(db, mhz, tol, home, limit_km=None):
         if r['usi'] not in best or (d is not None and (best[r['usi']] is None or d < best[r['usi']])):
             best[r['usi']] = d
     out = []
+    unplaced = 0
     for usi, d in best.items():
-        if limit_km is not None and d is not None and d > limit_km:
-            continue
+        if limit_km is not None and home:
+            if d is None:
+                unplaced += 1
+                continue
+            if d > limit_km:
+                continue
         out.append((d, db.execute('SELECT * FROM license WHERE usi = ?', (usi,)).fetchone()))
     out.sort(key=lambda x: (x[0] is None, x[0] or 0, x[1]['call']))
-    return out
+    return out, unplaced
 
 
 def cmd_freq(s, args):
     db = open_db(s)
     home = parse_home(args.home) if args.home else s['home']
     for mhz in args.mhz:
-        found = licensed_on(db, mhz, args.tolerance, home, args.km)
-        print(f'{mhz:.5f} MHz: {len(found)} licenses' + (f' within {args.km:g} km' if args.km and home else ''))
+        found, unplaced = licensed_on(db, mhz, args.tolerance, home, args.km)
+        print(f'{mhz:.5f} MHz: {len(found)} licenses' + (f' within {args.km:g} km' if args.km and home else '')
+              + (f' ({unplaced} more with no site location)' if unplaced else ''))
         for _, lic in found[:args.limit]:
             print('\n'.join('  ' + x for x in describe(db, lic, home, mhz, args.tolerance)))
 
@@ -345,6 +370,15 @@ def heard_ids(path):
                 call, _, n = item.rpartition(' x')
                 ids[call] = int(n or 0)
             yield float(row['frequency_mhz']), row.get('heard', ''), ids
+
+
+def in_band(db, mhz):
+    """mhz in the band the database was built for (others' frequencies weren't kept)"""
+    row = db.execute("SELECT value FROM meta WHERE key = 'band'").fetchone()
+    if row is None:
+        return True
+    lo, _, hi = row[0].partition('-')
+    return float(lo) <= mhz <= float(hi)
 
 
 def cmd_heard(s, args):
@@ -363,12 +397,14 @@ def cmd_heard(s, args):
             for l in lic:
                 on = l['amateur'] or db.execute('SELECT 1 FROM freq WHERE usi = ? AND mhz BETWEEN ? AND ?',
                                                 (l['usi'], mhz - 0.0025, mhz + 0.0025)).fetchone()
-                note = '' if l['amateur'] else (' (licensed here)' if on else ' (NOT licensed on this frequency)')
+                note = '' if l['amateur'] else (' (licensed here)' if on else
+                                                ' (outside the database\'s band: not known)' if not in_band(db, mhz) else
+                                                ' (NOT licensed on this frequency)')
                 d = describe(db, l, home, mhz if on and not l['amateur'] else None)
                 print(f'  ID {call} x{n}{note}: ' + d[0])
                 print('\n'.join('  ' + x for x in d[1:]))
         if not ids:
-            found = licensed_on(db, mhz, 0.0025, home, args.km)
+            found, unplaced = licensed_on(db, mhz, 0.0025, home, args.km)
             for dist, l in found[:args.limit]:
                 where = f'{dist:.0f} km' if dist is not None else ''
                 print(f"  licensed: {l['call']}  {l['name']}  {l['city']}, {l['state']}  {where}")
@@ -376,6 +412,8 @@ def cmd_heard(s, args):
                 print('  licensed: nobody' + (f' within {args.km:g} km' if home else '') + ' in the database')
             if len(found) > args.limit:
                 print(f'  ... and {len(found) - args.limit} more (fcc-uls freq {mhz:.5f})')
+            if unplaced:
+                print(f'  ({unplaced} more licensed with no site location: fcc-uls freq {mhz:.5f})')
 
 
 def main():
