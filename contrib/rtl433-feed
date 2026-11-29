@@ -1,5 +1,5 @@
 #!/bin/sh
-# rtl433-feed: rtl_433's device decoders (weather stations, tire pressure,
+# rtl433-feed: rtl_433's device decoders (contrib/rtl433.md) (weather stations, tire pressure,
 # remotes, meters...) on a radiod IQ channel, so no RTL-SDR is needed.
 #
 #   rtl433-feed [group [rate [centre]]]   (default ism433.local 250000 433.92M)

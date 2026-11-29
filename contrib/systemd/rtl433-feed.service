@@ -1,4 +1,4 @@
-# rtl_433's decoders on radiod's ISM channel (see contrib/rtl433-feed).
+# rtl_433's decoders on radiod's ISM channel (see contrib/rtl433.md).
 #   cp rtl433-feed.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now rtl433-feed
 [Unit]
@@ -7,6 +7,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# rtl_433's own options (MQTT, a choice of decoders): see contrib/rtl433.md, eg
+#Environment="RTL433_OPTIONS=-F mqtt://localhost:1883,retain=0,devices=rtl_433/devices[/model][/id][/channel]"
 ExecStart=%h/ka9q-radio/contrib/rtl433-feed ism433.local 250000 433.92M
 Restart=always
 RestartSec=10
