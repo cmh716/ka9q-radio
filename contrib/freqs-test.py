@@ -408,5 +408,33 @@ check(not any(r0['Proposal'].startswith('Identify WQAB123') or r0['Proposal'].st
 check(any(r0['Proposal'] == 'Identify KNEN375' and r0['Frequency'] == '466.0000' for r0 in rows) is False,
       'the channel added with its ID: its Notes have it already')
 
+# The log cut to its last days, the whole archived
+import gzip, os as _os
+full_log, full_cover = log.read_bytes(), (d / 'activity-coverage.csv').read_bytes()
+old_archive = d / 'activity-archive' / 'activity-old.csv.gz'
+old_archive.parent.mkdir(exist_ok=True)
+old_archive.write_bytes(b'')
+_os.utime(old_archive, (0, 0))
+now = datetime.datetime(2026, 11, 27, 0, 0, tzinfo=datetime.timezone.utc)
+quiet(freqs.rotate, s, 1.5, 4, now, False)   # cut at 2026-11-25 12:00
+with open(log, newline='') as f:
+    kept = list(csv.DictReader(f))
+check(kept and all(freqs.survey.parse_time(r['end']) >= now - datetime.timedelta(days=1.5) for r in kept)
+      and len(kept) < full_log.count(b'\n') - 1, 'the log: only its last days kept')
+with open(d / 'activity-coverage.csv', newline='') as f:
+    cov = list(csv.DictReader(f))
+check(len(cov) == 1 and cov[0]['start'] == '2026-11-25 12:00:00Z' and cov[0]['end'] == '2026-11-26 12:00:00Z',
+      'the coverage: clipped to the cut (watched from then)')
+saved = sorted((d / 'activity-archive').glob('activity-2*.csv.gz'))
+check(len(saved) == 1 and gzip.decompress(saved[0].read_bytes()) == full_log, 'the whole log archived, compressed')
+check(any(gzip.decompress(p.read_bytes()) == full_cover for p in (d / 'activity-archive').glob('activity-coverage-*.csv.gz')),
+      'the whole coverage archived')
+check(not old_archive.exists(), 'archives older than the weeks kept deleted')
+lines = log.read_bytes().splitlines(keepends=True)
+check(lines[0] == full_log.splitlines(keepends=True)[0] and all(l in full_log.splitlines(keepends=True) for l in lines[1:]),
+      'the rows kept byte for byte (activity reloads only rows ending in a quoted field)')
+rows = quiet(freqs.review, s)
+check(isinstance(rows, list), 'a review works from the cut log')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

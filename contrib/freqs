@@ -5,6 +5,7 @@
   freqs apply           your Approve/Reject marks applied to the catalog
   freqs config [--write]  what the radiod config would change; --write writes it
   freqs status          what's running, how much evidence there is, what's waiting
+  freqs rotate          the activity log cut to its last 3 days (the rest archived): weekly
 
 The evidence: activity's log (every transmission the receiver hears) and
 tone-survey's results (the tone or digital mode of each), both running all
@@ -887,6 +888,73 @@ def config(s, write):
         print(f'  sudo {s["names"].parent.parent / "deploy-names"}   (if you use it), then restart monitor')
 
 
+# --- the activity log, kept short ---
+
+def coverage_path(log):
+    return log.with_name(re.sub(r'(\.csv)?$', '-coverage.csv', log.name, count=1))
+
+
+def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
+    """The activity log and its coverage cut to their last keep_days (all a
+    review needs: 2 days' silence, a day's busy counts), the whole of each
+    as it was archived, compressed, in an archive folder beside them;
+    archives older than keep_weeks deleted. activity must be stopped (it
+    writes both): the weekly service stops it and starts it again"""
+    import gzip
+    log = s['activity']
+    cover = coverage_path(log)
+    if not log.exists():
+        print(f'{log}: no log yet')
+        return
+    if check_running and subprocess.run(['systemctl', '--user', 'is-active', '--quiet', 'freqs-activity']).returncode == 0:
+        sys.exit('freqs-activity is running (it writes the log): systemctl --user stop freqs-activity first')
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=keep_days)
+    archive = log.parent / 'activity-archive'
+    archive.mkdir(exist_ok=True)
+    stamp = now.strftime('%Y-%m-%dT%H%M%SZ')
+    replaced = {}
+    for path, end_column in ((log, 1), (cover, 1)):
+        if not path.exists():
+            continue
+        # The whole of it, compressed first (if that fails, nothing is cut)
+        saved = archive / f'{path.stem}-{stamp}.csv.gz'
+        with open(path, 'rb') as f, gzip.open(saved, 'wb') as g:
+            shutil.copyfileobj(f, g, 1 << 20)
+        # The rows kept as written, byte for byte (activity, reloading the
+        # log, takes only rows ending in a quoted field: a CSV writer's
+        # would be rewritten without the quotes)
+        kept, dropped = [], 0
+        with open(path, newline='') as f:
+            header = f.readline()
+            for line in f:
+                try:
+                    row = next(csv.reader([line]))
+                    start, end = survey.parse_time(row[0]), survey.parse_time(row[end_column])
+                except (IndexError, ValueError, StopIteration):
+                    dropped += 1  # (a part-written row)
+                    continue
+                if end < cutoff:
+                    dropped += 1
+                    continue
+                if path == cover and start < cutoff:  # (watched from the cut, not before)
+                    line = cutoff.strftime('%Y-%m-%d %H:%M:%SZ') + line[line.index(','):]
+                kept.append(line)
+        replaced[path] = (header, kept, dropped, saved)
+    for path, (header, kept, dropped, saved) in replaced.items():
+        tmp = path.with_name(f'.{path.name}.new')
+        with open(tmp, 'w', newline='') as f:
+            f.write(header)
+            f.writelines(kept)
+        os.replace(tmp, path)
+        print(f'{path}: {len(kept)} rows kept (since {cutoff:%Y-%m-%d %H:%M}Z), {dropped} cut; all of it in {saved}')
+    old = now - datetime.timedelta(weeks=keep_weeks)
+    for p in archive.glob('*.csv.gz'):
+        if datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc) < old:
+            p.unlink()
+            print(f'{p}: older than {keep_weeks} weeks, deleted')
+
+
 # --- status ---
 
 def status(s):
@@ -917,6 +985,9 @@ def main(argv=None):
     c = sub.add_parser('config', help='what the radiod config would change; --write writes it')
     c.add_argument('--write', action='store_true')
     sub.add_parser('status', help="what's running, how much evidence, what's waiting")
+    r = sub.add_parser('rotate', help='the activity log cut to its last days, the rest archived (freqs-rotate.timer)')
+    r.add_argument('--keep-days', type=float, default=3, help='days kept in the log (default 3)')
+    r.add_argument('--keep-weeks', type=float, default=4, help='archives kept this long (default 4)')
     args = ap.parse_args(argv)
     s = settings(args.settings)
     try:
@@ -926,6 +997,8 @@ def main(argv=None):
             apply(s)
         elif args.command == 'config':
             config(s, args.write)
+        elif args.command == 'rotate':
+            rotate(s, args.keep_days, args.keep_weeks)
         else:
             status(s)
     except (ValueError, OSError, csv.Error) as e:

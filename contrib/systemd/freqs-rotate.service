@@ -1,0 +1,15 @@
+# freqs-rotate: the activity log cut to its last 3 days, weekly (the rest
+# archived in ~/activity-archive/, compressed, for 4 weeks), so reviews stay
+# quick. activity is stopped for it, and started again whatever happens.
+# With freqs-rotate.timer:
+#   cp freqs-rotate.service freqs-rotate.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now freqs-rotate.timer
+[Unit]
+Description=freqs: the activity log cut to its last days, the rest archived
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/systemctl --user stop freqs-activity
+ExecStart=/usr/bin/python3 %h/ka9q-radio/contrib/freqs rotate
+ExecStopPost=/usr/bin/systemctl --user start freqs-activity

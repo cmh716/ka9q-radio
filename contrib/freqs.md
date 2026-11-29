@@ -176,9 +176,17 @@ and Canadian stations aren't in the FCC's database.
 
 - `catalog/backups/` gets a copy of the catalog before every change. Delete old
   ones whenever you like.
-- `activity.csv` grows by roughly 300,000 rows a day. To start it afresh, stop
-  freqs-activity, move `activity.csv` and `activity-coverage.csv` aside, and
-  start it again. Reviews then work from the new log only.
+- `activity.csv` grows by roughly 300,000 rows a day, and every review reads
+  all of it. `freqs-rotate.timer` (below) cuts it weekly, early on Sunday, to
+  its last 3 days, which is all a review needs (2 days' silence for a removal,
+  a day's count for a busy frequency in no list). activity is stopped for the
+  couple of minutes it takes and started again. The whole log and its
+  coverage, as they were, go to `~/activity-archive/`, compressed (about 25 MB
+  a week), and archives older than 4 weeks are deleted. By hand:
+  `systemctl --user start freqs-rotate`, or with other limits,
+  `freqs rotate --keep-days 3 --keep-weeks 4` with freqs-activity stopped.
+  Your decisions are in the catalog and `review-state.json`, and the tones and
+  IDs in `tone-survey.csv`, so none of it is lost with the log.
 
 ### Settings
 
@@ -194,11 +202,14 @@ services. Stop any you started by hand, then:
 
 ```sh
 mkdir -p ~/.config/systemd/user
-cp ~/ka9q-radio/contrib/systemd/freqs-*.service ~/.config/systemd/user/
+cp ~/ka9q-radio/contrib/systemd/freqs-*.service ~/ka9q-radio/contrib/systemd/freqs-*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now freqs-activity freqs-tone-survey
 sudo loginctl enable-linger $USER     # so they start at boot, logged in or not
+systemctl --user enable --now freqs-rotate.timer   # the activity log cut weekly
 ```
+
+(`systemctl --user list-timers` shows when it runs next.)
 
 Check them with `freqs status`, or `systemctl --user status freqs-activity`.
 To change their options (the radiod status group, the paths), edit the copies
