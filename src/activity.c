@@ -42,8 +42,10 @@
 // transmission (~half a second, as it's seen and the channel made) is
 // missed: CTCSS and DCS go on all through one; digital IDs are repeated.
 // With -r (tone-survey's results, read every minute), a frequency with -N
-// (10) transmissions judged is done: its channel goes, for those that
-// still need one (the busiest would otherwise keep the channels). With -U
+// (10) transmissions judged is done: from then on it has spare channels
+// only, giving them up to those that still need one (the busiest would
+// otherwise keep the channels), so that its Morse ID, sent now and then,
+// is still heard. With -U
 // n, a channel in no list heard n times in a day (a second or more, 50 kHz
 // wide at most, not the receiver's centre or 433.92 MHz) is audited too,
 // with spare channels: a listed one needing a channel takes one of theirs.
@@ -493,6 +495,13 @@ static uint32_t audit_ssrc(double f){
   return AUDIT_SSRC_BASE + (uint32_t)lrint(f / 125);
 }
 // A channel the audit holds, closed at once (a lifetime of one block)
+// Audited with spare channels only, giving them up to a listed one that
+// isn't done: one in no list, or one done (tone-survey has enough of it:
+// still listened to, for its Morse ID, now and then sent)
+static bool spare(struct watch const *w){
+  return w->unlisted || w->done;
+}
+
 static void audit_close(struct watch *w){
   uint8_t buffer[64],*bp = buffer;
   *bp++ = CMD;
@@ -519,11 +528,11 @@ static int audit_refused(int64_t now,double secs){
   return n;
 }
 // A frequency waiting (refused lately): what ends another's turn. A listed
-// one's turn ends only for a listed waiter (the unlisted have spare
-// channels only); an unlisted one's for any
+// one's turn (not done) ends only for another such waiter (the spare have
+// spare channels only); a spare one's for any
 static bool audit_waiting(int64_t now,bool listed_only){
   for(int k = 0; k < Nwatch; k++)
-    if(!(listed_only && Watch[k].unlisted) && Watch[k].refused != 0 && !Watch[k].done
+    if(!(listed_only && spare(&Watch[k])) && Watch[k].refused != 0
        && !(Watch[k].asked != 0 && (double)(now - Watch[k].asked) / BILLION < Audit_life) // (holding a channel already: not waiting)
        && (double)(now - Watch[k].refused) / BILLION < 10 && now >= Watch[k].rest_until)
       return true;
@@ -593,13 +602,11 @@ static void audit(double f,int64_t now){
   struct watch *w = watch_near(f);
   if(w == NULL)
     return;
-  if(w->done)
-    return; // (its channel closed as it was found done)
   if(now < w->rest_until)
     return; // its turn was had: others first
   bool const live = w->asked != 0 && (double)(now - w->asked) / BILLION < Audit_life;
   if(live && (double)(now - w->opened) / BILLION >= Audit_turn){
-    if(audit_waiting(now,!w->unlisted)){
+    if(audit_waiting(now,!spare(w))){
       // Its turn is over, and others are waiting: its channel goes now, and it rests
       audit_close(w);
       w->rest_until = now + (int64_t)(Audit_rest * BILLION);
@@ -613,11 +620,11 @@ static void audit(double f,int64_t now){
     return;
   if(!live){
     if(audit_busy(now) >= Audit_max){
-      // A listed one comes before the unlisted: one of theirs given up for it
+      // A listed one not done comes before the spare: one of theirs given up for it
       struct watch *u = NULL;
-      if(!w->unlisted)
+      if(!spare(w))
 	for(int k = 0; k < Nwatch; k++)
-	  if(Watch[k].unlisted && Watch[k].asked != 0 && (double)(now - Watch[k].asked) / BILLION < Audit_life
+	  if(spare(&Watch[k]) && Watch[k].asked != 0 && (double)(now - Watch[k].asked) / BILLION < Audit_life
 	     && (u == NULL || Watch[k].opened < u->opened))
 	    u = &Watch[k];
       if(u == NULL){
@@ -626,7 +633,8 @@ static void audit(double f,int64_t now){
       }
       audit_close(u);
       if(Verbose)
-	fprintf(stderr,"audit: %.5f MHz (in no list) gives its channel to %.5f MHz\n",u->freq * 1e-6,w->freq * 1e-6);
+	fprintf(stderr,"audit: %.5f MHz (%s) gives its channel to %.5f MHz\n",u->freq * 1e-6,
+		u->unlisted ? "in no list" : "done",w->freq * 1e-6);
     }
     w->opened = now;
     w->refused = 0; // (a channel now: no longer waiting)
@@ -676,7 +684,6 @@ static void audit_read_results(void){
     return; // (not written yet)
   char line[4096];
   int done = 0;
-  int64_t const now = wall_ns();
   while(fgets(line,sizeof line,fp) != NULL){
     char *end;
     double const mhz = strtod(line,&end);
@@ -699,14 +706,12 @@ static void audit_read_results(void){
     }
     for(int k = lo; k < Nwatch && Watch[k].freq <= f + 100; k++)
       if((Watch[k].unlisted ? n_unlisted : n) >= Audit_enough && !Watch[k].done){
+	// Done: from now on it has spare channels only, giving them up to any
+	// listed frequency not done (its Morse ID still heard, now and then)
 	Watch[k].done = true;
 	done++;
-	if(Watch[k].asked != 0 && (double)(now - Watch[k].asked) / BILLION < Audit_life){
-	  // (a lease lapsed already: no command, which would make the channel anew)
-	  audit_close(&Watch[k]); // its channel goes now, for others
-	  if(Verbose)
-	    fprintf(stderr,"audit: %.5f MHz: enough results, its channel given to others\n",Watch[k].freq * 1e-6);
-	}
+	if(Verbose)
+	  fprintf(stderr,"audit: %.5f MHz: enough results: spare channels only from now on\n",Watch[k].freq * 1e-6);
       }
   }
   fclose(fp);

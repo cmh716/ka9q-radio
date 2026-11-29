@@ -22,8 +22,13 @@ a digital call, its mode and IDs (P25 NAC, talkgroup; DMR, NXDN...), split
 where radiod says each call begins. Under half a second isn't judged; with
 no tone, code or call, under 1.5 s isn't counted.
 .P
+A Morse ID keyed in a transmission (a tone, 500 to 1300 Hz, keyed at 10 to
+40 words a minute), as repeaters and many licensed stations send, is read
+and its callsign (US: beginning A, K, N or W, letters and digits) kept for
+the frequency.
+.P
 The results, one row per frequency: transmissions, first and last heard,
-the commonest, and everything heard with counts, rewritten every minute
+the commonest, everything heard with counts, and the callsigns heard in Morse (ids), rewritten every minute
 and at exit. frequency-survey.py \-\-tones checks a candidate list's listed
 tones against them.
 .P

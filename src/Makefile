@@ -311,7 +311,10 @@ pcmrecord: pcmrecord.o attr.o talkgroup.o libstatus.a libradio.a
 activity: activity.o libstatus.a libradio.a
 	$(CC) $(LDFLAGS) -o $@ $^ -lm -lpthread $(LDLIBS)
 
-tone-survey.o: voice-detect.h
+tone-survey.o: voice-detect.h cw-detect.h
+
+cw-detect-test: cw-detect-test.c cw-detect.h
+	$(CC) $(CFLAGS) -o $@ cw-detect-test.c -lm
 
 voice-detect-test: voice-detect-test.c voice-detect.h
 	$(CC) $(CFLAGS) -o $@ voice-detect-test.c -lm

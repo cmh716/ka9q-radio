@@ -48,6 +48,7 @@
 #include "iir.h"
 #include "dcs.h"
 #include "voice-detect.h"
+#include "cw-detect.h"
 
 #define MAX_GROUPS 16
 #define MAX_SESSIONS 1024
@@ -152,9 +153,41 @@ struct freqstat {
   int nkinds;
   struct { char what[64]; int count; } kinds[MAX_KINDS];
   int other;            // the transmissions of kinds past MAX_KINDS
+  int nids;             // callsigns heard in Morse (the station's ID), with how often
+  struct { char call[16]; int count; } ids[8];
 };
 static struct freqstat Freqs[MAX_FREQS];
 static int Nfreqs;
+
+static struct freqstat *find_freq(double freq){
+  if(!(freq > 0))
+    return NULL;
+  for(int i = 0; i < Nfreqs; i++)
+    if(fabs(Freqs[i].freq - freq) < 1)
+      return &Freqs[i];
+  if(Nfreqs >= MAX_FREQS)
+    return NULL;
+  struct freqstat *f = &Freqs[Nfreqs++];
+  memset(f,0,sizeof *f);
+  f->freq = freq;
+  return f;
+}
+
+// A callsign heard in Morse on freq
+static void tally_id(double freq,char const *call){
+  struct freqstat *f = find_freq(freq);
+  if(f == NULL)
+    return;
+  for(int k = 0; k < f->nids; k++)
+    if(strcmp(f->ids[k].call,call) == 0){
+      f->ids[k].count++;
+      return;
+    }
+  if(f->nids < (int)(sizeof f->ids / sizeof f->ids[0])){
+    strlcpy(f->ids[f->nids].call,call,sizeof f->ids[0].call);
+    f->ids[f->nids++].count = 1;
+  }
+}
 
 static void tally(double freq,char const *what){
   if(!(freq > 0))
@@ -202,9 +235,9 @@ static void load_results(void){
   char line[4096];
   int loaded = 0;
   while(fgets(line,sizeof line,fp) != NULL && Nfreqs < MAX_FREQS){
-    char *field[6];
+    char *field[7];
     int n = 0;
-    for(char *p = line; n < 6 && p != NULL; n++){
+    for(char *p = line; n < 7 && p != NULL; n++){
       if(*p == '"'){ // quoted: to the closing quote (the labels hold no quotes)
 	field[n] = ++p;
 	p = strchr(p,'"');
@@ -220,7 +253,7 @@ static void load_results(void){
       }
     }
     if(n < 6)
-      continue; // (the header has six too: its frequency isn't a number)
+      continue; // (the header has as many: its frequency isn't a number. A 7th, ids, newer)
     char *end;
     double const mhz = strtod(field[0],&end);
     if(end == field[0] || !(mhz > 0))
@@ -253,7 +286,21 @@ static void load_results(void){
       } else
 	f->other += count;
     }
-    if(f->transmissions > 0){
+    // The ids column: "W2ABC x3; ..."
+    for(char *item = n >= 7 ? field[6] : NULL,*next; item != NULL && *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL){
+	*next = '\0';
+	next += 2;
+      }
+      char *x = strstr(item," x");
+      if(x == NULL || f->nids >= (int)(sizeof f->ids / sizeof f->ids[0]))
+	continue;
+      *x = '\0';
+      strlcpy(f->ids[f->nids].call,item,sizeof f->ids[0].call);
+      f->ids[f->nids++].count = atoi(x + 2);
+    }
+    if(f->transmissions > 0 || f->nids > 0){
       Nfreqs++;
       loaded++;
     }
@@ -292,7 +339,7 @@ static void write_results(void){
     return;
   }
   qsort(Freqs,(size_t)Nfreqs,sizeof Freqs[0],by_freq);
-  fprintf(fp,"frequency_mhz,transmissions,first,last,commonest,heard\n");
+  fprintf(fp,"frequency_mhz,transmissions,first,last,commonest,heard,ids\n");
   for(int i = 0; i < Nfreqs; i++){
     struct freqstat const *f = &Freqs[i];
     int order[MAX_KINDS][2];
@@ -312,9 +359,15 @@ static void write_results(void){
       snprintf(item,sizeof item,"%sother x%d",f->nkinds ? "; " : "",f->other);
       strlcat(heard,item,sizeof heard);
     }
+    char ids[256] = "";
+    for(int k = 0; k < f->nids; k++){
+      char item[40];
+      snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->ids[k].call,f->ids[k].count);
+      strlcat(ids,item,sizeof ids);
+    }
     char a[32],b[32];
-    fprintf(fp,"%.5f,%d,%s,%s,\"%s\",\"%s\"\n",f->freq * 1e-6,f->transmissions,utc(f->first,a,sizeof a),utc(f->last,b,sizeof b),
-	    f->nkinds ? f->kinds[order[0][0]].what : "",heard);
+    fprintf(fp,"%.5f,%d,%s,%s,\"%s\",\"%s\",\"%s\"\n",f->freq * 1e-6,f->transmissions,utc(f->first,a,sizeof a),
+	    utc(f->last,b,sizeof b),f->nkinds ? f->kinds[order[0][0]].what : "",heard,ids);
   }
   bool ok = !ferror(fp);
   ok = fclose(fp) == 0 && ok;
@@ -347,6 +400,7 @@ struct session {
   int tone_votes[N_TONES];
   struct dcs_decoder dcs;
   struct voice_detect voice;  // with no tone: someone talking, a carrier, or noise
+  struct cw_detect cw;        // a Morse ID in it (its buffer only while a transmission goes on)
   int dcs_votes;          // periods with a DCS code (the commonest kept below)
   int dcs_code[8];        // codes seen, and their periods
   bool dcs_inv[8];
@@ -376,6 +430,7 @@ static void tx_begin(struct session *sp){
     init_goertzel(&sp->tone[j],PL_tones[j] / (float)SAMPRATE);
   init_dcs_decoder(&sp->dcs,(float)SAMPRATE);
   vd_init(&sp->voice,(float)SAMPRATE);
+  cw_init(&sp->cw,(float)SAMPRATE);
   sp->dcs_votes = 0;
   sp->ndcs = 0;
 }
@@ -385,10 +440,21 @@ static void tx_end(struct session *sp){
   if(!sp->on)
     return;
   sp->on = false;
-  if((double)sp->samples / SAMPRATE < Min_seconds)
-    return;
   struct stream_info const *ip = info(&sp->sender,sp->ssrc,false);
   double const freq = ip != NULL ? ip->freq : 0;
+  // A Morse ID in it (whatever else it was, short ones too: an ID alone)
+  if((double)sp->samples / SAMPRATE >= 1.0 && sp->digital[0] == '\0'){
+    char text[128],call[16];
+    cw_decode(&sp->cw,text,sizeof text);
+    if(cw_callsign(text,call,sizeof call)[0] != '\0'){
+      if(Verbose)
+	printf("%.4f MHz  ID %s (\"%s\")\n",freq * 1e-6,call,text);
+      tally_id(freq,call);
+    }
+  }
+  cw_free(&sp->cw); // (its buffer: only while a transmission goes on)
+  if((double)sp->samples / SAMPRATE < Min_seconds)
+    return;
   char what[96];
   if(sp->digital[0] != '\0')
     strlcpy(what,sp->digital,sizeof what);
@@ -429,6 +495,7 @@ static void audio(struct session *sp,float const *x,int n){
       update_goertzel(&sp->tone[j],x[i]);
     process_dcs_sample(&sp->dcs,x[i]);
     vd_sample(&sp->voice,x[i]);
+    cw_sample(&sp->cw,x[i]);
     if(++sp->tone_fill >= (int)(Tone_period * SAMPRATE)){
       sp->tone_fill = 0;
       sp->periods++;
@@ -467,6 +534,7 @@ static void release_due(struct session *sp,bool all);
 static void end_session(struct session *sp){
   release_due(sp,true);
   tx_end(sp);
+  cw_free(&sp->cw);
   if(sp->opus != NULL)
     opus_decoder_destroy(sp->opus);
   if(sp->src != NULL)
