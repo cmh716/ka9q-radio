@@ -85,7 +85,9 @@ for DMR, D-STAR and YSF.
     and look the callsigns up in a local copy of the FCC's ULS downloads
     (land mobile, amateur: licensee, location, frequencies), so the
     unknowns are named from what's heard. The ULS data names unknowns by
-    frequency and distance too, without an ID. (In progress.)
+    frequency and distance too, without an ID. Done: cw-detect.h in
+    tone-survey (its ids column), contrib/fcc-uls (freqs.md). Next: the
+    ULS licensee as the placeholder name in freqs's Add proposals.
 15. [ ] **Unit IDs on analog channels**: MDC-1200 (Motorola), FleetSync
     (Kenwood), DTMF ANI: the radio's ID at push-to-talk, in tone-survey, to
     tell a shared channel's users apart (freqs's "listen" cases: a DCS

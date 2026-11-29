@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""fcc-uls: a local copy of the FCC's licenses (ULS), to name what's heard.
+
+  fcc-uls build             download the FCC's weekly files and make the database
+  fcc-uls call W2ABC ...    a callsign's licensee, place, and frequencies
+  fcc-uls freq 452.1 ...    who is licensed on a frequency, nearest first
+  fcc-uls heard             each frequency tone-survey has results for: the
+                            callsigns heard in Morse there, looked up, and
+                            whether the license lists the frequency; for the
+                            others, who is licensed on it
+
+The land mobile licenses (business, industrial, public safety: Part 90),
+and paging are kept for the states named (where a license has a
+transmitter site) and the band given; the amateur and GMRS licenses for
+everyone (name and place only: they list no frequencies). Each
+frequency comes with its site, power, station class (FB2: a repeater,
+FB: a base, MO: mobiles) and emission (11K2F3E: analog FM; 8K10F1E: P25;
+7K60FXE: DMR or NXDN; 4K00F1E: NXDN 6.25 kHz). Rebuild now and then:
+the FCC replaces the files each week.
+
+Settings (all optional), in ~/Frequencies/freqs.conf:
+
+  [uls]
+  database = ~/.local/share/fcc-uls/uls.db
+  states = NY,PA            ; the states whose land mobile licenses are kept
+  band = 30-960             ; MHz
+  home = 43.0,-78.0         ; your latitude and longitude: distances, nearest first
+  tones = ~/tone-survey.csv
+"""
+# SPDX-License-Identifier: GPL-3.0-or-later
+import argparse
+import configparser
+import csv
+import io
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+URL = 'https://data.fcc.gov/download/pub/uls/complete/{}.zip'
+LAND_MOBILE = ['l_LMcomm', 'l_LMpriv', 'l_paging']
+PERSONAL = ['l_amat', 'l_gmrs']   # (a licensee's name and place: no sites or frequencies)
+DEFAULTS = {
+    'database': '~/.local/share/fcc-uls/uls.db',
+    'states': '',
+    'band': '30-960',
+    'home': '',
+    'tones': '~/tone-survey.csv',
+}
+SCHEMA = '''
+CREATE TABLE license(usi INTEGER PRIMARY KEY, call TEXT, service TEXT, status TEXT,
+  expires TEXT, name TEXT, city TEXT, state TEXT, amateur INTEGER);
+CREATE INDEX license_call ON license(call);
+CREATE TABLE site(usi INTEGER, loc INTEGER, kind TEXT, address TEXT, city TEXT, county TEXT,
+  state TEXT, lat REAL, lon REAL, radius_km REAL, PRIMARY KEY(usi, loc));
+CREATE TABLE freq(usi INTEGER, loc INTEGER, ant INTEGER, mhz REAL, class TEXT,
+  watts REAL, erp REAL, units INTEGER, emission TEXT);
+CREATE INDEX freq_mhz ON freq(mhz);
+CREATE INDEX freq_usi ON freq(usi);
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+'''
+
+
+def settings(path=None):
+    cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'))
+    cp.read_dict({'uls': DEFAULTS})
+    cp.read(os.path.expanduser(path or '~/Frequencies/freqs.conf'))
+    s = dict(cp['uls'])
+    s['database'] = Path(os.path.expanduser(s['database']))
+    s['tones'] = Path(os.path.expanduser(s['tones']))
+    s['states'] = {x.strip().upper() for x in s['states'].split(',') if x.strip()}
+    lo, _, hi = s['band'].partition('-')
+    s['band'] = (float(lo), float(hi))
+    s['home'] = parse_home(s['home'])
+    return s
+
+
+def parse_home(text):
+    if not text.strip():
+        return None
+    lat, lon = (float(x) for x in text.split(','))
+    return lat, lon
+
+
+def records(z, name):
+    """A .dat file's records, as lists of fields. (Records end in \\r\\n; a
+    field can hold a bare \\n, which isn't the end of one)"""
+    if name not in z.namelist():
+        return
+    with z.open(name) as f:
+        pending = ''
+        for line in io.TextIOWrapper(f, encoding='latin-1', newline=''):
+            pending += line
+            if not pending.endswith('\r\n'):
+                continue
+            yield pending[:-2].split('|')
+            pending = ''
+        if pending.strip():
+            yield pending.rstrip('\r\n').split('|')
+
+
+def field(p, i):
+    return p[i].strip() if i < len(p) else ''
+
+
+def num(text):
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def coord(p, at):
+    """Degrees, minutes, seconds and N/S/E/W from field at on"""
+    d, m, s, h = (field(p, at + k) for k in range(4))
+    if not d:
+        return None
+    v = float(d) + float(m or 0) / 60 + float(s or 0) / 3600
+    return -v if h in ('S', 'W') else v
+
+
+def km(a, b):
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(h))
+
+
+def load_land_mobile(db, z, states, band):
+    """One land mobile file's active licenses with a site in states (all
+    states if none named), and their frequencies in band"""
+    active = {}
+    for p in records(z, 'HD.dat'):
+        if field(p, 5) == 'A':
+            active[int(p[1])] = (field(p, 4), field(p, 6), 'A', field(p, 8))
+    keep = set()
+    for p in records(z, 'LO.dat'):
+        usi = int(p[1])
+        if usi in active and (not states or field(p, 14) in states):
+            keep.add(usi)
+    sites = {} # (a second pass: only the kept licenses' sites, all of them)
+    for p in records(z, 'LO.dat'):
+        usi = int(p[1])
+        if usi in keep:
+            loc = int(field(p, 8) or 0)
+            sites[(usi, loc)] = (usi, loc, field(p, 6), field(p, 11), field(p, 12), field(p, 13), field(p, 14),
+                                 coord(p, 19), coord(p, 23), num(field(p, 15)))
+    emission = {}
+    for p in records(z, 'EM.dat'):
+        usi = int(p[1])
+        if usi in keep and field(p, 9):
+            k = (usi, field(p, 5), field(p, 6), num(field(p, 7)))
+            emission.setdefault(k, [])
+            if field(p, 9) not in emission[k]:
+                emission[k].append(field(p, 9))
+    freqs = []
+    used = set()
+    lo, hi = band
+    for p in records(z, 'FR.dat'):
+        usi = int(p[1])
+        mhz = num(field(p, 10))
+        if usi not in keep or mhz is None or not lo <= mhz <= hi:
+            continue
+        loc, ant = field(p, 6), field(p, 7)
+        units = num(field(p, 24))
+        freqs.append((usi, int(loc or 0), int(ant or 0), mhz, field(p, 8), num(field(p, 15)), num(field(p, 16)),
+                      int(units) if units is not None else None,
+                      ' '.join(emission.get((usi, loc, ant, mhz), []))))
+        used.add(usi)
+    names = {}
+    for p in records(z, 'EN.dat'):
+        usi = int(p[1])
+        if usi in used and field(p, 5) == 'L':
+            names[usi] = (field(p, 7), field(p, 16), field(p, 17))
+    db.executemany('INSERT OR REPLACE INTO license VALUES(?,?,?,?,?,?,?,?,0)',
+                   [(u, *active[u], *names.get(u, ('', '', ''))) for u in used])
+    db.executemany('INSERT OR REPLACE INTO site VALUES(?,?,?,?,?,?,?,?,?,?)',
+                   [v for k, v in sites.items() if k[0] in used])
+    db.executemany('INSERT INTO freq VALUES(?,?,?,?,?,?,?,?,?)', freqs)
+    return len(used), len(freqs)
+
+
+def load_amateur(db, z):
+    active = {}
+    for p in records(z, 'HD.dat'):
+        if field(p, 5) == 'A':
+            active[int(p[1])] = (field(p, 4), field(p, 6), 'A', field(p, 8))
+    rows = []
+    for p in records(z, 'EN.dat'):
+        usi = int(p[1])
+        if usi in active and field(p, 5) == 'L':
+            rows.append((usi, *active.pop(usi), field(p, 7), field(p, 16), field(p, 17)))
+    db.executemany('INSERT OR REPLACE INTO license VALUES(?,?,?,?,?,?,?,?,1)', rows)
+    return len(rows)
+
+
+def download(name, where):
+    path = where / f'{name}.zip'
+    part = where / f'{name}.zip.part'
+    print(f'{name}: downloading', flush=True)
+    # (with curl: the FCC's server turns Python's urllib away)
+    if subprocess.run(['curl', '-fL', '--retry', '3', '-sS', '-o', str(part), URL.format(name)]).returncode != 0:
+        part.unlink(missing_ok=True)
+        sys.exit(f'{name}: the download failed')
+    os.replace(part, path)
+    return path
+
+
+def cmd_build(s, args):
+    states = {x.strip().upper() for x in args.states.split(',')} if args.states else s['states']
+    band = tuple(float(x) for x in args.band.split('-')) if args.band else s['band']
+    out = s['database']
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + '.new')
+    tmp.unlink(missing_ok=True)
+    if shutil.which('curl') is None:
+        sys.exit('fcc-uls build needs curl: sudo apt install curl')
+    db = sqlite3.connect(tmp)
+    db.executescript(SCHEMA)
+    # The downloads, in a folder of their own (untrusted data), gone after
+    # (or kept in --downloads)
+    work = Path(tempfile.mkdtemp(prefix='fcc-uls-', dir=out.parent))
+    keep = Path(os.path.expanduser(args.downloads)) if args.downloads else None
+    try:
+        for name in LAND_MOBILE + ([] if args.no_amateur else PERSONAL):
+            if keep is not None:
+                keep.mkdir(parents=True, exist_ok=True)
+                path = keep / f'{name}.zip'
+                if not path.exists():
+                    download(name, keep)
+            else:
+                path = download(name, work)
+            with zipfile.ZipFile(path) as z:
+                if name in PERSONAL:
+                    print(f'{name}: {load_amateur(db, z)} licenses', flush=True)
+                else:
+                    n, f = load_land_mobile(db, z, states, band)
+                    print(f'{name}: {n} licenses, {f} frequencies', flush=True)
+            if path.parent == work:
+                path.unlink()
+            db.commit()
+    except BaseException:
+        db.close()
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    db.executemany('INSERT INTO meta VALUES(?,?)', [
+        ('states', ','.join(sorted(states)) or 'all'), ('band', f'{band[0]:g}-{band[1]:g}'),
+        ('built', __import__('datetime').datetime.now().isoformat(timespec='seconds'))])
+    db.commit()
+    db.close()
+    os.replace(tmp, out)
+    print(f'{out}: {out.stat().st_size / 1e6:.0f} MB')
+
+
+def open_db(s):
+    if not s['database'].exists():
+        sys.exit(f"{s['database']}: no database yet: fcc-uls build")
+    db = sqlite3.connect(s['database'])
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def site_text(row, home):
+    where = ', '.join(x for x in (row['city'], row['state']) if x)
+    if row['lat'] is not None and home:
+        where += f" ({km(home, (row['lat'], row['lon'])):.0f} km)"
+    return where
+
+
+def describe(db, lic, home, mhz=None, tol=0.0025):
+    """A license, in a few lines: its frequencies (those near mhz, if given)"""
+    status = '' if lic['status'] == 'A' else f" (status {lic['status']})"
+    place = ', '.join(x for x in (lic['city'], lic['state']) if x)
+    lines = [f"{lic['call']}  {lic['name']}  {place}  [{lic['service']}, expires {lic['expires']}]{status}"]
+    if lic['amateur']:
+        return lines
+    q = 'SELECT f.*, s.city, s.state, s.lat, s.lon FROM freq f LEFT JOIN site s ON s.usi = f.usi AND s.loc = f.loc WHERE f.usi = ?'
+    params = [lic['usi']]
+    if mhz is not None:
+        q += ' AND f.mhz BETWEEN ? AND ?'
+        params += [mhz - tol, mhz + tol]
+    seen = set()
+    for f in db.execute(q + ' ORDER BY f.mhz, f.class', params):
+        k = (f['mhz'], f['class'], f['emission'], f['city'])
+        if k in seen:
+            continue
+        seen.add(k)
+        power = f"{f['watts']:g} W" if f['watts'] else ''
+        lines.append(f"    {f['mhz']:.5f}  {f['class']:4} {power:>7}  {f['emission'] or '':24} {site_text(f, home)}")
+    return lines
+
+
+def cmd_call(s, args):
+    db = open_db(s)
+    home = parse_home(args.home) if args.home else s['home']
+    for call in args.calls:
+        rows = db.execute('SELECT * FROM license WHERE call = ?', (call.upper(),)).fetchall()
+        if not rows:
+            print(f'{call.upper()}: not in the database (another state, or not licensed)')
+        for lic in rows:
+            print('\n'.join(describe(db, lic, home)))
+
+
+def licensed_on(db, mhz, tol, home, limit_km=None):
+    """The licenses on mhz (within tol): (km or None, license), nearest first"""
+    rows = db.execute('''SELECT f.usi, s.lat, s.lon FROM freq f LEFT JOIN site s ON s.usi = f.usi AND s.loc = f.loc
+                         WHERE f.mhz BETWEEN ? AND ?''', (mhz - tol, mhz + tol)).fetchall()
+    best = {}
+    for r in rows:
+        d = km(home, (r['lat'], r['lon'])) if home and r['lat'] is not None else None
+        if r['usi'] not in best or (d is not None and (best[r['usi']] is None or d < best[r['usi']])):
+            best[r['usi']] = d
+    out = []
+    for usi, d in best.items():
+        if limit_km is not None and d is not None and d > limit_km:
+            continue
+        out.append((d, db.execute('SELECT * FROM license WHERE usi = ?', (usi,)).fetchone()))
+    out.sort(key=lambda x: (x[0] is None, x[0] or 0, x[1]['call']))
+    return out
+
+
+def cmd_freq(s, args):
+    db = open_db(s)
+    home = parse_home(args.home) if args.home else s['home']
+    for mhz in args.mhz:
+        found = licensed_on(db, mhz, args.tolerance, home, args.km)
+        print(f'{mhz:.5f} MHz: {len(found)} licenses' + (f' within {args.km:g} km' if args.km and home else ''))
+        for _, lic in found[:args.limit]:
+            print('\n'.join('  ' + x for x in describe(db, lic, home, mhz, args.tolerance)))
+
+
+def heard_ids(path):
+    """tone-survey's results: (MHz, what was heard, {callsign: count})"""
+    with open(path, newline='') as f:
+        for row in csv.DictReader(f):
+            ids = {}
+            for item in filter(None, (row.get('ids') or '').split('; ')):
+                call, _, n = item.rpartition(' x')
+                ids[call] = int(n or 0)
+            yield float(row['frequency_mhz']), row.get('heard', ''), ids
+
+
+def cmd_heard(s, args):
+    db = open_db(s)
+    home = s['home']
+    tones = Path(os.path.expanduser(args.tones)) if args.tones else s['tones']
+    for mhz, heard, ids in heard_ids(tones):
+        if args.ids_only and not ids:
+            continue
+        print(f'{mhz:.5f}  {heard}')
+        for call, n in ids.items():
+            lic = db.execute('SELECT * FROM license WHERE call = ?', (call,)).fetchall()
+            if not lic:
+                print(f'  ID {call} x{n}: not in the database')
+                continue
+            for l in lic:
+                on = l['amateur'] or db.execute('SELECT 1 FROM freq WHERE usi = ? AND mhz BETWEEN ? AND ?',
+                                                (l['usi'], mhz - 0.0025, mhz + 0.0025)).fetchone()
+                note = '' if l['amateur'] else (' (licensed here)' if on else ' (NOT licensed on this frequency)')
+                d = describe(db, l, home, mhz if on and not l['amateur'] else None)
+                print(f'  ID {call} x{n}{note}: ' + d[0])
+                print('\n'.join('  ' + x for x in d[1:]))
+        if not ids:
+            found = licensed_on(db, mhz, 0.0025, home, args.km)
+            for dist, l in found[:args.limit]:
+                where = f'{dist:.0f} km' if dist is not None else ''
+                print(f"  licensed: {l['call']}  {l['name']}  {l['city']}, {l['state']}  {where}")
+            if not found:
+                print('  licensed: nobody' + (f' within {args.km:g} km' if home else '') + ' in the database')
+            if len(found) > args.limit:
+                print(f'  ... and {len(found) - args.limit} more (fcc-uls freq {mhz:.5f})')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--settings', help='settings file (default ~/Frequencies/freqs.conf)')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    b = sub.add_parser('build', help="download the FCC's files and make the database")
+    b.add_argument('--states', help='land mobile licenses with a site in these (eg NY,PA); default the setting, else all')
+    b.add_argument('--band', help='MHz, eg 30-960 (default the setting)')
+    b.add_argument('--no-amateur', action='store_true', help='leave out the amateur and GMRS licenses')
+    b.add_argument('--downloads', help='a folder: its .zip files used instead of downloading; new ones go there (and are kept)')
+    c = sub.add_parser('call', help="a callsign's licensee, place and frequencies")
+    c.add_argument('calls', nargs='+')
+    c.add_argument('--home', help='LAT,LON (default the setting)')
+    f = sub.add_parser('freq', help='who is licensed on a frequency, nearest first')
+    f.add_argument('mhz', nargs='+', type=float)
+    f.add_argument('--tolerance', type=float, default=0.0025, help='MHz (default 0.0025)')
+    f.add_argument('--km', type=float, help='only within this distance of home')
+    f.add_argument('--limit', type=int, default=10)
+    f.add_argument('--home', help='LAT,LON (default the setting)')
+    h = sub.add_parser('heard', help="tone-survey's frequencies: the IDs heard, looked up; who is licensed")
+    h.add_argument('--tones', help="tone-survey's results (default the setting)")
+    h.add_argument('--ids-only', action='store_true', help='only frequencies where a Morse ID was heard')
+    h.add_argument('--km', type=float, default=80, help='licenses within this distance of home (default 80)')
+    h.add_argument('--limit', type=int, default=3)
+    args = ap.parse_args()
+    s = settings(args.settings)
+    {'build': cmd_build, 'call': cmd_call, 'freq': cmd_freq, 'heard': cmd_heard}[args.cmd](s, args)
+
+
+if __name__ == '__main__':
+    main()

@@ -64,9 +64,11 @@ you've added included) against the latest evidence, as well as everything in
 `downloads/`. A channel heard with a different tone, or gone digital, or silent,
 is proposed again whenever the evidence says so.
 
-There's one limit. To spread its channels around, the audit stops listening to a
-frequency once tone-survey has identified 10 of its transmissions. After that,
-a channel's tone isn't re-measured, though its activity (or silence) still is.
+There's one limit. To spread its channels around, the audit puts a frequency
+last in line once tone-survey has identified 10 of its transmissions: it's
+listened to only when a channel is free, and gives it up to any frequency that
+needs one. After that, a channel's tone is measured seldom, though its activity
+(or silence) still is all the time.
 To measure every tone afresh, say every few months, start a new tone survey:
 
 ```sh
@@ -93,6 +95,55 @@ To check more lists, save them in `~/Frequencies/downloads/` (RadioReference
 county downloads, RepeaterBook exports) or `~/Frequencies/downloads/sites/`
 (trunked site downloads), then restart activity:
 `systemctl --user restart freqs-activity`.
+
+### Who is it? Morse IDs and the FCC's licenses
+
+Repeaters and many licensed stations send their callsign in Morse every 10 to
+15 minutes. tone-survey reads it and keeps it with the frequency (its `ids`
+column, eg `WQAB123 x3`). `fcc-uls`, with a local copy of the FCC's license
+database, says whose callsign it is, and whether their license lists the
+frequency. Where no ID is heard, it lists who is licensed on the frequency,
+nearest first.
+
+Once, and again every month or two (the FCC replaces its files weekly):
+
+```sh
+~/ka9q-radio/contrib/fcc-uls build --states NY,PA
+```
+
+It downloads about 750 MB (the land mobile, paging, GMRS and amateur
+licenses), keeps the land mobile licenses with a transmitter in those states,
+and makes `~/.local/share/fcc-uls/uls.db`. The downloads are deleted
+afterwards, unless you name a folder to keep them in, with `--downloads`. It
+takes several minutes.
+
+With your location in `~/Frequencies/freqs.conf`, distances are shown and the
+nearest licenses come first:
+
+```ini
+[uls]
+home = 43.0,-78.0        ; your latitude and longitude
+states = NY,PA           ; the default for build
+```
+
+Then:
+
+```sh
+fcc-uls heard               # every frequency surveyed: the IDs heard, looked up; who is licensed (80 km)
+fcc-uls heard --ids-only    # only where an ID was heard
+fcc-uls call WQAB123        # a callsign: licensee, place, its frequencies
+fcc-uls freq 452.1 --km 50  # who is licensed on a frequency
+```
+
+(in `~/ka9q-radio/contrib/`). Each frequency comes with its station class
+(FB2 a repeater, FB a base station, MO mobiles), its power, and its emission,
+which tells the mode: 11K2F3E or 16K0F3E analog FM, 8K10F1E P25, 7K60FXE DMR or
+NXDN, 4K00F1E NXDN 6.25 kHz.
+
+An ID heard on a frequency its license doesn't list is worth a look: a
+licensee who moved, a typo in a list, or a station off its license. Many
+stations don't send Morse IDs at all (voice IDs, digital systems' own IDs),
+and Canadian stations aren't in the FCC's database.
 
 ### Housekeeping
 
