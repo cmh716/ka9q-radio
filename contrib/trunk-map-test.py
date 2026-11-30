@@ -357,6 +357,19 @@ finally:
     sys.stdout, sys.stderr = saved
 check(rc == 1 and 'dmr-channels' not in out.getvalue() and 'journalctl failed' in err.getvalue(),
       'the command line: journalctl failing exits 1, no report')
+# --since with journalctl's relative time ("-2h", as the docs give it)
+seen_since = []
+saved_jl = tm.journal_lines
+tm.journal_lines = lambda unit, since: (seen_since.append(since), iter(()))[1]
+out = io.StringIO()
+sys.stdout, saved = out, sys.stdout
+try:
+    rc = tm.main(['--site', 'T', '--protocol', 'dmr', '--control', '424m7125', '--candidates', '424m425',
+                  '--journal', 'radiod@fobos-uhf', '--since', '-2h', '--withhold', '2'])
+finally:
+    sys.stdout = saved
+    tm.journal_lines = saved_jl
+check(rc == 0 and seen_since == ['-2h'], '--since -2h: taken as the time, not an option')
 # A journalctl that writes much to stderr before closing stdout: no hang
 with tempfile.TemporaryDirectory() as d:
     fake = Path(d) / 'journalctl'
