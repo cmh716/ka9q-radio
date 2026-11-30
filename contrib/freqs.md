@@ -95,8 +95,19 @@ say **none**: untoned, not yet told apart).
 
 A proposal appears only when the evidence is strong: at least 10 identified
 transmissions, 60% of them agreeing. FRS and GMRS channels are never changed
-or removed. Trunked systems' channels (their site lists in `downloads/sites/`)
-are never added as conventional channels.
+or removed. Trunked systems' channels are never added as conventional
+channels, for a tone or mode heard or for a Morse ID: those in their site lists
+(`downloads/sites/`, a county download's TRS rows) and those of the systems
+radiod follows (a section of its config with `follow = yes`, `nxdn-channels`,
+`ltr-repeaters` or `control-channels`: all its frequencies), so a system you
+found by ear counts too.
+
+Nor is a frequency midway between two of a system's channels 12.5 kHz apart
+(6.25 kHz from each). When both key at once, which a busy site's channels
+often do, activity sees one signal twice as wide, centred between them, and
+a receiver there hears both (a DMR decoder there reports itself 6 kHz off).
+Such a frequency already added from hearing it (Source `freqs: heard, in no
+list`) is proposed for removal: its calls are the system's.
 
 To check more lists, save them in `~/Frequencies/downloads/` (RadioReference
 county downloads, RepeaterBook exports) or `~/Frequencies/downloads/sites/`
@@ -162,7 +173,12 @@ it, a callsign goes unnamed):
   the ID in that proposal's Why.
 
 A callsign heard once counts only if its license lists the frequency; any
-other needs to be heard twice (a misread is rarely repeated). Once a channel's
+other needs to be heard twice (a misread is rarely repeated). A callsign one
+letter from another heard more often on the same frequency, the two letters a
+single Morse element apart (T `-` and E `.`, I `..` and S `...`), is taken for
+a misread of it: it gets no proposal, and the other's Why says so (`also read
+as N2SIE x3 (likely misread)`). Unless it's licensed on the frequency and the
+other isn't: then both are proposed. Once a channel's
 Notes have the callsign, it isn't proposed again. The proposals appear at the
 next `freqs review`, so they wait for you rather than changing the catalog by
 themselves; run a review every day or two.

@@ -408,6 +408,63 @@ check(not any(r0['Proposal'].startswith('Identify WQAB123') or r0['Proposal'].st
 check(any(r0['Proposal'] == 'Identify KNEN375' and r0['Frequency'] == '466.0000' for r0 in rows) is False,
       'the channel added with its ID: its Notes have it already')
 
+# Morse misreads: one element apart (a dot for a dash, one more or fewer)
+check(freqs.one_element('T', 'E') and freqs.one_element('I', 'S') and freqs.one_element('D', 'B')
+      and freqs.one_element('T', 'M'), 'T/E, I/S, D/B, T/M: one Morse element apart')
+check(not freqs.one_element('A', 'N') and not freqs.one_element('E', 'S') and not freqs.one_element('C', 'T'),
+      'A/N (two swapped), E/S (two more), C/T: not')
+check(freqs.misreads({'N2SIT': 8, 'N2SIE': 3}) == {'N2SIE': 'N2SIT'}, 'N2SIE, heard less: a misread of N2SIT')
+check(freqs.misreads({'N2SIT': 3, 'N2SIE': 3}) == {}, 'heard as often: neither taken for the other')
+check(freqs.misreads({'N2SIT': 8, 'N2SAE': 3, 'WQAB123': 2}) == {}, 'two characters apart, or another call: not misreads')
+
+# Trunked systems radiod follows (its config): their channels not added for an ID
+(d / '01-trunked.conf').write_text(
+    '[Cabs]\nmode = nxdn96\nfollow = yes\nfreq = "469m1"   # the control channel\n'
+    'nxdn-channels = "5:469m15 6:469m2"\n'
+    '[LTR]\nmode = ltr\nltr-repeaters = "1:469m25"\nfreq = "469m25"\n'
+    '#[Old]\n#mode = ltr\n#follow = yes\n#freq = "469m35"\n'
+    '[Plain]\nmode = npm\nfreq = "469m3 469m4"\n')
+check(freqs.config_trunked(d) == {469100000, 469150000, 469200000, 469250000},
+      "the config's trunked sections (follow, nxdn-channels, ltr-repeaters): all their frequencies; not a commented or a plain one")
+check(freqs.radiod_freq('454m45') == 454.45e6 and freqs.radiod_freq('162k5') == 162.5e3
+      and freqs.radiod_freq('446.0m') == 446e6 and freqs.radiod_freq('x') is None, "radiod's frequency notation")
+tones2 = d / 'tones-ids.csv'
+with open(tones2, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(['frequency_mhz', 'transmissions', 'first', 'last', 'commonest', 'heard', 'ids'])
+    w.writerow(['458.00000', '30', '', '', '88.5 PL', '88.5 PL x30', 'W2ABT x8; W2ABE x3'])  # T/E: a misread, on a catalog channel
+    w.writerow(['469.15000', '30', '', '', 'NXDN (no voice)', 'NXDN (no voice) x30', 'WQAB123 x3'])  # a trunked channel
+    w.writerow(['469.40000', '30', '', '', 'none', 'none x30', 'KZZ998 x2'])  # a plain one
+extra = freqs.identify_rows(dict(s, tones=tones2), freqs.survey.read_tones(str(tones2)), [])
+r = [p for p in extra if p['Frequency'] == '458.0000']
+check(len(r) == 1 and r[0]['Proposal'] == 'Identify W2ABT' and 'also read as W2ABE x3 (likely misread)' in r[0]['Why'],
+      "a misread: no proposal of its own, named in the real call's Why")
+check(not any('W2ABE' in p['Proposal'] for p in extra), 'the misread not proposed')
+check(not any(p['Frequency'] == '469.1500' for p in extra), 'an ID on a trunked channel radiod follows: not added as a channel')
+check(any(p['Frequency'] == '469.4000' and 'KZZ998' in p['Proposal'] for p in extra), 'on a plain channel: added')
+# Two of a system's channels keyed at once, taken for one signal midway
+t = [469100000, 469150000, 469200000, 469212500]
+check(freqs.between_trunked(t, 469206250) == (469200000, 469212500), 'midway between two trunked channels 12.5 kHz apart')
+check(freqs.between_trunked(t, 469125000) is None and freqs.between_trunked(t, 469200000) is None
+      and freqs.between_trunked(t, 469300000) is None, 'not: between two 50 kHz apart, on one, past the last')
+(d / '02-pair.conf').write_text('[Pair]\nmode = dmr\nfollow = yes\nfreq = "469m5 469m5125"\n')
+master_before = (cat / 'master.csv').read_bytes()
+fields, mrows = freqs.survey.read_candidates(str(cat / 'master.csv'))
+for ident, name, mhz, source in (('unlisted-x1', 'Heard between', '469.506250', 'freqs: heard, in no list'),
+                                 ('m9', 'Listed between', '469.506250', 'RR')):
+    r = dict.fromkeys(catalog.FIELDS, '')
+    r.update({'ID': ident, 'Name': name, 'RX MHz': mhz, 'RX Mode': 'DMR', 'RX Squelch Type': 'Digital',
+              'Service': 'Unknown', 'Group': 'unknown', 'Profiles': 'uhf', 'Receive Only': 'yes', 'Source': source})
+    mrows.append(catalog.upgrade(r))
+catalog.write_csv(cat / 'master.csv', catalog.FIELDS, mrows)
+by = {r['Name']: r for r in quiet(freqs.review, s)}
+check(by.get('Heard between', {}).get('Proposal') == 'Remove' and 'both trunked' in by['Heard between'].get('Why', ''),
+      'a channel freqs added, midway between two trunked: removed, the pair named')
+check('trunked' not in by.get('Listed between', {}).get('Why', ''), 'a listed one there: not taken for the pair')
+(cat / 'master.csv').write_bytes(master_before)
+(d / '02-pair.conf').unlink()
+(d / '01-trunked.conf').unlink()
+
 # The log cut to its last days, the whole archived
 import gzip, os as _os
 full_log, full_cover = log.read_bytes(), (d / 'activity-coverage.csv').read_bytes()

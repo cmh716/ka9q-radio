@@ -17,12 +17,16 @@ the time. review turns it into proposals, one a row:
   Add      a downloaded listing (~/Frequencies/downloads) heard on the air, its
            tone or mode confirmed, at a frequency the catalog doesn't have yet;
            or (with activity -U) a busy frequency in no list, its tone or mode
-           measured, under a placeholder name (Unknown 462.03125, Service Unknown)
+           measured, under a placeholder name (Unknown 462.03125, Service Unknown);
+           never a trunked system's, nor midway between two of its channels
+           (both keyed at once, taken for one signal there: one so added
+           is proposed for removal)
   Identify a callsign heard in Morse on a catalog channel (tone-survey's
            ids), looked up in the FCC's licenses (fcc-uls): noted in the
            channel's Notes, and a placeholder name (Unknown ...) replaced
-           by the licensee's; or, at a frequency in no list, added under
-           the licensee's name
+           by the licensee's; or, at a frequency in no list (and no trunked
+           system's), added under the licensee's name. A likely misread
+           of a call heard more there (one Morse element off) is set aside
 
 Type Approve or Reject in the Decision column, save, close the sheet, and
 run apply. Blank rows wait. A rejected proposal doesn't come back (unless
@@ -161,12 +165,61 @@ def plain(evidence):
 TRUNKED_TAGS = ('TRS', 'DEPRECATED')  # RadioReference's tags for trunked systems' site frequencies
 
 
+TRUNK_KEYS = ('nxdn-channels', 'ltr-repeaters', 'control-channels', 'p25-control-channels')
+
+
+def radiod_freq(text):
+    """radiod's notation (444m6, 162k5, 146.52m, 50000000), Hz; None if not one"""
+    text = text.strip().strip('"\'').lower()
+    m = re.fullmatch(r'(\d*)([kmg])(\d*)', text)
+    if m:
+        return float((m.group(1) or '0') + '.' + (m.group(3) or '0')) * {'k': 1e3, 'm': 1e6, 'g': 1e9}[m.group(2)]
+    m = re.fullmatch(r'(\d+(?:\.\d*)?)([kmg]?)', text)
+    return float(m.group(1)) * {'': 1.0, 'k': 1e3, 'm': 1e6, 'g': 1e9}[m.group(2)] if m else None
+
+
+def config_trunked(base):
+    """The trunked systems radiod follows, from its config (base: a file or a
+    directory of *.conf): a section with follow = yes or a trunked channel
+    list (nxdn-channels, ltr-repeaters, control-channels), all its
+    frequencies, Hz. Systems found by ear are in no site list"""
+    files = sorted(base.glob('*.conf')) if base.is_dir() else [base] if base.is_file() else []
+    out = set()
+    for p in files:
+        try:
+            text = p.read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        sections, section = {}, None
+        for line in text.splitlines():
+            line = line.split('#')[0].split(';')[0].strip()
+            m = re.fullmatch(r'\[(.+)\]', line)
+            if m:
+                section = sections.setdefault(m.group(1), {'trunked': False, 'freqs': []})
+                continue
+            key, eq, value = line.partition('=')
+            key, value = key.strip().lower(), value.strip()
+            if not eq or section is None:
+                continue
+            if key in TRUNK_KEYS or (key == 'follow' and value.strip('"\'').lower() in ('yes', 'true', '1', 'on')):
+                section['trunked'] = True
+            if key in TRUNK_KEYS or re.fullmatch(r'freq\d?', key):
+                for tok in re.split(r'[\s,"\']+', value):
+                    f = radiod_freq(tok.rpartition(':')[2]) if tok else None  # (a channel number first)
+                    if f and f > 1e6:
+                        section['freqs'].append(round(f))
+        for sec in sections.values():
+            if sec['trunked']:
+                out.update(sec['freqs'])
+    return out
+
+
 def trunked_frequencies(s):
     """Trunked systems' frequencies (Hz, sorted): their site lists (downloads/sites),
-    and the county downloads' own TRS rows (RadioReference lists each
-    system's sites there too). Digital heard there is the system's, not a
-    conventional listing's"""
-    out = set()
+    the county downloads' own TRS rows (RadioReference lists each system's
+    sites there too), and the systems radiod's config follows. Digital
+    heard there is the system's, not a conventional listing's"""
+    out = config_trunked(s['base'])
     folders = [(s['sites'], None), (s['downloads'], TRUNKED_TAGS)]
     for folder, tags in folders:
         if not folder.is_dir():
@@ -196,6 +249,26 @@ def near_trunked(trunked, hz, within=2000):
     return k < len(trunked) and trunked[k] <= hz + within
 
 
+def between_trunked(trunked, hz, within=7000):
+    """The trunked frequencies hz lies between, each no more than 7 kHz away
+    (a 12.5 kHz pair, hz the 6.25 kHz step in the middle), as (below, above);
+    else None. Two of a system's channels keyed at once are taken for one
+    signal there, and a receiver there hears both (a decoder's offset: 6 kHz)"""
+    import bisect
+    k = bisect.bisect_left(trunked, hz)
+    below = trunked[k - 1] if k > 0 else None
+    above = trunked[k] if k < len(trunked) else None
+    if above == hz:
+        return None
+    if below is not None and above is not None and hz - below <= within and above - hz <= within:
+        return below, above
+    return None
+
+
+def between_text(pair):
+    return f'between {pair[0] / 1e6:.4f} and {pair[1] / 1e6:.4f}, both trunked'
+
+
 def change_rows(s, logged_tx, coverage, results):
     """Catalog channels to change or remove: frequency-survey's corrections,
     one sheet row a channel"""
@@ -217,6 +290,18 @@ def change_rows(s, logged_tx, coverage, results):
         if (any(c['Field'] == 'RX Mode' for c in found[ident])
                 and near_trunked(trunked, float(r.get('RX MHz') or 0) * 1e6)):
             del found[ident]
+    # A channel freqs added from hearing it, between two of a trunked
+    # system's: two of the system's channels keyed at once, taken for one
+    # signal in the middle
+    for r in rows:
+        if r['ID'] in found or not (r.get('Source') or '').startswith('freqs: heard'):
+            continue
+        pair = between_trunked(trunked, round(float(r.get('RX MHz') or 0) * 1e6))
+        if pair:
+            found[r['ID']] = [{'ID': r['ID'], 'Name': r.get('Name', ''), 'RX MHz': r.get('RX MHz', ''),
+                               'Action': 'remove', 'Field': '', 'From': survey.fingerprint(r, fields), 'To': '',
+                               'Evidence': f'{between_text(pair)}: two of the system\'s channels keyed at once, '
+                                           f'heard as one signal here; its calls are the system\'s'}]
     for ident, cs in found.items():
         r = by_id[ident]
         payload = [{k: c[k] for k in ('ID', 'Action', 'Field', 'From', 'To')} for c in cs]
@@ -402,10 +487,13 @@ def unlisted_rows(s, found, results):
     audited them): Add rows with a placeholder name, Service Unknown. found:
     the unknowns report's rows, triaged (only those worth looking up)"""
     out = []
+    trunked = trunked_frequencies(s)
     for u in found:
         if u['rank'] == '':
             continue  # (left out: splatter, data, a product of another, too seldom...)
         hz = round(float(u['frequency_mhz']) * 1e6)
+        if near_trunked(trunked, hz) or between_trunked(trunked, hz):
+            continue  # (a trunked system's, or two of its channels at once)
         heard = None
         for k, v in results.items():
             if abs(k - hz) <= 1000:
@@ -515,6 +603,40 @@ SMALL_WORDS = {'of', 'and', 'the', 'for', 'inc', 'inc.', 'llc', 'co', 'co.', 'co
 TONE = re.compile(r'\d+\.\d PL|[DI][0-7]{3}')
 
 
+MORSE = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', (
+    '.- -... -.-. -.. . ..-. --. .... .. .--- -.- .-.. -- -. --- .--. --.- .-. ... - ..- ...- .-- -..- -.-- --.. '
+    '----- .---- ..--- ...-- ....- ..... -.... --... ---.. ----.').split()))
+
+
+def one_element(a, b):
+    """Two characters' Morse one element apart: a dot for a dash, or one
+    more or fewer (T/E, I/S, D/B): one timing slip reads one as the other"""
+    a, b = MORSE.get(a), MORSE.get(b)
+    if a is None or b is None or a == b:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if abs(len(a) - len(b)) != 1:
+        return False
+    short, long_ = sorted((a, b), key=len)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def misreads(calls):
+    """Of the callsigns heard on one frequency ({call: times}), those likely
+    misreads of another: one character apart, those one Morse element
+    apart, and heard fewer times. {misread: the call it's taken for}"""
+    out = {}
+    for b, nb in calls.items():
+        for a, na in sorted(calls.items(), key=lambda x: -x[1]):
+            if na > nb and len(a) == len(b):
+                diff = [(x, y) for x, y in zip(a, b) if x != y]
+                if len(diff) == 1 and one_element(*diff[0]):
+                    out[b] = a
+                    break
+    return out
+
+
 def read_ids(path):
     """tone-survey's Morse IDs: frequency (Hz) -> {callsign: times heard}"""
     out = {}
@@ -621,20 +743,32 @@ def identify_rows(s, results, others):
     (the ID in Notes; a placeholder name replaced); Add rows at frequencies
     in no list; for a frequency already proposed for adding, the ID in that
     proposal's Why. A callsign heard once only counts if its license lists
-    the frequency (a misread seldom does)"""
+    the frequency (a misread seldom does); one a Morse element from a call
+    heard more there is taken for its misread (in that call's Why). A
+    trunked system's frequency isn't added: its IDs are the system's"""
     ids = read_ids(s['tones'])
     if not ids:
         return []
     db = open_uls(s)
     master = catalog.read_csv(s['catalog'] / 'master.csv')
+    trunked = trunked_frequencies(s)
     out, added = [], set()
     try:
         for hz, calls in sorted(ids.items()):
+            licenses = {call: license_of(db, call, hz) for call in calls}
+            # A misread licensed here, its look-alike not, may be real: kept
+            wrong = {b: a for b, a in misreads(calls).items()
+                     if not ((licenses[b] or {}).get('here') and not (licenses[a] or {}).get('here'))}
             for call, n in sorted(calls.items(), key=lambda x: -x[1]):
-                lic = license_of(db, call, hz)
+                if call in wrong:
+                    continue
+                lic = licenses[call]
                 if n < ID_ENOUGH and not (lic and lic['here']):
                     continue
                 why = id_why(call, n, lic)
+                also = [b for b, a in wrong.items() if a == call]
+                if also:
+                    why += '; also read as ' + ', '.join(f'{b} x{calls[b]}' for b in sorted(also)) + ' (likely misread)'
                 note = id_note(call, lic)
                 channels = [r for r in master if r.get('RX MHz') and abs(float(r['RX MHz']) * 1e6 - hz) <= 1000]
                 for r in channels:
@@ -659,8 +793,8 @@ def identify_rows(s, results, others):
                         if call not in p['Why']:
                             p['Why'] += f'; {why}'
                     continue
-                if hz in added:
-                    continue  # (one station added a frequency: its most heard ID)
+                if hz in added or near_trunked(trunked, hz):
+                    continue  # (one station added a frequency: its most heard ID; a trunked system's: none)
                 added.add(hz)
                 # A frequency in no list: added under the licensee's name
                 mhz = hz / 1e6
