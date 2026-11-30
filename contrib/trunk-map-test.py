@@ -260,6 +260,16 @@ with tempfile.TemporaryDirectory() as d:
         sys.stdout = saved
     check(rc == 0 and 'dmr-channels = "2:424m425 5:424m9"' in out.getvalue() and '[SaiaNet-survey]' in out.getvalue(),
           'an empty log: the confirmed plan kept, decoders suggested')
+    (Path(d) / 'started.log').write_text(start(0, 424625, 424625000))
+    out = io.StringIO()
+    sys.stdout, saved = out, sys.stdout
+    try:
+        tm.main(['--config', d, '--section', 'SaiaNet', '--candidates-section', 'Survey', '--log', str(Path(d) / 'started.log')])
+    finally:
+        sys.stdout = saved
+    o = out.getvalue()
+    check('No calls yet on: 424.6250' in o and 'No calls decoded on: 424.9000' in o and 'freq = "424m9"' in o,
+          'candidates with a channel started but quiet: told apart from those with none, only the latter suggested')
     check((Path(d) / '40-x.conf').read_text().startswith('[SaiaNet]'), 'the configuration untouched')
 
 # --- Several logs, in any order, overlapping: taken in time order

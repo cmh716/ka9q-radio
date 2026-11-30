@@ -517,7 +517,8 @@ def solve(site, ev, withhold=(), min_matches=3, agree=0.8):
     return {'site': site.to_dict(), 'verdicts': verdicts, 'plan': entries, 'withheld': recovery,
             'grants': len(ev.grants), 'repeats': sum(g['repeats'] for g in ev.grants), 'calls': len(ev.calls),
             'selves': len(ev.selves), 'other_sites': ev.other_sites, 'first': ev.first, 'last': ev.last,
-            'voice_freqs': sorted({c['freq'] for c in ev.calls}), 'min_matches': min_matches}
+            'voice_freqs': sorted({c['freq'] for c in ev.calls}), 'min_matches': min_matches,
+            'decoded_freqs': sorted(set(ev.ssrc_freq.values()))}
 
 
 def plan_line(protocol, entries):
@@ -555,8 +556,13 @@ def report(r, out=None, examples=3):
           f"{r['calls']} calls on {len(r['voice_freqs'])} candidates" + (f", {r['selves']} repeater self-IDs" if p == 'ltr' else '')
           + (f"; {r['other_sites']} grants from other control channels left out" if r['other_sites'] else ''))
     silent = sorted(set(s['candidates']) - set(r['voice_freqs']) - set(s['controls']))
+    # (a channel's start in the log says there's a decoder there: quiet, not missing)
+    quiet = [f for f in silent if any(abs(f - d) <= NEAR for d in r.get('decoded_freqs', ()))]
+    silent = [f for f in silent if f not in quiet]
+    if quiet:
+        w(f"No calls yet on: {' '.join(mhz(f) for f in quiet)} (decoded there: quiet so far)")
     if silent:
-        w(f"No calls decoded on: {' '.join(mhz(f) for f in silent)} (no {p} decoder there in the log, or quiet)")
+        w(f"No calls decoded on: {' '.join(mhz(f) for f in silent)} (no channel there in the log)")
     groups = collections.defaultdict(list)
     for n, v in sorted(r['verdicts'].items()):
         groups[v['status']].append(v)
