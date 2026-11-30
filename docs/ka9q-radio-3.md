@@ -545,7 +545,8 @@ distinct control block once a minute ("DMR TS1 cc=1 CSBK ... op=03
 fid=06 data=..."; a Connect Plus grant's data is the source, talkgroup,
 then the channel number in the next 4 bits and the slot in the bit after)
 and each channel's talkgroup every second: the frequency that carries a
-granted talkgroup just after its grant is that number's. For example:
+granted talkgroup just after its grant is that number's. contrib/trunk-map
+does the matching (contrib/trunk-map.md), for NXDN and LTR too. For example:
 
     [SaiaNet]
     mode = dmr

@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+# Copyright 2026 ka9q-radio contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""trunk-map: work out a trunked site's channel plan from radiod's log.
+
+A trunked site's control channel grants each call a channel number; which
+frequency each number is isn't always on the air (DMR Connect Plus, NXDN
+Type-C sites that assign numbers, LTR's repeater numbers). trunk-map reads
+radiod's -v log and matches each grant to the call that comes up on one of
+the site's candidate frequencies, decoded there by an ordinary (not
+following) channel: same talkgroup, the same source radio where both give
+one, the same timeslot (DMR), at the same time. A number is proposed for a
+frequency only after several independent matches, none of them ambiguous,
+that agree. LTR repeaters also name themselves (radiod logs "repeater 4,
+area 0" from each), which counts as a match too.
+
+It reads only: radiod's configuration is never changed. It prints the
+evidence, the numbers it couldn't resolve, conflicts, and a proposed
+dmr-channels, nxdn-channels or ltr-repeaters line keeping the confirmed
+entries.
+
+  trunk-map --config ~/Frequencies/uhf.d --section SaiaNet \\
+            --candidates-section SaiaNet-SenecaOne --journal radiod@fobos-uhf --since -6h
+
+  trunk-map --site Test --protocol dmr --control 424m7125 \\
+            --candidates "424m425 424m625 424m9" --confirmed "2:424m425" --log radiod.log
+
+The site: --section takes the protocol (mode), the control channel (freq,
+control-channels) and the confirmed plan (dmr-channels, nxdn-channels,
+ltr-repeaters) from radiod's configuration; for LTR, every LTR section of
+the same system is a control channel (each home repeater sends where its
+groups' calls are). Candidates: the frequencies of every channel of the
+protocol in the configuration, unless --candidates or --candidates-section
+narrow them (best: just the site's, or another site's call on the same
+talkgroup at the same time makes a match ambiguous). Only grants from the
+site's control channels count.
+
+To check it: --withhold takes confirmed numbers out and reports whether
+they come back.
+
+The log: radiod's stderr as the journal keeps it (journalctl -o short-unix,
+or the default format), from --log files or --journal UNIT. radiod must run
+with -v. Lanes of followers (named "-2", "-3"...) are left out: they play
+where the plan already sends them, so they can't vouch for it. P25 is not
+supported (its control channel broadcasts its band plan).
+"""
+
+import argparse
+import collections
+import datetime
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PROTOCOLS = ('dmr', 'nxdn', 'ltr')
+PLAN_KEY = {'dmr': 'dmr-channels', 'nxdn': 'nxdn-channels', 'ltr': 'ltr-repeaters'}
+MODES = {'dmr': 'dmr', 'nxdn': 'nxdn', 'nxdn48': 'nxdn', 'nxdn96': 'nxdn', 'ltr': 'ltr'}
+
+# Matching
+VOICE_GAP = 3.0       # s: status lines (one a second) this close are one call
+GRANT_REPEAT = 4.0    # s: the same grant again this soon is the same call
+BEFORE = 2.0          # s: a call heard up to this long before its grant (status lines lag) ...
+AFTER = 6.0           # ... or starting up to this long after it matches
+NEAR = 1000.0         # Hz: a stream's frequency, from its SSRC, matched to a site's this close
+
+
+def radiod_freq(text):
+    """radiod's notation (444m6, 162k5, 146.52m, 50000000), Hz; None if not one"""
+    text = text.strip().strip('"\'').lower()
+    m = re.fullmatch(r'(\d*)([kmg])(\d*)', text)
+    if m:
+        return float((m.group(1) or '0') + '.' + (m.group(3) or '0')) * {'k': 1e3, 'm': 1e6, 'g': 1e9}[m.group(2)]
+    m = re.fullmatch(r'(\d+(?:\.\d*)?)([kmg]?)', text)
+    return float(m.group(1)) * {'': 1.0, 'k': 1e3, 'm': 1e6, 'g': 1e9}[m.group(2)] if m else None
+
+
+def freq_list(text):
+    out = []
+    for tok in re.split(r'[\s,"\']+', text or ''):
+        if tok:
+            f = radiod_freq(tok)
+            if f is None:
+                raise ValueError(f'not a frequency: {tok}')
+            out.append(round(f))
+    return out
+
+
+def plan(text):
+    """number:frequency pairs -> {number: Hz}"""
+    out = {}
+    for tok in re.split(r'[\s,"\']+', text or ''):
+        if not tok:
+            continue
+        n, sep, f = tok.partition(':')
+        hz = radiod_freq(f) if sep else None
+        if not n.isdigit() or hz is None:
+            raise ValueError(f'not number:frequency: {tok}')
+        out[int(n)] = round(hz)
+    return out
+
+
+def notation(hz):
+    """Hz in radiod's notation: 424712500 -> 424m7125"""
+    whole, frac = divmod(int(round(hz)), 1000000)
+    return f'{whole}m{str(frac).zfill(6).rstrip("0") or "0"}'
+
+
+def mhz(hz):
+    return f'{hz / 1e6:.4f}'
+
+
+# --- radiod's configuration
+
+def read_config(base):
+    """{section: {key: value}} from a .conf file or a directory of them (in
+    name order, as radiod reads them; later sections of a name replace)"""
+    base = Path(base).expanduser()
+    files = sorted(base.glob('*.conf')) if base.is_dir() else [base]
+    sections = {}
+    for p in files:
+        current = None
+        for raw in p.read_text().splitlines():
+            line = raw.strip()
+            if not line or line[0] in '#;':
+                continue
+            m = re.fullmatch(r'\[([^\]]+)\]', line)
+            if m:
+                current = sections[m.group(1).strip()] = {}
+                continue
+            if current is None or '=' not in line:
+                continue
+            key, _, value = line.partition('=')
+            value = re.split(r'\s[#;]', value, maxsplit=1)[0].strip().strip('"\'')
+            current[key.strip().lower()] = value
+    return sections
+
+
+def protocol_of(section):
+    return MODES.get((section.get('mode') or '').lower())
+
+
+def following(section):
+    return (section.get('follow') or section.get('p25-follow') or '').lower() in ('yes', 'true', 'on', '1')
+
+
+class Site:
+    def __init__(self, name, protocol, controls, candidates, confirmed, mode=None):
+        if protocol not in PROTOCOLS:
+            raise ValueError(f'protocol {protocol!r}: one of {", ".join(PROTOCOLS)} (P25 broadcasts its band plan)')
+        self.name = name
+        self.protocol = protocol
+        self.mode = mode or protocol  # (radiod's: nxdn96, say)
+        self.controls = set(controls)
+        self.confirmed = dict(confirmed)
+        self.candidates = set(candidates) | set(self.confirmed.values())
+        if protocol == 'ltr':
+            self.candidates |= self.controls  # (a home repeater carries calls too)
+
+    def to_dict(self):
+        return {'name': self.name, 'protocol': self.protocol, 'mode': self.mode, 'controls': sorted(self.controls),
+                'candidates': sorted(self.candidates), 'confirmed': self.confirmed}
+
+
+def site_from_config(sections, name, candidate_sections=(), candidates=None):
+    if name not in sections:
+        raise ValueError(f'no section [{name}]')
+    sec = sections[name]
+    protocol = protocol_of(sec)
+    if protocol is None:
+        raise ValueError(f'[{name}]: mode {sec.get("mode")!r} isn\'t DMR, NXDN or LTR')
+    controls = set(freq_list(sec.get('freq'))) | set(freq_list(sec.get('control-channels') or sec.get('p25-control-channels')))
+    if protocol == 'ltr':
+        # Every home repeater of the system sends where its groups' calls are
+        system = (sec.get('system') or '').lower()
+        for other in sections.values():
+            if system and protocol_of(other) == 'ltr' and following(other) and (other.get('system') or '').lower() == system:
+                controls |= set(freq_list(other.get('freq')))
+    confirmed = plan(sec.get(PLAN_KEY[protocol]) or (sec.get('nxdn-channels') or sec.get('ltr-repeaters') or sec.get('dmr-channels')))
+    if candidates is None:
+        cands = set()
+        if candidate_sections:
+            chosen = [sections[c] for c in candidate_sections]
+        elif protocol == 'ltr':
+            # A repeater's number means something only in its own system:
+            # the system's sections (and its listed repeaters, below) alone
+            system = (sec.get('system') or '').lower()
+            chosen = [s for s in sections.values() if protocol_of(s) == 'ltr' and system
+                      and (s.get('system') or '').lower() == system] or [sec]
+        else:
+            chosen = [s for s in sections.values() if protocol_of(s) == protocol]
+        for s in chosen:
+            cands |= set(freq_list(s.get('freq')))
+            for k in ('freq0', 'freq1', 'freq2', 'freq3', 'freq4', 'freq5', 'freq6', 'freq7', 'freq8', 'freq9'):
+                cands |= set(freq_list(s.get(k)))
+        candidates = cands
+    return Site(name, protocol, controls, candidates, confirmed, (sec.get('mode') or protocol).lower())
+
+
+# --- the log
+
+LINE_UNIX = re.compile(r'^(\d{9,}\.\d+)\s+\S+\s+[^:]+:\s?(.*)$')
+LINE_DEFAULT = re.compile(r'^([A-Z][a-z]{2}\s+\d+\s+\d\d:\d\d:\d\d)\s+\S+\s+[^:]+:\s?(.*)$')
+LINE_ISO = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:[+-]\d\d:?\d\d|Z)?)\s+\S+\s+[^:]+:\s?(.*)$')
+START = re.compile(r'start_demod: ssrc (\d+), output \S*, demod \S+ \(\d+\), freq ([\d.]+) Hz')
+STREAM = re.compile(r'^(\S+) (\d+)(-\d+)? (.*)$')
+DMR_GRANT = re.compile(r'^DMR grant TG (\d+) src (\d+) LCN (\d+) slot (\d)')
+NXDN_GRANT = re.compile(r'^NXDN grant (TG|unit) (\d+) from (\d+) on ch (\d+)')
+LTR_GRANT = re.compile(r'^LTR grant TG (\d+) on repeater (\d+)')
+LTR_SELF = re.compile(r'^LTR repeater (\d+), area (\d+)')
+DMR_STATUS = re.compile(r'^DMR samples=.* slot=(\d) cc=-?\d+ src=(\S+) dst=(TG \d+|\d+|-)')
+NXDN_STATUS = re.compile(r'^NXDN(?:48|96) samples=.* src=(\S+) dst=(TG \d+|\d+|-)')
+LTR_STATUS = re.compile(r'^LTR samples=.* repeater=(\d+) area=(\d+) .*TG=(\S+)')
+WANTED = ('start_demod', ' grant ', ' samples=', ' repeater ')
+
+
+def timestamp(text, year):
+    if re.fullmatch(r'\d+\.\d+', text):
+        return float(text)
+    if 'T' in text:
+        return datetime.datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()
+    t = datetime.datetime.strptime(f'{year} {text}', '%Y %b %d %H:%M:%S')
+    return t.timestamp()  # (local time, as journalctl prints it)
+
+
+def records(lines, year=None):
+    """(time, message) of each log line with a timestamp"""
+    year = year or datetime.date.today().year
+    for line in lines:
+        if not any(w in line for w in WANTED):
+            continue
+        for pat in (LINE_UNIX, LINE_ISO, LINE_DEFAULT):
+            m = pat.match(line)
+            if m:
+                try:
+                    yield timestamp(m.group(1), year), m.group(2).rstrip('\n')
+                except ValueError:
+                    pass
+                break
+
+
+def ids(text):
+    """'TG 512702' / '2839' / '-' -> (number or None, unit call)"""
+    if text in ('-', ''):
+        return None, False
+    if text.startswith('TG '):
+        return int(text[3:]), False
+    return (int(text), True) if text.isdigit() else (None, False)
+
+
+class Evidence:
+    """What the log says, for one site: grants (one per call, repeats
+    folded), voice calls on candidate frequencies, LTR repeaters naming
+    themselves"""
+
+    def __init__(self, site):
+        self.site = site
+        self.ssrc_freq = {}
+        self.grants = []        # dicts: t, number, slot, group, unit, source, repeats
+        self.calls = []         # dicts: id, freq, slot, group, unit, sources, start, end
+        self.selves = []        # dicts: t, freq, number, area
+        self.first = self.last = None
+        self._open_grant = {}   # (control, number, slot) -> grant
+        self._open_call = {}    # (freq, slot) -> call
+        self.other_sites = 0    # grants from control channels not the site's
+
+    def stream_freq(self, ssrc):
+        """A stream's frequency: from its start_demod line, else near its SSRC
+        (kHz) among the site's own"""
+        if ssrc in self.ssrc_freq:
+            return self.ssrc_freq[ssrc]
+        guess = ssrc * 1000
+        best = min(self.site.candidates | self.site.controls, key=lambda f: abs(f - guess), default=None)
+        return best if best is not None and abs(best - guess) <= NEAR else None
+
+    def add(self, t, msg):
+        self.first = t if self.first is None else min(self.first, t)
+        self.last = t if self.last is None else max(self.last, t)
+        m = START.search(msg)
+        if m:
+            self.ssrc_freq[int(m.group(1))] = round(float(m.group(2)))
+            return
+        m = STREAM.match(msg)
+        if not m or m.group(3):  # (a follower's lane: where the plan sent it)
+            return
+        freq = self.stream_freq(int(m.group(2)))
+        if freq is None:
+            return
+        body = m.group(4)
+        p = self.site.protocol
+        if p == 'dmr' and (g := DMR_GRANT.match(body)):
+            self.grant(t, freq, int(g.group(3)), int(g.group(4)) - 1, int(g.group(1)), False, int(g.group(2)))
+        elif p == 'nxdn' and (g := NXDN_GRANT.match(body)):
+            self.grant(t, freq, int(g.group(4)), None, int(g.group(2)), g.group(1) == 'unit', int(g.group(3)) or None)
+        elif p == 'ltr' and (g := LTR_GRANT.match(body)):
+            self.grant(t, freq, int(g.group(2)), None, int(g.group(1)), False, None)
+        elif p == 'ltr' and (g := LTR_SELF.match(body)):
+            if freq in self.site.candidates:
+                self.selves.append({'t': t, 'freq': freq, 'number': int(g.group(1)), 'area': int(g.group(2))})
+        elif freq in self.site.candidates:
+            if p == 'dmr' and (v := DMR_STATUS.match(body)):
+                slot = int(v.group(1))
+                group, unit = ids(v.group(3))
+                self.voice(t, freq, slot - 1 if slot else None, group, unit, v.group(2))
+            elif p == 'nxdn' and (v := NXDN_STATUS.match(body)):
+                group, unit = ids(v.group(2))
+                self.voice(t, freq, None, group, unit, v.group(1))
+            elif p == 'ltr' and (v := LTR_STATUS.match(body)):
+                group, unit = ids(v.group(3))
+                self.voice(t, freq, None, group, False, '-')
+
+    def grant(self, t, control, number, slot, group, unit, source):
+        if control not in self.site.controls:
+            self.other_sites += 1
+            return
+        key = (control, number, slot)
+        g = self._open_grant.get(key)
+        if (g is not None and g['group'] == group and g['unit'] == unit and t - g['last'] <= GRANT_REPEAT
+                and (g['source'] is None or source is None or g['source'] == source)):
+            g['last'] = t
+            g['repeats'] += 1
+            return
+        g = {'t': t, 'last': t, 'number': number, 'slot': slot, 'group': group, 'unit': unit,
+             'source': source, 'repeats': 0}
+        self._open_grant[key] = g
+        self.grants.append(g)
+
+    def voice(self, t, freq, slot, group, unit, source):
+        key = (freq, slot if self.site.protocol == 'dmr' else None)
+        c = self._open_call.get(key)
+        src = int(source) if source.isdigit() else None
+        if group is None:
+            return  # nothing on the air there (its call, if any, ended)
+        if (c is not None and c['group'] == group and c['unit'] == unit and t - c['end'] <= VOICE_GAP
+                and (src is None or not c['sources'] or src in c['sources'])):
+            c['end'] = t
+            if src is not None:
+                c['sources'].add(src)
+            return
+        c = {'id': len(self.calls), 'freq': freq, 'slot': key[1], 'group': group, 'unit': unit,
+             'sources': {src} if src is not None else set(), 'start': t, 'end': t}
+        self._open_call[key] = c
+        self.calls.append(c)
+
+
+def read_evidence(site, lines, year=None):
+    ev = Evidence(site)
+    for t, msg in records(lines, year):
+        ev.add(t, msg)
+    return ev
+
+
+# --- matching
+
+def match(ev, confirmed):
+    """Each grant's call among the candidates: {'grant', 'freq', 'call'} for an
+    unambiguous match, or why not. confirmed: {number: Hz} believed (a
+    frequency confirmed for another number can't be this one's)"""
+    by_group = collections.defaultdict(list)
+    for c in ev.calls:
+        by_group[(c['group'], c['unit'])].append(c)
+    taken = {f: n for n, f in confirmed.items()}
+    results = []
+    for g in ev.grants:
+        found = []
+        for c in by_group.get((g['group'], g['unit']), ()):
+            if c['start'] > g['t'] + AFTER or c['end'] < g['t'] - BEFORE:
+                continue
+            if g['slot'] is not None and c['slot'] is not None and g['slot'] != c['slot']:
+                continue
+            if g['source'] is not None and c['sources'] and g['source'] not in c['sources']:
+                continue
+            if taken.get(c['freq'], g['number']) != g['number']:
+                continue  # (another number's channel: the same talkgroup there too)
+            found.append(c)
+        freqs = {c['freq'] for c in found}
+        if len(freqs) == 1:
+            call = min(found, key=lambda c: abs(c['start'] - g['t']))
+            results.append({'grant': g, 'freq': call['freq'], 'call': call})
+        else:
+            results.append({'grant': g, 'freq': None, 'call': None,
+                            'why': 'ambiguous' if freqs else 'unmatched', 'freqs': sorted(freqs)})
+    # A call matched by grants of two numbers vouches for neither
+    numbers = collections.defaultdict(set)
+    for r in results:
+        if r['call'] is not None:
+            numbers[r['call']['id']].add(r['grant']['number'])
+    for r in results:
+        if r['call'] is not None and len(numbers[r['call']['id']]) > 1:
+            r.update({'freq': None, 'call': None, 'why': 'ambiguous', 'freqs': []})
+    return results
+
+
+def solve(site, ev, withhold=(), min_matches=3, agree=0.8):
+    """The report: each number's evidence and verdict, and the plan"""
+    withhold = set(withhold)
+    confirmed = {n: f for n, f in site.confirmed.items() if n not in withhold}
+    results = match(ev, confirmed)
+    support = collections.defaultdict(lambda: collections.defaultdict(list))  # number -> freq -> observations
+    seen_calls = collections.defaultdict(set)
+    ambiguous = collections.Counter()
+    unmatched = collections.Counter()
+    granted = collections.Counter()
+    for r in results:
+        n = r['grant']['number']
+        granted[n] += 1
+        if r['call'] is None:
+            (ambiguous if r['why'] == 'ambiguous' else unmatched)[n] += 1
+            continue
+        if r['call']['id'] in seen_calls[n]:
+            continue  # (one call: one observation, however often granted)
+        seen_calls[n].add(r['call']['id'])
+        g = r['grant']
+        support[n][r['freq']].append({'kind': 'grant', 't': g['t'], 'group': g['group'], 'source': g['source'],
+                                      'slot': g['slot'], 'repeats': g['repeats']})
+    for s in ev.selves:
+        support[s['number']][s['freq']].append({'kind': 'self', 't': s['t'], 'area': s['area']})
+        granted.setdefault(s['number'], 0)
+    numbers = sorted(set(granted) | set(site.confirmed) | set(support))
+    verdicts = {}
+    best_for = {}
+    for n in numbers:
+        counts = {f: len(obs) for f, obs in support[n].items()}
+        total = sum(counts.values())
+        best = max(counts, key=counts.get, default=None)
+        v = {'number': n, 'counts': counts, 'grants': granted[n], 'ambiguous': ambiguous[n], 'unmatched': unmatched[n],
+             'observations': {f: obs for f, obs in support[n].items()}}
+        strong = best is not None and counts[best] >= min_matches and counts[best] >= agree * total
+        if n in confirmed:
+            v['status'] = 'confirmed'
+            v['freq'] = confirmed[n]
+            if strong and best != confirmed[n]:
+                v['status'] = 'confirmed, evidence disagrees'
+                v['other'] = best
+        elif strong:
+            v['status'] = 'proposed'
+            v['freq'] = best
+            best_for.setdefault(best, []).append(n)
+        elif total:
+            v['status'] = 'conflict' if len(counts) > 1 else 'too few'
+        else:
+            v['status'] = 'unresolved'
+        verdicts[n] = v
+    # One frequency proposed for two numbers: neither
+    for f, ns in best_for.items():
+        if len(ns) > 1:
+            for n in ns:
+                verdicts[n]['status'] = 'conflict'
+                verdicts[n]['shared'] = ns
+                verdicts[n].pop('freq', None)
+    # A frequency confirmed for another number can't be proposed
+    for n, v in verdicts.items():
+        if v['status'] == 'proposed' and v['freq'] in confirmed.values():
+            v['status'] = 'conflict'
+            v.pop('freq', None)
+    entries = dict(confirmed)
+    for n, v in verdicts.items():
+        if v['status'] == 'proposed':
+            entries[n] = v['freq']
+    recovery = {}
+    for n in sorted(withhold & set(site.confirmed)):
+        v = verdicts.get(n)
+        got = v.get('freq') if v and v['status'] == 'proposed' else None
+        recovery[n] = 'recovered' if got == site.confirmed[n] else (
+            f'proposed {mhz(got)} instead' if got is not None else f'not proposed ({v["status"] if v else "no evidence"})')
+    return {'site': site.to_dict(), 'verdicts': verdicts, 'plan': entries, 'withheld': recovery,
+            'grants': len(ev.grants), 'repeats': sum(g['repeats'] for g in ev.grants), 'calls': len(ev.calls),
+            'selves': len(ev.selves), 'other_sites': ev.other_sites, 'first': ev.first, 'last': ev.last,
+            'voice_freqs': sorted({c['freq'] for c in ev.calls}), 'min_matches': min_matches}
+
+
+def plan_line(protocol, entries):
+    return f'{PLAN_KEY[protocol]} = "' + ' '.join(f'{n}:{notation(f)}' for n, f in sorted(entries.items())) + '"'
+
+
+def utc(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def describe(o):
+    if o['kind'] == 'self':
+        return f"{utc(o['t'])[11:]} the repeater named itself (area {o['area']})"
+    bits = [f"TG {o['group']}"]
+    if o['source'] is not None:
+        bits.append(f"src {o['source']}")
+    if o['slot'] is not None:
+        bits.append(f"slot {o['slot'] + 1}")
+    if o['repeats']:
+        bits.append(f"granted {o['repeats'] + 1}x")
+    return f"{utc(o['t'])[11:]} " + ' '.join(bits)
+
+
+def report(r, out=None, examples=3):
+    out = out or sys.stdout
+    s = r['site']
+    p = s['protocol']
+    w = lambda text='': print(text, file=out)
+    w(f"Site {s['name']} ({p.upper()}): control {', '.join(mhz(f) for f in s['controls'])}; "
+      f"{len(s['candidates'])} candidate frequencies")
+    if r['first'] is None:
+        w('The log has nothing from radiod with timestamps (radiod must run with -v).')
+    else:
+        w(f"Log {utc(r['first'])} to {utc(r['last'])} UTC: {r['grants']} grants ({r['repeats']} repeats folded in), "
+          f"{r['calls']} calls on {len(r['voice_freqs'])} candidates" + (f", {r['selves']} repeater self-IDs" if p == 'ltr' else '')
+          + (f"; {r['other_sites']} grants from other control channels left out" if r['other_sites'] else ''))
+    silent = sorted(set(s['candidates']) - set(r['voice_freqs']) - set(s['controls']))
+    if silent:
+        w(f"No calls decoded on: {' '.join(mhz(f) for f in silent)} (no {p} decoder there in the log, or quiet)")
+    groups = collections.defaultdict(list)
+    for n, v in sorted(r['verdicts'].items()):
+        groups[v['status']].append(v)
+
+    def evidence_lines(v, f):
+        obs = sorted(v['observations'].get(f, []), key=lambda o: o['t'])
+        for o in obs[:examples]:
+            w(f"      {describe(o)}")
+        if len(obs) > examples:
+            w(f"      ... {len(obs) - examples} more")
+
+    def elsewhere(v, f):
+        other = {g: c for g, c in v['counts'].items() if g != f}
+        bits = [f"{mhz(g)} x{c}" for g, c in sorted(other.items(), key=lambda x: -x[1])]
+        if v['ambiguous']:
+            bits.append(f"{v['ambiguous']} ambiguous")
+        return '; also ' + ', '.join(bits) if bits else ''
+
+    if groups.get('proposed'):
+        w('\nProposed (new):')
+        for v in groups['proposed']:
+            f = v['freq']
+            w(f"  {v['number']:>4}  {mhz(f)}  {v['counts'][f]} independent matches{elsewhere(v, f)}")
+            evidence_lines(v, f)
+    for status, title in (('confirmed', 'Confirmed (kept)'), ('confirmed, evidence disagrees', 'Confirmed, but the evidence points elsewhere (kept)')):
+        if groups.get(status):
+            w(f'\n{title}:')
+            for v in groups[status]:
+                f = v['freq']
+                w(f"  {v['number']:>4}  {mhz(f)}  {v['counts'].get(f, 0)} matches agree{elsewhere(v, f)}")
+                if status != 'confirmed':
+                    evidence_lines(v, v['other'])
+    if groups.get('conflict') or groups.get('too few'):
+        w(f"\nNot settled (needs {r['min_matches']} matches, 80% agreeing, the frequency no other number's):")
+        for v in groups.get('conflict', []) + groups.get('too few', []):
+            counts = ', '.join(f"{mhz(f)} x{c}" for f, c in sorted(v['counts'].items(), key=lambda x: -x[1]))
+            note = f" (also best for {', '.join(str(x) for x in v['shared'] if x != v['number'])})" if v.get('shared') else ''
+            w(f"  {v['number']:>4}  {counts}{note}; {v['grants']} grants, {v['ambiguous']} ambiguous, {v['unmatched']} unmatched")
+    if groups.get('unresolved'):
+        w('\nNo evidence (granted but never matched: its frequency has no decoder in the log, or isn\'t a candidate):')
+        for v in groups['unresolved']:
+            w(f"  {v['number']:>4}  " + (f"{v['grants']} grants, {v['ambiguous']} ambiguous, {v['unmatched']} unmatched"
+                                       if v['grants'] else 'not granted in the log'))
+    # Where more evidence would come from: decoders on the silent candidates
+    # (a confirmed number's too: nothing checks it otherwise)
+    wanted = sorted(f for f in silent if f not in s['controls'])
+    if wanted:
+        w(f"\nFor evidence from the silent candidates, decode them (a section of radiod's configuration, not following):")
+        w(f"  [{s['name']}-survey]")
+        w(f"  mode = {s['mode']}")
+        w(f"  freq = \"{' '.join(notation(f) for f in wanted)}\"")
+        w(f"  data = {s['name'].lower()}-survey.local")
+    if r['withheld']:
+        w('\nWithheld to check:')
+        for n, outcome in r['withheld'].items():
+            w(f"  {n:>4}  {mhz(s['confirmed'][n])}: {outcome}")
+    w('\n' + plan_line(p, r['plan']))
+
+
+def journal_lines(unit, since):
+    cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager']
+    if since:
+        cmd += ['--since', since]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors='replace')
+    yield from proc.stdout
+    proc.wait()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split('\n\n', 1)[1])
+    ap.add_argument('--config', help="radiod's configuration: a .conf file or a directory of them")
+    ap.add_argument('--section', help='the site: the following section of the configuration')
+    ap.add_argument('--candidates-section', action='append', default=[], help='sections whose frequencies are candidates')
+    ap.add_argument('--site', help='the site\'s name, without --section')
+    ap.add_argument('--protocol', choices=PROTOCOLS, help='without --section')
+    ap.add_argument('--control', help='control channel frequencies, without --section')
+    ap.add_argument('--candidates', help='candidate voice frequencies (radiod notation), in place of the configuration\'s')
+    ap.add_argument('--confirmed', help='confirmed number:frequency pairs, in place of the configuration\'s')
+    ap.add_argument('--withhold', default='', help='confirmed numbers to leave out, to see whether they come back')
+    ap.add_argument('--log', action='append', default=[], help='radiod log file (- for stdin)')
+    ap.add_argument('--journal', help="radiod's systemd unit, eg radiod@fobos-uhf")
+    ap.add_argument('--since', help='with --journal: from when (journalctl --since)')
+    ap.add_argument('--min-matches', type=int, default=3, help='independent matches needed (default 3)')
+    ap.add_argument('--json', action='store_true', help='the report as JSON')
+    a = ap.parse_args(argv)
+    try:
+        if a.section:
+            if not a.config:
+                ap.error('--section needs --config')
+            cands = freq_list(a.candidates) if a.candidates else None
+            site = site_from_config(read_config(a.config), a.section, a.candidates_section, cands)
+            if a.confirmed is not None:
+                site.confirmed = plan(a.confirmed)
+                site.candidates |= set(site.confirmed.values())
+        else:
+            if not (a.protocol and a.control and a.candidates):
+                ap.error('without --section: --protocol, --control and --candidates')
+            site = Site(a.site or 'site', a.protocol, freq_list(a.control), freq_list(a.candidates), plan(a.confirmed))
+        withhold = [int(x) for x in re.split(r'[\s,]+', a.withhold) if x]
+    except (ValueError, OSError) as e:
+        print(f'trunk-map: {e}', file=sys.stderr)
+        return 2
+    if not a.log and not a.journal:
+        ap.error('--log or --journal')
+    sources = []
+    for path in a.log:
+        sources.append(sys.stdin if path == '-' else open(path, errors='replace'))
+    if a.journal:
+        sources.append(journal_lines(a.journal, a.since))
+    ev = Evidence(site)
+    for src in sources:
+        for t, msg in records(src):
+            ev.add(t, msg)
+    r = solve(site, ev, withhold, a.min_matches)
+    if a.json:
+        r['plan_line'] = plan_line(site.protocol, r['plan'])
+        json.dump(r, sys.stdout, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
+        print()
+    else:
+        report(r)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
