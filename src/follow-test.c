@@ -397,6 +397,17 @@ int main(void){
 	"DMR: the voice decoder plays only the granted timeslot (slot 1 of 0-1: dmr-slot 2)");
   check(F->lanes[0].voice != NULL && F->lanes[0].voice->config.dmr_group == 512702,
 	"DMR: and only the granted talkgroup's call on it (the slot may be granted to another next)");
+  // The slot granted to a talkgroup not followed (a talkgroups list without
+  // it): the lane on it leaves at once, its call over there
+  Chan.p25.ntalkgroups = 1;
+  Chan.p25.talkgroups[0] = 512702;
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 5, .slot = 1, .group = 506515, .source = 2839 }; dv_follow_event(F,&e); }
+  check(following() == 0,"DMR: its slot granted to an unwanted talkgroup: the lane leaves");
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 5, .slot = 0, .group = 512702, .source = 16000001 }; dv_follow_event(F,&e); }
+  run(2,false);
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 5, .slot = 1, .group = 506515, .source = 2839 }; dv_follow_event(F,&e); }
+  check(following() == 424900000 && F->lanes[0].cur.slot == 0,"DMR: the other slot of its channel granted: the lane stays");
+  Chan.p25.ntalkgroups = 0;
   dv_follow_destroy(F);
   Chan.nxdn.nchannels = 0;
   Chan.demod_type = P25_DEMOD;

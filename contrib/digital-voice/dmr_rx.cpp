@@ -815,8 +815,12 @@ private:
       }
       return;
     }
+    // ...and until the call names its destination (the voice header, or a
+    // late join's embedded LC, within a superframe) it may be another call:
+    // silence meanwhile, counted as muted so the follower stays to hear
+    bool const unconfirmed = wanted_group_ != 0 && !c.have_ids;
     bool const ok = slots_[slot_id].decode(cw, pcm);
-    if (c.encrypted) {
+    if (c.encrypted || unconfirmed) {
       std::memset(pcm, 0, sizeof pcm);
       voice_muted_++;
     } else if (ok) {

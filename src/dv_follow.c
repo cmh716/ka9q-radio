@@ -299,8 +299,23 @@ void dv_follow_event(struct dv_follow *f, dv_event const *event){
   }
   if(e->type != DV_EVENT_GRANT && e->type != DV_EVENT_UPDATE)
     return;
-  if(e->freq_hz == 0 || e->encrypted)
-    return; // band plan unknown yet, or nothing to hear
+  if(e->freq_hz == 0)
+    return; // band plan unknown yet
+  // DMR: a grant of a lane's channel and slot to another call (wanted or
+  // not, encrypted or not): the slot has been reassigned, so the call that
+  // lane follows has ended there, whether or not its end was heard (its
+  // decoder would play the next call on the slot until that names itself).
+  // Not for P25: a grant there can come just before the voice it replaces ends
+  if(e->type == DV_EVENT_GRANT && is_dmr(f->chan)){
+    for(int i = 0; i < f->nlanes; i++){
+      struct follow_lane * const l = &f->lanes[i];
+      if(l->voice != NULL && l->cur.freq == e->freq_hz && l->cur.slot == e->slot
+	 && (l->cur.group != e->group || l->cur.unit != e->unit))
+	release(f,l,"slot granted to another call");
+    }
+  }
+  if(e->encrypted)
+    return; // nothing to hear
   struct follow_grant g = {
     .valid = true, .freq = e->freq_hz, .slot = e->slot,
     .group = e->group, .source = e->source, .unit = e->unit, .seen = f->now, .granted = f->now,
