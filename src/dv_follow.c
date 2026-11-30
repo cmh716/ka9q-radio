@@ -313,6 +313,14 @@ void dv_follow_event(struct dv_follow *f, dv_event const *event){
 	 && (l->cur.group != e->group || l->cur.unit != e->unit))
 	release(f,l,"slot granted to another call");
     }
+    // ...and a grant of it waiting for a free lane is superseded, whether or
+    // not the new call is one to follow (if it is, it takes the entry below)
+    for(int i = 0; i < FOLLOW_GRANTS; i++){
+      struct follow_grant * const o = &f->grants[i];
+      if(o->valid && o->freq == e->freq_hz && o->slot == e->slot
+	 && (o->group != e->group || o->unit != e->unit))
+	o->valid = false;
+    }
   }
   if(e->encrypted)
     return; // nothing to hear

@@ -407,6 +407,17 @@ int main(void){
   run(2,false);
   { dv_event e = { .type = DV_EVENT_GRANT, .channel = 5, .slot = 1, .group = 506515, .source = 2839 }; dv_follow_event(F,&e); }
   check(following() == 424900000 && F->lanes[0].cur.slot == 0,"DMR: the other slot of its channel granted: the lane stays");
+  // Every lane busy: a wanted grant waits; its slot then granted to an
+  // unwanted talkgroup: no longer waiting, so a lane freed doesn't go there
+  Chan.p25.ntalkgroups = 2;
+  Chan.p25.talkgroups[1] = 500124;
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 7, .slot = 0, .group = 500124, .source = 16000150 }; dv_follow_event(F,&e); }
+  run(1,false);
+  check(following() == 424900000,"DMR: a lesser call waits while the lane is busy");
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 7, .slot = 0, .group = 506515, .source = 2839 }; dv_follow_event(F,&e); }
+  F->lanes[0].voice->st.call_serial++; // the call followed ends
+  run(2,false);
+  check(following() == 0,"DMR: a waiting grant whose slot went to an unwanted talkgroup isn't joined");
   Chan.p25.ntalkgroups = 0;
   dv_follow_destroy(F);
   Chan.nxdn.nchannels = 0;
