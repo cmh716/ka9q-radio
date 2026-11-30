@@ -321,7 +321,10 @@ struct dv_events {
 };
 static void log_event(void *user_data,dv_event const *event){
   struct dv_events const *ev = user_data;
-  if(Verbose > 0 && event->text[0] != '\0')
+  // (a note names its own protocol: in automatic mode it may be any)
+  if(Verbose > 0 && event->text[0] != '\0' && event->type == DV_EVENT_NOTE)
+    fprintf(stderr,"%s %s\n",ev->chan->name,event->text);
+  else if(Verbose > 0 && event->text[0] != '\0')
     fprintf(stderr,"%s %s %s\n",ev->chan->name,ev->system,event->text);
   dv_follow_event(ev->follow,event);
 }

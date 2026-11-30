@@ -232,6 +232,8 @@ private:
 
   void signal_lost() override
   {
+    mbc_flush(0);
+    mbc_flush(1);
     sync_reset();
     end_calls();
     idle_detector_.reset();
@@ -389,6 +391,8 @@ private:
     // fail its strict check, where the slot type and color code pass)
     if (!self_checked)
       burst_types_[type]++; // for diagnosis: which kinds of data come at all
+    if (type != kDataTypeMbcBlock && type != kDataTypeCsbk && type != kDataTypeMbcHeader)
+      mbc_flush(chan); // (a continuation after anything else isn't this header's)
     call& c = calls_[chan];
     uint8_t info[96];
     switch (type) {
@@ -489,36 +493,74 @@ private:
   }
 
   // Control signalling (ETSI TS 102 361-2 and -4): a CSBK, or a multi-block
-  // control (MBC) header and its continuation blocks, logged as an event,
-  // each distinct block once a minute at most (a control channel repeats
-  // the same ones many times a second). For working out a trunked system:
-  // its opcodes and feature set IDs (FID 0 standard, 0x10 Motorola, 0x68
-  // Hytera) name it
+  // control (MBC) header and its continuation blocks, logged as events,
+  // each distinct one once a minute at most (a control channel repeats the
+  // same ones many times a second). For working out a trunked system: its
+  // opcodes and feature set IDs (FID 0 standard, 0x06 Connect Plus, 0x10
+  // Motorola, 0x68 Hytera) name it
   void control_block(int chan, int type, int cc, uint8_t const *b)
   {
-    char const *kind;
     if (type == kDataTypeMbcBlock) {
-      if (!mbc_open_[chan])
-        return; // (a continuation after a header that failed its CRC)
-      kind = (b[0] & 0x80) ? "MBC-last" : "MBC-cont"; // LB: the last block
-      if (b[0] & 0x80)
-        mbc_open_[chan] = false;
-    } else {
-      // CRC-CCITT over the first ten bytes, masked: CSBK 0xa5a5, MBC header 0xaaaa
-      uint16_t const mask = type == kDataTypeCsbk ? 0xa5a5 : 0xaaaa;
-      if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11])) {
-        csbk_bad_++;
-        mbc_open_[chan] = false;
+      mbc& m = mbc_[chan];
+      // A continuation belongs to the header only as the very next burst of
+      // its slot (288 dibits on): after a gap, a lost sync or another burst
+      // between, it can't be placed
+      if (!m.open || symbols_ - m.last > 2 * kBurstDibits + 24) {
+        mbc_flush(chan);
         return;
       }
-      kind = type == kDataTypeCsbk ? "CSBK" : "MBC";
-      cc_ = cc;
-      burst_types_[type]++;
-      mbc_open_[chan] = type == kDataTypeMbcHeader && !(b[0] & 0x80);
+      m.blocks.append(reinterpret_cast<char const *>(b), 12);
+      m.last = symbols_;
+      if ((b[0] & 0x80) || m.blocks.size() >= 12 * 8) { // LB: the last block
+        m.complete = (b[0] & 0x80) != 0;
+        mbc_flush(chan);
+      }
+      return;
     }
-    csbk_good_++;
-    std::string key(reinterpret_cast<char const *>(b), type == kDataTypeMbcBlock ? 12 : 10);
-    key += static_cast<char>(type);
+    // CRC-CCITT over the first ten bytes, masked: CSBK 0xa5a5, MBC header 0xaaaa
+    uint16_t const mask = type == kDataTypeCsbk ? 0xa5a5 : 0xaaaa;
+    if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11])) {
+      mbc_flush(chan);
+      return;
+    }
+    cc_ = cc;
+    burst_types_[type]++;
+    mbc_flush(chan);
+    if (type == kDataTypeCsbk || (b[0] & 0x80)) { // (an MBC header that is its own last block)
+      note(chan, type == kDataTypeCsbk ? "CSBK" : "MBC", b, std::string());
+      return;
+    }
+    mbc& m = mbc_[chan];
+    m.open = true;
+    m.complete = false;
+    std::memcpy(m.header, b, 10);
+    m.blocks.clear();
+    m.last = symbols_;
+  }
+
+  // A pending MBC logged (its header checked; the continuation blocks
+  // unverified: their CRC, over the whole sequence, isn't checked here) and
+  // closed. Called on anything else in its slot, so a continuation can't be
+  // taken for an older header's
+  void mbc_flush(int chan)
+  {
+    mbc& m = mbc_[chan];
+    if (!m.open)
+      return;
+    m.open = false;
+    note(chan, m.complete ? "MBC" : "MBC (rest missed)", m.header, m.blocks);
+  }
+
+  // One control block (and an MBC's continuation blocks, each a line of its
+  // own after it) as events, unless the same was logged on this slot and
+  // color code in the last minute
+  void note(int chan, char const *kind, uint8_t const *b, std::string const& blocks)
+  {
+    std::string key(reinterpret_cast<char const *>(b), 10);
+    key += blocks;
+    key += kind;
+    key += static_cast<char>(chan);
+    key += static_cast<char>(cc_);
     auto it = csbk_seen_.find(key);
     if (it != csbk_seen_.end() && symbols_ - it->second < 4800 * 60)
       return;
@@ -529,15 +571,22 @@ private:
       return;
     dv_event e{};
     e.type = DV_EVENT_NOTE;
-    int n = std::snprintf(e.text, sizeof e.text, "TS%d cc=%d %s", chan + 1, cc_, kind);
-    if (type != kDataTypeMbcBlock)
-      n += std::snprintf(e.text + n, sizeof e.text - n, " LB=%d PF=%d op=%02X fid=%02X%s%s",
-                         b[0] >> 7, (b[0] >> 6) & 1, b[0] & 0x3f, b[1],
-                         b[1] == 0 ? " " : "", b[1] == 0 ? csbk_name(b[0] & 0x3f) : "");
-    n += std::snprintf(e.text + n, sizeof e.text - n, " data=");
-    for (int i = type == kDataTypeMbcBlock ? 0 : 2; i < (type == kDataTypeMbcBlock ? 12 : 10) && n < (int)sizeof e.text - 3; i++)
+    int n = std::snprintf(e.text, sizeof e.text, "DMR TS%d cc=%d %s LB=%d PF=%d op=%02X fid=%02X%s%s data=",
+                          chan + 1, cc_, kind, b[0] >> 7, (b[0] >> 6) & 1, b[0] & 0x3f, b[1],
+                          b[1] == 0 ? " " : "", b[1] == 0 ? csbk_name(b[0] & 0x3f) : "");
+    for (int i = 2; i < 10; i++)
       n += std::snprintf(e.text + n, sizeof e.text - n, "%02x", b[i]);
     event_callback_(event_user_, &e);
+    size_t const nblocks = blocks.size() / 12;
+    for (size_t k = 0; k < nblocks; k++) {
+      dv_event c{};
+      c.type = DV_EVENT_NOTE;
+      int m = std::snprintf(c.text, sizeof c.text, "DMR TS%d cc=%d MBC block %zu/%zu (unverified) data=",
+                            chan + 1, cc_, k + 1, nblocks);
+      for (size_t i = 0; i < 12; i++)
+        m += std::snprintf(c.text + m, sizeof c.text - m, "%02x", static_cast<uint8_t>(blocks[k * 12 + i]));
+      event_callback_(event_user_, &c);
+    }
   }
 
   // Standard (FID 0) CSBK opcodes, TS 102 361-4 (Tier III) and -2
@@ -778,8 +827,14 @@ private:
   dv_event_callback event_callback_ = nullptr; // control blocks, logged
   void *event_user_ = nullptr;
   std::map<std::string, uint64_t> csbk_seen_; // control blocks logged: symbols_ when
-  bool mbc_open_[2] = {false, false};          // a checked MBC header awaits its blocks
-  uint64_t csbk_good_ = 0, csbk_bad_ = 0;      // control blocks: CRC good, failed
+  struct mbc {                                 // an MBC being collected, per slot
+    bool open = false;                         // its header checked, awaiting blocks
+    bool complete = false;                     // its last block arrived
+    uint8_t header[10]{};
+    std::string blocks;                        // continuation blocks, 12 bytes each
+    uint64_t last = 0;                         // symbols_ at its latest block
+  };
+  mbc mbc_[2];
 };
 
 } // namespace
