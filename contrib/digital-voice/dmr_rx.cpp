@@ -58,8 +58,8 @@ bool is_voice_sync(uint64_t sync)
 class dmr_decoder : public dv_decoder {
   struct call; // per-timeslot call information, below
 public:
-  dmr_decoder(int slot, dv_pcm_callback callback, void *user_data)
-    : wanted_slot_(slot - 1), callback_(callback), user_data_(user_data),
+  dmr_decoder(int slot, uint32_t group, dv_pcm_callback callback, void *user_data)
+    : wanted_slot_(slot - 1), wanted_group_(group), callback_(callback), user_data_(user_data),
       frontend_(350.0f), fsk4_(new dv_fsk4(DV_RRC_TAPS))
   {
   }
@@ -137,9 +137,10 @@ public:
     stats->freq_offset = frontend_.frequency_offset_hz() + (inverted_ ? -1 : 1) * fsk4_->fine_offset_hz();
     stats->active_slot = active_slot_ + 1;
     stats->dmr_cc = cc_;
-    // Control blocks whose CRC checked (a trunked system's control channel
-    // is alive while this rises) and failed; the color code as the site's
-    stats->tsbks = csbk_good_;
+    // A Connect Plus control channel's own blocks (it is alive while this
+    // rises: any other DMR has CSBKs too), and control blocks failing their
+    // CRC; the color code as the site's
+    stats->tsbks = control_signalling_;
     stats->tsbk_errors = csbk_bad_;
     stats->last_nac = static_cast<uint16_t>(cc_ < 0 ? 0 : cc_);
     stats->dmr_lc_flcos = lc_flcos_;
@@ -534,8 +535,16 @@ private:
     cc_ = cc;
     csbk_good_++;
     burst_types_[type]++;
-    if (type == kDataTypeCsbk && b[1] == 0x06 && (b[0] & 0x3f) == 0x03)
-      connect_plus_grant(b);
+    if (type == kDataTypeCsbk && b[1] == 0x06) {
+      // A Connect Plus control channel's own signalling (grants, data
+      // grants, neighbours, its periodic broadcast): voice channels carry
+      // only preambles and grant ends, so these mark the control channel
+      int const op = b[0] & 0x3f;
+      if (op == 0x01 || op == 0x03 || op == 0x06 || op == 0x1c)
+        control_signalling_++;
+      if (op == 0x03)
+        connect_plus_grant(b);
+    }
     if (type == kDataTypeCsbk || (b[0] & 0x80)) { // (an MBC header that is its own last block)
       note(chan, cc, type == kDataTypeCsbk ? "CSBK" : "MBC", b, std::string());
       return;
@@ -795,8 +804,19 @@ private:
   void codeword(uint8_t const *cw, int slot_id)
   {
     int16_t pcm[DV_PCM_SAMPLES];
+    call& c = calls_[slot_id];
+    // A trunked call followed: once the slot's call names another
+    // destination, it's another call (the slot reassigned, its end missed).
+    // It isn't played, and ours has ended (the follower leaves)
+    if (wanted_group_ != 0 && c.have_ids && (!c.group || c.destination != wanted_group_)) {
+      if (!c.foreign) {
+        c.foreign = true;
+        call_serial_++;
+      }
+      return;
+    }
     bool const ok = slots_[slot_id].decode(cw, pcm);
-    if (calls_[slot_id].encrypted) {
+    if (c.encrypted) {
       std::memset(pcm, 0, sizeof pcm);
       voice_muted_++;
     } else if (ok) {
@@ -809,6 +829,7 @@ private:
   }
 
   int const wanted_slot_;   // 0 or 1; -1 = either
+  uint32_t const wanted_group_; // a followed call's talkgroup: another call on the slot isn't played; 0 = any
   dv_pcm_callback const callback_;
   void * const user_data_;
   dv_frontend frontend_;
@@ -844,6 +865,7 @@ private:
     bool have_ids = false;
     bool group = true;
     bool encrypted = false;
+    bool foreign = false; // another talkgroup's than the one followed (wanted_group_)
     unsigned source = 0, destination = 0;
     dmr_talker_alias alias; // embedded LC, FLCO 4-7
   };
@@ -879,6 +901,7 @@ private:
   };
   mbc mbc_[2];
   uint64_t csbk_good_ = 0, csbk_bad_ = 0;      // control blocks: CRC good, failed
+  uint64_t control_signalling_ = 0;            // Connect Plus control channel blocks (FID 0x06: 0x01, 0x03, 0x06, 0x1c)
   struct grant_seen {                          // a Connect Plus channel and slot's latest grant
     uint32_t group = 0, source = 0;
     uint64_t at = 0;                           // symbols_ then
@@ -889,7 +912,7 @@ private:
 
 } // namespace
 
-dv_decoder *dv_create_dmr(int slot, dv_pcm_callback callback, void *user_data)
+dv_decoder *dv_create_dmr(int slot, uint32_t group, dv_pcm_callback callback, void *user_data)
 {
-  return new dmr_decoder(slot, callback, user_data);
+  return new dmr_decoder(slot, group, callback, user_data);
 }

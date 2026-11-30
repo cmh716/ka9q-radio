@@ -908,14 +908,14 @@ static void *process_section(void *arg){
   fprintf(stderr,"[%s] %d channel%s started\n",sname,section_chans,section_chans != 1 ? "s" : "");
   return NULL;
 }
-// voice-channels: a following control channel (P25, NXDN) that plays more
+// voice-channels: a following control channel (P25, NXDN, DMR) that plays more
 // than one call at once keeps its section's settings, to make a channel
 // for each call after the first from while its demodulator runs
 static void keep_lane_template(chan_t *chan,chan_t const *template){
   chan->p25.lane_template = NULL;
   chan->p25.nlanes = 0;
   if(!chan->p25.follow || chan->p25.voice_channels < 2
-     || (chan->demod_type != P25_DEMOD && chan->demod_type != NXDN_DEMOD))
+     || (chan->demod_type != P25_DEMOD && chan->demod_type != NXDN_DEMOD && chan->demod_type != DMR_DEMOD))
     return;
   chan_t * const t = malloc(sizeof *t);
   if(t == NULL)

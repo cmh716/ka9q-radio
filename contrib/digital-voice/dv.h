@@ -38,6 +38,7 @@ typedef struct {
   uint16_t p25_sysid;
   int p25_slot;      // P25 Phase 2: TDMA slot 0 or 1
   int dmr_slot;      // DMR: timeslot 1 or 2; 0 = whichever starts a call first
+  uint32_t dmr_group; // DMR: play only group calls to this talkgroup (a trunked call followed); 0 = any
   bool m17_can_filter; // M17: play only transmissions with this CAN
   int m17_can;       // M17: Channel Access Number 0-15, if m17_can_filter
   uint32_t ltr_group; // LTR: play only this talkgroup (area, home repeater, group as

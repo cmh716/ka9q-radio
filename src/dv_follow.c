@@ -439,6 +439,7 @@ static void join(struct dv_follow *f, struct follow_lane *l, struct follow_grant
   } else if(is_dmr(chan)){
     mode = DV_DMR;
     config.dmr_slot = g->slot + 1; // the granted timeslot only (the other carries another call)
+    config.dmr_group = g->unit ? 0 : g->group; // and only this call: the slot may be granted to another next
   } else if(g->slot >= 0){
     if(cc->wacn == 0)
       return; // can't descramble until the control channel names the network

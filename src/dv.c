@@ -338,7 +338,7 @@ static void call_ids(dv_stats const *st,dv_mode mode,struct dv_follow const *fol
   if(follow != NULL){
     if(dv_follow_call(follow,lane,call->dest,sizeof call->dest,call->src,sizeof call->src,
 		      &call->freq,&call->slot,&call->generation,&call->serial))
-      strlcpy(call->mode,mode == DV_NXDN48 || mode == DV_NXDN96 ? "NXDN" : mode == DV_LTR ? "LTR" : "P25",sizeof call->mode);
+      strlcpy(call->mode,mode == DV_NXDN48 || mode == DV_NXDN96 ? "NXDN" : mode == DV_LTR ? "LTR" : mode == DV_DMR ? "DMR" : "P25",sizeof call->mode);
     return;
   }
   int const m = mode == DV_AUTO ? st->active_mode : (int)mode;

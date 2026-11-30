@@ -395,6 +395,8 @@ int main(void){
   check(following() == 424900000 && F->lanes[0].cur.slot == 1,"DMR: a grant followed to its channel's frequency, without waiting for a WACN");
   check(F->lanes[0].voice != NULL && F->lanes[0].voice->mode == DV_DMR && F->lanes[0].voice->config.dmr_slot == 2,
 	"DMR: the voice decoder plays only the granted timeslot (slot 1 of 0-1: dmr-slot 2)");
+  check(F->lanes[0].voice != NULL && F->lanes[0].voice->config.dmr_group == 512702,
+	"DMR: and only the granted talkgroup's call on it (the slot may be granted to another next)");
   dv_follow_destroy(F);
   Chan.nxdn.nchannels = 0;
   Chan.demod_type = P25_DEMOD;
