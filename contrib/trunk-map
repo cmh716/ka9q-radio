@@ -227,8 +227,9 @@ def timestamp(text, year):
     return t.timestamp()  # (local time, as journalctl prints it)
 
 
-def records(lines, year=None):
-    """(time, message) of each log line with a timestamp"""
+def records(lines, year=None, precision=False):
+    """(time, message) of each log line with a timestamp; with precision,
+    (time, message, whether the time has a fraction of a second)"""
     year = year or datetime.date.today().year
     for line in lines:
         if not any(w in line for w in WANTED):
@@ -237,7 +238,9 @@ def records(lines, year=None):
             m = pat.match(line)
             if m:
                 try:
-                    yield timestamp(m.group(1), year), m.group(2).rstrip('\n')
+                    t = timestamp(m.group(1), year)
+                    msg = m.group(2).rstrip('\n')
+                    yield (t, msg, '.' in m.group(1)) if precision else (t, msg)
                 except ValueError:
                     pass
                 break
@@ -362,21 +365,25 @@ def read_evidence(site, *sources, year=None):
     """The evidence from one or more logs, taken in time order whatever order
     they come in (or overlap): a call or a grant is folded only into one
     just before it"""
-    recs = []
+    # The same line in two logs (a saved log and the journal, say) is one
+    # event: by its second (a format may lack the fraction) and its text.
+    # radiod never logs the same text twice in a second (the status lines'
+    # counters move on; a grant again that soon would be folded anyway).
+    # Of its copies the one with the finer time is kept, before sorting: a
+    # whole second would put it ahead of what came earlier in that second
+    # (a control channel's move, say)
+    events = {}
+    order = 0
     for lines in sources:
-        recs.extend(records(lines, year))
-    recs.sort(key=lambda r: r[0])  # (stable: lines of one second keep their order)
+        for t, msg, precise in records(lines, year, precision=True):
+            key = (int(t), msg)
+            old = events.get(key)
+            if old is None or (precise and not old[2]):
+                events[key] = (t, order if old is None else old[1], precise)
+            order += 1
+    recs = sorted(((t, n, msg) for (_, msg), (t, n, _) in events.items()))
     ev = Evidence(site)
-    seen = set()
-    for t, msg in recs:
-        # The same line in two logs (a saved log and the journal, say) is one
-        # event: by its second (a format may lack the fraction) and its text.
-        # radiod never logs the same text twice in a second (the status lines'
-        # counters move on; a grant again that soon would be folded anyway)
-        key = (int(t), msg)
-        if key in seen:
-            continue
-        seen.add(key)
+    for t, _, msg in recs:  # (by time, then as read: lines of one second keep their order)
         ev.add(t, msg)
     return ev
 

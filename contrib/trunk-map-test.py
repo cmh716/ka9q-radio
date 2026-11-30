@@ -294,6 +294,15 @@ check(len(ev.selves) == 1, 'one self-ID in three overlapping logs: one observati
 plain = [datetime.datetime.fromtimestamp(T0 + 10).strftime('%b %d %H:%M:%S') + ' uhf radiod@fobos-uhf[42]: ltr 464175 LTR repeater 4, area 0\n']
 ev = tm.read_evidence(ltr1, one, plain)
 check(len(ev.selves) == 1, 'one self-ID in two formats: one observation')
+# A whole-second copy of a grant and a precise one, a control channel's
+# move earlier in that second: the precise copy kept, after the move
+site = tm.Site('Test', 'dmr', [A], [B], {})
+whole = datetime.datetime.fromtimestamp(T0 + 100).strftime('%b %d %H:%M:%S') + ' uhf radiod@fobos-uhf[42]: dmr 424712 DMR grant TG 100 src 11 LCN 3 slot 1\n'
+precise = [start(0, 424712, CC), line(100.2, 'dmr 424712 DMR no control channel on 424.7125 MHz: trying 424.4250 MHz'),
+           dmr_grant(100.4, 100, 11, 3, 1)]
+ev = tm.read_evidence(site, [whole], precise)
+check(len(ev.grants) == 1 and abs(ev.grants[0]['t'] - (T0 + 100.4)) < 1e-3 and ev.other_sites == 0,
+      'a grant in two logs, one to the second: the precise copy kept, after the move in that second')
 r = tm.solve(ltr1, tm.read_evidence(ltr1, one, one, one))
 check(4 not in r['plan'], 'one self-ID three times over: not three matches')
 
