@@ -261,6 +261,71 @@ with tempfile.TemporaryDirectory() as d:
           'an empty log: the confirmed plan kept, decoders suggested')
     check((Path(d) / '40-x.conf').read_text().startswith('[SaiaNet]'), 'the configuration untouched')
 
+# --- Several logs, in any order, overlapping: taken in time order
+early = list(STARTS) + [dmr_grant(100, 100, 11, 2, 1)] + call(101, 424425, 1, 100, '11')
+late = [dmr_grant(5000, 100, 11, 2, 1)] + call(5001, 424425, 1, 100, '11')  # the same talkgroup and talker, hours later
+ev = tm.read_evidence(dmr_site(), late, early)
+check(len(ev.grants) == 2 and len(ev.calls) == 2 and all(c['end'] >= c['start'] for c in ev.calls),
+      'a later log given first: separate calls stay separate, none ending before it starts')
+ev2 = tm.read_evidence(dmr_site(), early + late, early[4:])  # overlapping: the early part twice
+check(len(ev2.calls) == 2 and len(ev2.grants) == 2, 'overlapping logs: the same lines twice fold into the same calls')
+with tempfile.TemporaryDirectory() as d:
+    (Path(d) / 'a.log').write_text(''.join(late))
+    (Path(d) / 'b.log').write_text(''.join(early))
+    out = io.StringIO()
+    sys.stdout, saved = out, sys.stdout
+    try:
+        rc = tm.main(['--site', 'T', '--protocol', 'dmr', '--control', '424m7125', '--candidates', '424m425',
+                      '--log', str(Path(d) / 'a.log'), '--log', str(Path(d) / 'b.log'), '--min-matches', '2', '--json'])
+    finally:
+        sys.stdout = saved
+    import json
+    j = json.loads(out.getvalue())
+    check(rc == 0 and j['calls'] == 2 and j['plan'] == {'2': A}, 'the command line: logs in reverse order, both calls counted')
+
+# --- Swapped entries: the evidence against a confirmed entry is seen, though its frequency is another's
+lines = list(STARTS)
+for k in range(3):
+    t = 100 + 120 * k
+    lines.append(dmr_grant(t, 100 + k, 10 + k, 2, 1))       # LCN 2 heard on B ...
+    lines += call(t + 1, 424625, 1, 100 + k, str(10 + k))
+    lines.append(dmr_grant(t + 60, 200 + k, 20 + k, 3, 1))  # ... and LCN 3 on A
+    lines += call(t + 61, 424425, 1, 200 + k, str(20 + k))
+ev, r = run(lines, site=dmr_site({2: A, 3: B}))
+check(r['verdicts'][2]['status'] == 'confirmed, evidence disagrees' and r['verdicts'][2]['other'] == B
+      and r['verdicts'][3]['status'] == 'confirmed, evidence disagrees' and r['verdicts'][3]['other'] == A
+      and r['plan'] == {2: A, 3: B}, 'two confirmed entries swapped: both flagged, both kept')
+
+# --- A follower moving its control channel: its grants are the new one's from then on
+site = tm.Site('Test', 'dmr', [CC, A], [B, C], {})
+lines = list(STARTS) + [line(50, 'dmr 424712 DMR no control channel on 424.7125 MHz: trying 424.4250 MHz')]
+for k in range(3):
+    t = 100 + 60 * k
+    lines.append(dmr_grant(t, 100 + k, 10 + k, 3, 1))
+    lines += call(t + 1, 424625, 1, 100 + k, str(10 + k))
+ev, r = run(lines, site=site)
+check(ev.ssrc_freq[424712] == A and r['verdicts'][3].get('freq') == B, 'a control channel retuned: its grants still the site\'s')
+site = tm.Site('Test', 'dmr', [CC], [B, C], {})  # the new control channel not this site's
+ev, r = run(lines, site=site)
+check(not ev.grants and ev.other_sites == 3, 'a control channel retuned off the site: its grants no longer counted')
+
+# --- journalctl failing: an error, not an empty report
+try:
+    list(tm.journal_lines('radiod@fobos-uhf', 'not a time at all'))
+    check(False, 'journalctl failing: an error')
+except RuntimeError as e:
+    check('journalctl failed' in str(e), 'journalctl failing: an error')
+err = io.StringIO()
+out = io.StringIO()
+sys.stdout, sys.stderr, saved = out, err, (sys.stdout, sys.stderr)
+try:
+    rc = tm.main(['--site', 'T', '--protocol', 'dmr', '--control', '424m7125', '--candidates', '424m425',
+                  '--journal', 'radiod@fobos-uhf', '--since', 'not a time at all'])
+finally:
+    sys.stdout, sys.stderr = saved
+check(rc == 1 and 'dmr-channels' not in out.getvalue() and 'journalctl failed' in err.getvalue(),
+      'the command line: journalctl failing exits 1, no report')
+
 check(tm.notation(424712500) == '424m7125' and tm.notation(454000000) == '454m0' and tm.notation(451937500) == '451m9375',
       "radiod's notation")
 

@@ -212,7 +212,9 @@ LTR_SELF = re.compile(r'^LTR repeater (\d+), area (\d+)')
 DMR_STATUS = re.compile(r'^DMR samples=.* slot=(\d) cc=-?\d+ src=(\S+) dst=(TG \d+|\d+|-)')
 NXDN_STATUS = re.compile(r'^NXDN(?:48|96) samples=.* src=(\S+) dst=(TG \d+|\d+|-)')
 LTR_STATUS = re.compile(r'^LTR samples=.* repeater=(\d+) area=(\d+) .*TG=(\S+)')
-WANTED = ('start_demod', ' grant ', ' samples=', ' repeater ')
+# A follower moving its control channel to another of the site's (dv_follow.c)
+RETUNE = re.compile(r'no control channel on [\d.]+ MHz: trying ([\d.]+) MHz|control channel found on ([\d.]+) MHz')
+WANTED = ('start_demod', ' grant ', ' samples=', ' repeater ', 'control channel')
 
 
 def timestamp(text, year):
@@ -265,6 +267,11 @@ class Evidence:
         self._open_call = {}    # (freq, slot) -> call
         self.other_sites = 0    # grants from control channels not the site's
 
+    def nearest(self, hz):
+        """A frequency the log gives to 100 Hz: the site's within that, else as given"""
+        best = min(self.site.candidates | self.site.controls, key=lambda f: abs(f - hz), default=None)
+        return best if best is not None and abs(best - hz) <= 100 else hz
+
     def stream_freq(self, ssrc):
         """A stream's frequency: from its start_demod line, else near its SSRC
         (kHz) among the site's own"""
@@ -288,6 +295,11 @@ class Evidence:
         if freq is None:
             return
         body = m.group(4)
+        if (r := RETUNE.search(body)):
+            # The stream is on another frequency from now on: its grants are that one's
+            hz = round(float(r.group(1) or r.group(2)) * 1e6)
+            self.ssrc_freq[int(m.group(2))] = self.nearest(hz)
+            return
         p = self.site.protocol
         if p == 'dmr' and (g := DMR_GRANT.match(body)):
             self.grant(t, freq, int(g.group(3)), int(g.group(4)) - 1, int(g.group(1)), False, int(g.group(2)))
@@ -316,7 +328,7 @@ class Evidence:
             return
         key = (control, number, slot)
         g = self._open_grant.get(key)
-        if (g is not None and g['group'] == group and g['unit'] == unit and t - g['last'] <= GRANT_REPEAT
+        if (g is not None and g['group'] == group and g['unit'] == unit and 0 <= t - g['last'] <= GRANT_REPEAT
                 and (g['source'] is None or source is None or g['source'] == source)):
             g['last'] = t
             g['repeats'] += 1
@@ -332,7 +344,7 @@ class Evidence:
         src = int(source) if source.isdigit() else None
         if group is None:
             return  # nothing on the air there (its call, if any, ended)
-        if (c is not None and c['group'] == group and c['unit'] == unit and t - c['end'] <= VOICE_GAP
+        if (c is not None and c['group'] == group and c['unit'] == unit and 0 <= t - c['end'] <= VOICE_GAP
                 and (src is None or not c['sources'] or src in c['sources'])):
             c['end'] = t
             if src is not None:
@@ -344,9 +356,16 @@ class Evidence:
         self.calls.append(c)
 
 
-def read_evidence(site, lines, year=None):
+def read_evidence(site, *sources, year=None):
+    """The evidence from one or more logs, taken in time order whatever order
+    they come in (or overlap): a call or a grant is folded only into one
+    just before it"""
+    recs = []
+    for lines in sources:
+        recs.extend(records(lines, year))
+    recs.sort(key=lambda r: r[0])  # (stable: lines of one second keep their order)
     ev = Evidence(site)
-    for t, msg in records(lines, year):
+    for t, msg in recs:
         ev.add(t, msg)
     return ev
 
@@ -392,11 +411,10 @@ def match(ev, confirmed):
     return results
 
 
-def solve(site, ev, withhold=(), min_matches=3, agree=0.8):
-    """The report: each number's evidence and verdict, and the plan"""
-    withhold = set(withhold)
-    confirmed = {n: f for n, f in site.confirmed.items() if n not in withhold}
-    results = match(ev, confirmed)
+def tally(ev, results):
+    """Each number's observations by frequency (a call once, however often
+    granted; LTR repeaters naming themselves), and its grants, ambiguous and
+    unmatched"""
     support = collections.defaultdict(lambda: collections.defaultdict(list))  # number -> freq -> observations
     seen_calls = collections.defaultdict(set)
     ambiguous = collections.Counter()
@@ -417,10 +435,24 @@ def solve(site, ev, withhold=(), min_matches=3, agree=0.8):
     for s in ev.selves:
         support[s['number']][s['freq']].append({'kind': 'self', 't': s['t'], 'area': s['area']})
         granted.setdefault(s['number'], 0)
+    return support, granted, ambiguous, unmatched
+
+
+def solve(site, ev, withhold=(), min_matches=3, agree=0.8):
+    """The report: each number's evidence and verdict, and the plan"""
+    withhold = set(withhold)
+    confirmed = {n: f for n, f in site.confirmed.items() if n not in withhold}
+    # New numbers are matched with the confirmed frequencies ruled out (they
+    # are other numbers'); the confirmed ones themselves without that, so
+    # evidence that two entries are swapped isn't thrown away before it's seen
+    support, granted, ambiguous, unmatched = tally(ev, match(ev, confirmed))
+    open_support, _, open_ambiguous, open_unmatched = tally(ev, match(ev, {}))
     numbers = sorted(set(granted) | set(site.confirmed) | set(support))
     verdicts = {}
     best_for = {}
     for n in numbers:
+        if n in confirmed:
+            support[n], ambiguous[n], unmatched[n] = open_support[n], open_ambiguous[n], open_unmatched[n]
         counts = {f: len(obs) for f, obs in support[n].items()}
         total = sum(counts.values())
         best = max(counts, key=counts.get, default=None)
@@ -570,9 +602,11 @@ def journal_lines(unit, since):
     cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager']
     if since:
         cmd += ['--since', since]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors='replace')
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
     yield from proc.stdout
-    proc.wait()
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        raise RuntimeError(f'journalctl failed (status {proc.returncode}): {err.strip() or "no message"}')
 
 
 def main(argv=None):
@@ -612,15 +646,14 @@ def main(argv=None):
         return 2
     if not a.log and not a.journal:
         ap.error('--log or --journal')
-    sources = []
-    for path in a.log:
-        sources.append(sys.stdin if path == '-' else open(path, errors='replace'))
-    if a.journal:
-        sources.append(journal_lines(a.journal, a.since))
-    ev = Evidence(site)
-    for src in sources:
-        for t, msg in records(src):
-            ev.add(t, msg)
+    try:
+        sources = [sys.stdin if path == '-' else open(path, errors='replace') for path in a.log]
+        if a.journal:
+            sources.append(journal_lines(a.journal, a.since))
+        ev = read_evidence(site, *sources)
+    except (RuntimeError, OSError) as e:
+        print(f'trunk-map: {e}', file=sys.stderr)
+        return 1
     r = solve(site, ev, withhold, a.min_matches)
     if a.json:
         r['plan_line'] = plan_line(site.protocol, r['plan'])

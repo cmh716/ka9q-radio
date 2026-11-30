@@ -19,12 +19,21 @@ reads only: the configuration is never changed.
 - **LTR repeaters naming themselves** (`LTR repeater 4, area 0`): direct
   evidence of a frequency's number.
 
+Several logs (`--log` more than once, and `--journal`) are read together in
+time order, whatever order they're given in and however they overlap. A
+follower that moves its control channel to another of the site's says so
+in the log; its grants are counted as the new frequency's from then on.
+
 A grant matches a call on the same talkgroup, starting from 2 s before the
 grant to 6 s after, with the same source and slot where both give them. A
 match counts only when exactly one frequency fits; a frequency already
 confirmed for another number is ruled out first. A call counts once
 however often it was granted, and a call that grants of two numbers claim
 counts for neither.
+
+Confirmed entries are judged on the evidence without that ruling out, so
+two entries that are swapped show as such ("the evidence points
+elsewhere"); they are kept all the same.
 
 A number is proposed for a frequency after 3 independent matches
 (`--min-matches`), at least 80% of its matches agreeing, and the frequency
@@ -62,6 +71,9 @@ gives the same as JSON.
 
 To check it, `--withhold` takes confirmed numbers out and reports whether
 they come back.
+
+If journalctl fails (a bad `--since`, say), trunk-map says so and exits 1
+without a report.
 
 ## Gathering evidence
 
