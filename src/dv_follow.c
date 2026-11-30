@@ -1,6 +1,6 @@
-// Trunking (P25, NXDN Type-C): a control channel's grants steer further
-// downconverters and voice decoders (P25 Phase 1 FDMA or Phase 2 TDMA, or
-// NXDN) on the same channel thread. Each is a lane: one call at a time, on
+// Trunking (P25, NXDN Type-C, LTR, DMR Connect Plus): a control channel's
+// grants steer further downconverters and voice decoders (P25 Phase 1 FDMA
+// or Phase 2 TDMA, NXDN, DMR on a timeslot) on the same channel thread. Each is a lane: one call at a time, on
 // a radiod channel of its own (the first lane on the control channel's).
 // With voice-channels = 1 (the default) one radiod channel plays whichever
 // permitted call is up; with more, that many calls at once: a new call goes
@@ -103,8 +103,11 @@ static bool is_nxdn(chan_t const *chan){
 static bool is_ltr(chan_t const *chan){
   return chan->demod_type == LTR_DEMOD;
 }
+static bool is_dmr(chan_t const *chan){
+  return chan->demod_type == DMR_DEMOD;
+}
 static char const *system_name(chan_t const *chan){
-  return is_nxdn(chan) ? "NXDN" : is_ltr(chan) ? "LTR" : "P25";
+  return is_nxdn(chan) ? "NXDN" : is_ltr(chan) ? "LTR" : is_dmr(chan) ? "DMR" : "P25";
 }
 
 static void add_control(struct dv_follow *f, uint64_t hz){
@@ -261,7 +264,7 @@ void dv_follow_destroy(struct dv_follow *f){
 }
 
 // A channel number's frequency in the system's channel plan
-// (nxdn-channels, ltr-repeaters), 0 if it isn't there
+// (nxdn-channels, ltr-repeaters, dmr-channels), 0 if it isn't there
 static uint64_t nxdn_channel_hz(chan_t const *chan,unsigned number){
   for(int i = 0; i < chan->nxdn.nchannels; i++)
     if(chan->nxdn.channels[i].number == number)
@@ -272,18 +275,20 @@ static uint64_t nxdn_channel_hz(chan_t const *chan,unsigned number){
 void dv_follow_event(struct dv_follow *f, dv_event const *event){
   if(f == NULL || event->type == DV_EVENT_NOTE)
     return;
-  // An NXDN site that assigns channel numbers, or an LTR repeater number:
-  // only the channel plan knows their frequencies
+  // An NXDN site that assigns channel numbers, an LTR repeater number or a
+  // DMR logical channel number: only the channel plan knows their frequencies
   dv_event numbered;
   dv_event const *e = event;
   if((e->type == DV_EVENT_GRANT || e->type == DV_EVENT_UPDATE) && e->freq_hz == 0
-     && (is_nxdn(f->chan) || is_ltr(f->chan))){
+     && (is_nxdn(f->chan) || is_ltr(f->chan) || is_dmr(f->chan))){
     numbered = *event;
     numbered.freq_hz = nxdn_channel_hz(f->chan,e->channel);
     e = &numbered;
     if(e->freq_hz == 0 && e->type == DV_EVENT_GRANT && Verbose > 0){
       if(is_ltr(f->chan))
 	fprintf(stderr,"%s LTR repeater %u isn't in ltr-repeaters: not followed\n",f->chan->name,(unsigned)e->channel);
+      else if(is_dmr(f->chan))
+	fprintf(stderr,"%s DMR LCN %u isn't in dmr-channels: not followed\n",f->chan->name,(unsigned)e->channel);
       else
 	fprintf(stderr,"%s NXDN ch %u isn't in nxdn-channels: not followed\n",f->chan->name,(unsigned)e->channel);
     }
@@ -374,8 +379,8 @@ static struct follow_grant const *best_grant(struct dv_follow const *f, struct f
       continue;
     if(g->left || taken(f,l,g))
       continue;
-    if(g->slot >= 0 && !f->tdma_ready)
-      continue; // can't descramble it yet: don't let it stand in the way of other calls
+    if(g->slot >= 0 && !f->tdma_ready && !is_dmr(f->chan))
+      continue; // (P25 Phase 2) can't descramble it yet: don't let it stand in the way of other calls
     int const p = priority(f,g);
     if(p < 0)
       continue;
@@ -431,6 +436,9 @@ static void join(struct dv_follow *f, struct follow_lane *l, struct follow_grant
   else if(is_ltr(chan)){
     mode = DV_LTR;
     config.ltr_group = g->group; // the repeater may carry another group's call next
+  } else if(is_dmr(chan)){
+    mode = DV_DMR;
+    config.dmr_slot = g->slot + 1; // the granted timeslot only (the other carries another call)
   } else if(g->slot >= 0){
     if(cc->wacn == 0)
       return; // can't descramble until the control channel names the network
@@ -629,7 +637,7 @@ bool dv_follow_source(struct dv_follow const *f, int lane, char *buf, size_t len
   else if(is_ltr(f->chan) && f->cc_ever)
     snprintf(buf,len,"LTR R%u",f->cc_nac); // an idle repeater says so only every ten seconds
   else if(f->cc_ever && f->now - f->cc_seen <= FOLLOW_CC_LOST)
-    snprintf(buf,len,is_nxdn(f->chan) ? "CC R%u" : "CC N%03X",f->cc_nac);
+    snprintf(buf,len,is_nxdn(f->chan) ? "CC R%u" : is_dmr(f->chan) ? "CC CC%u" : "CC N%03X",f->cc_nac);
   else if(f->searching)
     snprintf(buf,len,"CC search");
   else

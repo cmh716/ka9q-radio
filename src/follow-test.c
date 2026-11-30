@@ -371,6 +371,31 @@ int main(void){
   run(2,false);
   check(following() == 461825000,"LTR: follows a group to the repeater its call is on");
   dv_follow_destroy(F);
+
+  // A DMR Connect Plus control channel: grants name a logical channel number
+  // and a timeslot; the plan (dmr-channels) gives the frequency
+  Chan.demod_type = DMR_DEMOD;
+  Chan.tune.freq = 424712500;
+  Chan.nxdn.nchannels = 2;
+  Chan.nxdn.channels[0].number = 5;
+  Chan.nxdn.channels[0].freq = 424900000;
+  Chan.nxdn.channels[1].number = 7;
+  Chan.nxdn.channels[1].freq = 424575000;
+  Cc.wacn = 0;
+  Cc.last_nac = 1; // the color code
+  Cc.tsbks = 300;
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  run(2,false);
+  check(dv_follow_source(F,0,text,sizeof text) && strcmp(text,"CC CC1") == 0,"DMR: idle shows the color code, \"CC CC1\"");
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 4, .slot = 0, .group = 503101, .source = 5031017 }; dv_follow_event(F,&e); }
+  run(2,false);
+  check(following() == 0,"DMR: a channel number that isn't in dmr-channels isn't followed");
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 5, .slot = 1, .group = 512702, .source = 16000001 }; dv_follow_event(F,&e); }
+  run(2,false);
+  check(following() == 424900000 && F->lanes[0].cur.slot == 1,"DMR: a grant followed to its channel's frequency, without waiting for a WACN");
+  check(F->lanes[0].voice != NULL && F->lanes[0].voice->mode == DV_DMR && F->lanes[0].voice->config.dmr_slot == 2,
+	"DMR: the voice decoder plays only the granted timeslot (slot 1 of 0-1: dmr-slot 2)");
+  dv_follow_destroy(F);
   Chan.nxdn.nchannels = 0;
   Chan.demod_type = P25_DEMOD;
   // --- voice-channels: several calls at once, one control channel

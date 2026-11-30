@@ -115,9 +115,11 @@ for DMR, D-STAR and YSF.
     source (24 bits), talkgroup (24), LCN (4), slot (1), the TGs matching
     those its voice channels decode. 0x06 data grants, 0x0C ends, 0x1C a
     periodic broadcast (unknown). The LCN-to-frequency plan isn't
-    broadcast: to be worked out from grants and the voice channels' TGs
-    (uhf.d/40-saianet.conf: all 12 Seneca One frequencies), then given in
-    the config like nxdn-channels.
+    broadcast: worked out from grants and the voice channels' TGs (LCN
+    2 424.425, 3 424.625, 5 424.900, 6 424.6625, 7 424.575, 10 424.675;
+    4 still unknown). Following written (dmr-channels, follow = yes on
+    mode = dmr): checked in follow-test, not yet live. Capacity Plus
+    still to do.
 22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with
     transcripts), pages, rtl_433 devices, alerts.
 23. [x] **rtl_433** (contrib/rtl433-feed, rtl433.md): its decoders on a radiod

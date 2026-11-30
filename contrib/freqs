@@ -165,7 +165,7 @@ def plain(evidence):
 TRUNKED_TAGS = ('TRS', 'DEPRECATED')  # RadioReference's tags for trunked systems' site frequencies
 
 
-TRUNK_KEYS = ('nxdn-channels', 'ltr-repeaters', 'control-channels', 'p25-control-channels')
+TRUNK_KEYS = ('nxdn-channels', 'ltr-repeaters', 'dmr-channels', 'control-channels', 'p25-control-channels')
 
 
 def radiod_freq(text):

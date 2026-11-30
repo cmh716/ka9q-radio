@@ -227,7 +227,7 @@ static void read_config_file(char const *path){
     for(char *k = key + strlen(key); k > key && isspace((unsigned char)k[-1]); )
       *--k = '\0';
     bool const list = (strncmp(key,"freq",4) == 0 && (key[4] == '\0' || isdigit((unsigned char)key[4])))
-      || strcmp(key,"nxdn-channels") == 0 || strcmp(key,"ltr-repeaters") == 0
+      || strcmp(key,"nxdn-channels") == 0 || strcmp(key,"ltr-repeaters") == 0 || strcmp(key,"dmr-channels") == 0
       || strcmp(key,"p25-control-channels") == 0 || strcmp(key,"control-channels") == 0;
     if(!list)
       continue;

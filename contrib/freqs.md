@@ -99,7 +99,7 @@ or removed. Trunked systems' channels are never added as conventional
 channels, for a tone or mode heard or for a Morse ID: those in their site lists
 (`downloads/sites/`, a county download's TRS rows) and those of the systems
 radiod follows (a section of its config with `follow = yes`, `nxdn-channels`,
-`ltr-repeaters` or `control-channels`: all its frequencies), so a system you
+`ltr-repeaters`, `dmr-channels` or `control-channels`: all its frequencies), so a system you
 found by ear counts too.
 
 Nor is a frequency midway between two of a system's channels 12.5 kHz apart

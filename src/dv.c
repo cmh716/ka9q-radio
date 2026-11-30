@@ -664,7 +664,8 @@ int demod_dv(void *arg){
   // decoder's own speech (should the control channel move and this frequency
   // carry voice) would bypass the talkgroup list
   bool const following = chan->p25.follow
-    && (mode == DV_P25_C4FM || mode == DV_P25_CQPSK || mode == DV_NXDN48 || mode == DV_NXDN96 || mode == DV_LTR);
+    && (mode == DV_P25_C4FM || mode == DV_P25_CQPSK || mode == DV_NXDN48 || mode == DV_NXDN96 || mode == DV_LTR
+	|| mode == DV_DMR);
   dv_decoder * const decoder = dv_create(mode,&config,following ? NULL : queue_pcm,&audio_queue);
   if(decoder == NULL){
     fprintf(stderr,"%s: couldn't create %s decoder\n",chan->name,label);

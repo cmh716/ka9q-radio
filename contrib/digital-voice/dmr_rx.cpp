@@ -137,6 +137,11 @@ public:
     stats->freq_offset = frontend_.frequency_offset_hz() + (inverted_ ? -1 : 1) * fsk4_->fine_offset_hz();
     stats->active_slot = active_slot_ + 1;
     stats->dmr_cc = cc_;
+    // Control blocks whose CRC checked (a trunked system's control channel
+    // is alive while this rises) and failed; the color code as the site's
+    stats->tsbks = csbk_good_;
+    stats->tsbk_errors = csbk_bad_;
+    stats->last_nac = static_cast<uint16_t>(cc_ < 0 ? 0 : cc_);
     stats->dmr_lc_flcos = lc_flcos_;
     stats->dmr_lc_bad = lc_bad_;
     std::memcpy(stats->dmr_burst_types, burst_types_, sizeof burst_types_);
@@ -522,10 +527,15 @@ private:
     // CRC-CCITT over the first ten bytes, masked: CSBK 0xa5a5, MBC header 0xaaaa
     uint16_t const mask = type == kDataTypeCsbk ? 0xa5a5 : 0xaaaa;
     mbc_flush(chan); // (under its own color code, before this one's)
-    if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11]))
+    if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11])) {
+      csbk_bad_++;
       return;
+    }
     cc_ = cc;
+    csbk_good_++;
     burst_types_[type]++;
+    if (type == kDataTypeCsbk && b[1] == 0x06 && (b[0] & 0x3f) == 0x03)
+      connect_plus_grant(b);
     if (type == kDataTypeCsbk || (b[0] & 0x80)) { // (an MBC header that is its own last block)
       note(chan, cc, type == kDataTypeCsbk ? "CSBK" : "MBC", b, std::string());
       return;
@@ -537,6 +547,37 @@ private:
     std::memcpy(m.header, b, 10);
     m.blocks.clear();
     m.last = symbols_;
+  }
+
+  // Connect Plus (FID 0x06, as DSD-FME and SDRTrunk read it): a voice
+  // channel grant, opcode 0x03: source (24 bits), talkgroup (24), logical
+  // channel number (4), timeslot (1). Its channel number's frequency is in
+  // the config (dmr-channels): the site doesn't broadcast its plan. The
+  // control channel repeats a grant while the call goes on: the same call
+  // on the same channel and slot within kGrantRepeat is an update
+  void connect_plus_grant(uint8_t const *b)
+  {
+    uint32_t const source = (b[2] << 16) | (b[3] << 8) | b[4];
+    uint32_t const group = (b[5] << 16) | (b[6] << 8) | b[7];
+    unsigned const lcn = b[8] >> 4;
+    int const slot = (b[8] >> 3) & 1;
+    if (event_callback_ == nullptr || lcn == 0 || group == 0)
+      return;
+    grant_seen& last = grants_seen_[lcn][slot];
+    bool const repeat = last.group == group && last.source == source && symbols_ - last.at < kGrantRepeat;
+    last.group = group;
+    last.source = source;
+    last.at = symbols_;
+    dv_event e{};
+    e.type = repeat ? DV_EVENT_UPDATE : DV_EVENT_GRANT;
+    e.freq_hz = 0; // (the follower looks the channel number up)
+    e.slot = slot;
+    e.channel = static_cast<uint16_t>(lcn);
+    e.group = group;
+    e.source = source;
+    if (!repeat)
+      std::snprintf(e.text, sizeof e.text, "grant TG %u src %u LCN %u slot %d", group, source, lcn, slot + 1);
+    event_callback_(event_user_, &e);
   }
 
   // A pending MBC logged (its header checked; the continuation blocks
@@ -837,6 +878,13 @@ private:
     uint64_t last = 0;                         // symbols_ at its latest block
   };
   mbc mbc_[2];
+  uint64_t csbk_good_ = 0, csbk_bad_ = 0;      // control blocks: CRC good, failed
+  struct grant_seen {                          // a Connect Plus channel and slot's latest grant
+    uint32_t group = 0, source = 0;
+    uint64_t at = 0;                           // symbols_ then
+  };
+  grant_seen grants_seen_[16][2];
+  static constexpr uint64_t kGrantRepeat = 4800 * 3; // 3 s
 };
 
 } // namespace

@@ -524,6 +524,41 @@ Assignments to unlisted numbers aren't followed. For example:
     freq = "454m55"
     data = trunk.local
 
+### dmr-channels (DMR Connect Plus trunking)
+
+On the control channel of a Motorola Connect Plus site (DMR; its control
+blocks carry feature set ID 0x06), with **mode = dmr**, **follow = yes**
+plays the calls the control channel grants, as for P25 and NXDN:
+**talkgroups**, **control-channels** and **voice-channels** work as there.
+A grant names a logical channel number and a timeslot; the numbers'
+frequencies aren't broadcast, so **dmr-channels** lists them as
+number:frequency pairs (each repeater's transmit frequency), separated by
+spaces or commas. Each call is played from its own timeslot only. With
+**-v** radiod logs each grant ("grant TG 512702 src 16000001 LCN 5 slot
+2") and each number that isn't in the list ("DMR LCN 4 isn't in
+dmr-channels"); grants to unlisted numbers aren't followed. Between calls
+monitor shows **CC CC** and the color code.
+
+To work out a site's plan: put **mode = dmr** channels (not following) on
+its frequencies and on the control channel. With **-v** radiod logs each
+distinct control block once a minute ("DMR TS1 cc=1 CSBK ... op=03
+fid=06 data=..."; a Connect Plus grant's data is the source, talkgroup,
+then the channel number in the next 4 bits and the slot in the bit after)
+and each channel's talkgroup every second: the frequency that carries a
+granted talkgroup just after its grant is that number's. For example:
+
+    [SaiaNet]
+    mode = dmr
+    follow = yes
+    voice-channels = 4
+    freq = "424m7125"
+    control-channels = "424m7125 424m425 424m625"
+    dmr-channels = "2:424m425 3:424m625 5:424m9 6:424m6625 7:424m575 10:424m675"
+    data = saianet.local
+
+Capacity Plus, Capacity Max and standard DMR Tier III aren't followed;
+their control blocks are logged as above.
+
 ### mode = ltr, ltr-repeaters
 
 LTR Standard is trunked analog FM with no control channel: every repeater
