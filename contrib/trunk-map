@@ -52,6 +52,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PROTOCOLS = ('dmr', 'nxdn', 'ltr')
@@ -291,14 +292,15 @@ class Evidence:
         m = STREAM.match(msg)
         if not m or m.group(3):  # (a follower's lane: where the plan sent it)
             return
-        freq = self.stream_freq(int(m.group(2)))
-        if freq is None:
-            return
         body = m.group(4)
         if (r := RETUNE.search(body)):
-            # The stream is on another frequency from now on: its grants are that one's
+            # The stream is on another frequency from now on: its grants are
+            # that one's (the message names it: the old one needn't be known)
             hz = round(float(r.group(1) or r.group(2)) * 1e6)
             self.ssrc_freq[int(m.group(2))] = self.nearest(hz)
+            return
+        freq = self.stream_freq(int(m.group(2)))
+        if freq is None:
             return
         p = self.site.protocol
         if p == 'dmr' and (g := DMR_GRANT.match(body)):
@@ -365,7 +367,16 @@ def read_evidence(site, *sources, year=None):
         recs.extend(records(lines, year))
     recs.sort(key=lambda r: r[0])  # (stable: lines of one second keep their order)
     ev = Evidence(site)
+    seen = set()
     for t, msg in recs:
+        # The same line in two logs (a saved log and the journal, say) is one
+        # event: by its second (a format may lack the fraction) and its text.
+        # radiod never logs the same text twice in a second (the status lines'
+        # counters move on; a grant again that soon would be folded anyway)
+        key = (int(t), msg)
+        if key in seen:
+            continue
+        seen.add(key)
         ev.add(t, msg)
     return ev
 
@@ -602,11 +613,14 @@ def journal_lines(unit, since):
     cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager']
     if since:
         cmd += ['--since', since]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
-    yield from proc.stdout
-    err = proc.stderr.read()
-    if proc.wait() != 0:
-        raise RuntimeError(f'journalctl failed (status {proc.returncode}): {err.strip() or "no message"}')
+    # Its errors to a file, not a pipe: a full stderr pipe would stop it
+    # before it closed stdout, and us waiting on stdout
+    with tempfile.TemporaryFile(mode='w+', errors='replace') as errors:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors, text=True, errors='replace')
+        yield from proc.stdout
+        if proc.wait() != 0:
+            errors.seek(0)
+            raise RuntimeError(f'journalctl failed (status {proc.returncode}): {errors.read().strip() or "no message"}')
 
 
 def main(argv=None):

@@ -6,6 +6,7 @@ prints them"""
 
 import importlib.machinery
 import importlib.util
+import datetime
 import io
 import sys
 import tempfile
@@ -82,8 +83,8 @@ lines = list(STARTS)
 for k in range(3):
     t = 100 + 60 * k
     tg, src = 100 + k, 10 + k
-    for rep in range(5):  # granted again and again while it goes on
-        lines.append(dmr_grant(t + 0.5 * rep, tg, src, 2, 1))
+    for rep in range(5):  # granted again and again while it goes on (a second apart)
+        lines.append(dmr_grant(t + rep, tg, src, 2, 1))
     lines += call(t + 1, 424425, 1, tg, src)
 ev, r = run(lines)
 check(len(ev.grants) == 3 and sum(g['repeats'] for g in ev.grants) == 12, 'a grant repeated within seconds: one grant, its repeats folded')
@@ -283,6 +284,19 @@ with tempfile.TemporaryDirectory() as d:
     j = json.loads(out.getvalue())
     check(rc == 0 and j['calls'] == 2 and j['plan'] == {'2': A}, 'the command line: logs in reverse order, both calls counted')
 
+# The same LTR self-ID in three logs (two saved, the journal): one observation
+H4 = 464175000
+ltr1 = tm.Site('Ltr', 'ltr', [H4], [], {})
+one = [start(0, 464175, H4, 'ltr'), line(10, 'ltr 464175 LTR repeater 4, area 0')]
+ev = tm.read_evidence(ltr1, one, one, list(reversed(one)))
+check(len(ev.selves) == 1, 'one self-ID in three overlapping logs: one observation')
+# The same event in the default journal format (no fraction of a second) and short-unix
+plain = [datetime.datetime.fromtimestamp(T0 + 10).strftime('%b %d %H:%M:%S') + ' uhf radiod@fobos-uhf[42]: ltr 464175 LTR repeater 4, area 0\n']
+ev = tm.read_evidence(ltr1, one, plain)
+check(len(ev.selves) == 1, 'one self-ID in two formats: one observation')
+r = tm.solve(ltr1, tm.read_evidence(ltr1, one, one, one))
+check(4 not in r['plan'], 'one self-ID three times over: not three matches')
+
 # --- Swapped entries: the evidence against a confirmed entry is seen, though its frequency is another's
 lines = list(STARTS)
 for k in range(3):
@@ -308,6 +322,15 @@ check(ev.ssrc_freq[424712] == A and r['verdicts'][3].get('freq') == B, 'a contro
 site = tm.Site('Test', 'dmr', [CC], [B, C], {})  # the new control channel not this site's
 ev, r = run(lines, site=site)
 check(not ev.grants and ev.other_sites == 3, 'a control channel retuned off the site: its grants no longer counted')
+# The log starting after start_demod, the stream's SSRC near none of the site's: the retune names the frequency
+site = tm.Site('Test', 'dmr', [A], [B, C], {})
+lines = [line(50, 'dmr 999999 DMR no control channel on 999.9990 MHz: trying 424.4250 MHz')]
+for k in range(3):
+    t = 100 + 60 * k
+    lines.append(dmr_grant(t, 100 + k, 10 + k, 3, 1, cc=999999))
+    lines += call(t + 1, 424625, 1, 100 + k, str(10 + k))
+ev, r = run(lines, site=site)
+check(len(ev.grants) == 3 and r['verdicts'][3].get('freq') == B, 'a retune with the old frequency unknown: its grants the new one\'s')
 
 # --- journalctl failing: an error, not an empty report
 try:
@@ -325,6 +348,24 @@ finally:
     sys.stdout, sys.stderr = saved
 check(rc == 1 and 'dmr-channels' not in out.getvalue() and 'journalctl failed' in err.getvalue(),
       'the command line: journalctl failing exits 1, no report')
+# A journalctl that writes much to stderr before closing stdout: no hang
+with tempfile.TemporaryDirectory() as d:
+    fake = Path(d) / 'journalctl'
+    fake.write_text('#!/bin/sh\nhead -c 400000 /dev/zero | tr "\\0" x >&2\necho "1796050000.000000 uhf radiod@x[1]: start_demod: ssrc 1, output x, demod dmr (16), freq 1.000 Hz"\nexit 3\n')
+    fake.chmod(0o755)
+    import os
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = f'{d}:{old_path}'
+    try:
+        got = []
+        try:
+            for x in tm.journal_lines('radiod@x', None):
+                got.append(x)
+            check(False, 'journalctl filling stderr: no hang, its failure reported')
+        except RuntimeError as e:
+            check(len(got) == 1 and 'status 3' in str(e), 'journalctl filling stderr: no hang, its failure reported')
+    finally:
+        os.environ['PATH'] = old_path
 
 check(tm.notation(424712500) == '424m7125' and tm.notation(454000000) == '454m0' and tm.notation(451937500) == '451m9375',
       "radiod's notation")
