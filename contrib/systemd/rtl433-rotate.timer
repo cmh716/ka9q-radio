@@ -1,0 +1,11 @@
+# Daily, early morning UTC, after freqs-rotate's Sunday run (a missed run,
+# the machine off, made up at boot)
+[Unit]
+Description=rtl433: the JSON log archived daily
+
+[Timer]
+OnCalendar=*-*-* 04:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

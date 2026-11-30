@@ -1,0 +1,15 @@
+# rtl433-rotate: rtl433-feed's ~/rtl433.json started afresh daily, the old
+# day compressed into ~/rtl433-archive/, kept 30 days (see contrib/rtl433.md).
+# With rtl433-rotate.timer:
+#   cp rtl433-rotate.service rtl433-rotate.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now rtl433-rotate.timer
+[Unit]
+Description=rtl433: the JSON log started afresh, the old day archived
+
+[Service]
+Type=oneshot
+# As in rtl433-feed.service, if that names another file; and the days kept
+#Environment=RTL433_JSON=%h/rtl433.json
+#Environment=RTL433_KEEP_DAYS=30
+ExecStart=%h/ka9q-radio/contrib/rtl433-rotate

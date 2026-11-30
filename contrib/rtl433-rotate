@@ -1,0 +1,29 @@
+#!/bin/sh
+# rtl433-rotate: rtl433-feed's JSON log (contrib/rtl433.md) started afresh,
+# the old one compressed into an archive, archives older than 30 days
+# deleted. Run daily by rtl433-rotate.timer:
+#
+#   rtl433-rotate
+#
+# rtl_433 keeps its file open, so the file is moved aside and the feed
+# restarted (if it's running: a few seconds without readings), which opens
+# a new one; only then is the old one, complete, compressed.
+#   RTL433_JSON       the log, as rtl433-feed's (default ~/rtl433.json)
+#   RTL433_ARCHIVE    the archive (default ~/rtl433-archive)
+#   RTL433_KEEP_DAYS  days kept (default 30)
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+json=${RTL433_JSON:-$HOME/rtl433.json}
+archive=${RTL433_ARCHIVE:-$HOME/rtl433-archive}
+keep=${RTL433_KEEP_DAYS:-30}
+mkdir -p "$archive"
+if [ -s "$json" ]; then
+  old=$archive/$(basename "$json" .json)-$(date -u +%Y-%m-%dT%H%M%SZ).json
+  [ ! -e "$old" ] || { echo "rtl433-rotate: $old exists" >&2; exit 1; }
+  mv "$json" "$old"
+  systemctl --user try-restart rtl433-feed
+fi
+# This run's, and any an interrupted run left
+find "$archive" -name '*.json' -type f -exec gzip -9 {} +
+# A day's file has its last reading's time: deleted once that's $keep days old
+find "$archive" -name '*.json.gz' -type f -mtime +"$((keep - 1))" -delete
