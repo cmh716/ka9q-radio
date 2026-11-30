@@ -270,7 +270,7 @@ static uint64_t nxdn_channel_hz(chan_t const *chan,unsigned number){
 }
 
 void dv_follow_event(struct dv_follow *f, dv_event const *event){
-  if(f == NULL)
+  if(f == NULL || event->type == DV_EVENT_NOTE)
     return;
   // An NXDN site that assigns channel numbers, or an LTR repeater number:
   // only the channel plan knows their frequencies

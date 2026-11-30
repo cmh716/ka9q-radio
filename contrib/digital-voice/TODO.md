@@ -107,9 +107,17 @@ for DMR, D-STAR and YSF.
     would clean up.
 20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
     (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
-21. [ ] **DMR trunking**: follow Capacity Plus and Tier III (SaiaNet, the
-    busiest system here: 7 channels heard; the casinos likely Capacity
-    Plus). The biggest gap; a project on the scale of the P25 follower.
+21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus (the
+    casinos likely Capacity Plus). The biggest gap; a project on the scale
+    of the P25 follower. SaiaNet, the busiest system here, is Motorola
+    Connect Plus (its CSBKs' FID 0x06; RadioReference says Tier III),
+    control channel 424.7125 (2026-11-30). Its voice grants (opcode 0x03):
+    source (24 bits), talkgroup (24), LCN (4), slot (1), the TGs matching
+    those its voice channels decode. 0x06 data grants, 0x0C ends, 0x1C a
+    periodic broadcast (unknown). The LCN-to-frequency plan isn't
+    broadcast: to be worked out from grants and the voice channels' TGs
+    (uhf.d/40-saianet.conf: all 12 Seneca One frequencies), then given in
+    the config like nxdn-channels.
 22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with
     transcripts), pages, rtl_433 devices, alerts.
 23. [x] **rtl_433** (contrib/rtl433-feed, rtl433.md): its decoders on a radiod

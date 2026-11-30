@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,6 +46,7 @@ constexpr unsigned slot_ids[] = {0, 1, 0, 0, 1, 1, 0, 1}; // dmr_cai.h
 constexpr int kSlotTypeL = 98, kSlotTypeR = 156, kSyncEmb = 108;
 constexpr uint8_t kVoiceLcHeaderMask[24] = {1,0,0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1,0,1,1,0}; // 0x969696
 constexpr uint8_t kDataTypePiHeader = 0, kDataTypeVoiceLc = 1, kDataTypeTerminator = 2;
+constexpr uint8_t kDataTypeCsbk = 3, kDataTypeMbcHeader = 4, kDataTypeMbcBlock = 5;
 constexpr uint8_t kDataTypeDataHeader = 6, kDataTypeRate12 = 7, kDataTypeRate34 = 8, kDataTypeRate1 = 10;
 
 bool is_voice_sync(uint64_t sync)
@@ -60,6 +62,12 @@ public:
     : wanted_slot_(slot - 1), callback_(callback), user_data_(user_data),
       frontend_(350.0f), fsk4_(new dv_fsk4(DV_RRC_TAPS))
   {
+  }
+
+  void set_event_callback(dv_event_callback callback, void *user_data) override
+  {
+    event_callback_ = callback;
+    event_user_ = user_data;
   }
 
   void process(cfloat const *samples, size_t count) override
@@ -370,7 +378,9 @@ private:
     // and type. Only a burst whose contents check (a voice LC header's
     // Reed-Solomon, a data header's CRC) may set the color code; any other
     // must match it, or is ignored (a noise terminator mustn't end a call)
-    bool const self_checked = type == kDataTypeVoiceLc || type == kDataTypeDataHeader;
+    // (a CSBK's or MBC header's CRC too: a control channel has no voice headers)
+    bool const self_checked = type == kDataTypeVoiceLc || type == kDataTypeDataHeader
+      || type == kDataTypeCsbk || type == kDataTypeMbcHeader;
     if (!self_checked && cc != cc_) {
       cc_mismatch_++;
       return;
@@ -454,6 +464,17 @@ private:
       }
       break;
     }
+    case kDataTypeCsbk:
+    case kDataTypeMbcHeader:
+    case kDataTypeMbcBlock: {
+      if (!bptc_.decode(slot, info))
+        break;
+      uint8_t b[12] = {};
+      for (int i = 0; i < 96; i++)
+        b[i / 8] = static_cast<uint8_t>(b[i / 8] << 1 | info[i]);
+      control_block(chan, type, cc, b);
+      break;
+    }
     case kDataTypeTerminator:
       data_[chan].abandon();
       c = call{};
@@ -464,6 +485,92 @@ private:
       break;
     default:
       break;
+    }
+  }
+
+  // Control signalling (ETSI TS 102 361-2 and -4): a CSBK, or a multi-block
+  // control (MBC) header and its continuation blocks, logged as an event,
+  // each distinct block once a minute at most (a control channel repeats
+  // the same ones many times a second). For working out a trunked system:
+  // its opcodes and feature set IDs (FID 0 standard, 0x10 Motorola, 0x68
+  // Hytera) name it
+  void control_block(int chan, int type, int cc, uint8_t const *b)
+  {
+    char const *kind;
+    if (type == kDataTypeMbcBlock) {
+      if (!mbc_open_[chan])
+        return; // (a continuation after a header that failed its CRC)
+      kind = (b[0] & 0x80) ? "MBC-last" : "MBC-cont"; // LB: the last block
+      if (b[0] & 0x80)
+        mbc_open_[chan] = false;
+    } else {
+      // CRC-CCITT over the first ten bytes, masked: CSBK 0xa5a5, MBC header 0xaaaa
+      uint16_t const mask = type == kDataTypeCsbk ? 0xa5a5 : 0xaaaa;
+      if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11])) {
+        csbk_bad_++;
+        mbc_open_[chan] = false;
+        return;
+      }
+      kind = type == kDataTypeCsbk ? "CSBK" : "MBC";
+      cc_ = cc;
+      burst_types_[type]++;
+      mbc_open_[chan] = type == kDataTypeMbcHeader && !(b[0] & 0x80);
+    }
+    csbk_good_++;
+    std::string key(reinterpret_cast<char const *>(b), type == kDataTypeMbcBlock ? 12 : 10);
+    key += static_cast<char>(type);
+    auto it = csbk_seen_.find(key);
+    if (it != csbk_seen_.end() && symbols_ - it->second < 4800 * 60)
+      return;
+    if (csbk_seen_.size() > 1024)
+      csbk_seen_.clear();
+    csbk_seen_[key] = symbols_;
+    if (event_callback_ == nullptr)
+      return;
+    dv_event e{};
+    e.type = DV_EVENT_NOTE;
+    int n = std::snprintf(e.text, sizeof e.text, "TS%d cc=%d %s", chan + 1, cc_, kind);
+    if (type != kDataTypeMbcBlock)
+      n += std::snprintf(e.text + n, sizeof e.text - n, " LB=%d PF=%d op=%02X fid=%02X%s%s",
+                         b[0] >> 7, (b[0] >> 6) & 1, b[0] & 0x3f, b[1],
+                         b[1] == 0 ? " " : "", b[1] == 0 ? csbk_name(b[0] & 0x3f) : "");
+    n += std::snprintf(e.text + n, sizeof e.text - n, " data=");
+    for (int i = type == kDataTypeMbcBlock ? 0 : 2; i < (type == kDataTypeMbcBlock ? 12 : 10) && n < (int)sizeof e.text - 3; i++)
+      n += std::snprintf(e.text + n, sizeof e.text - n, "%02x", b[i]);
+    event_callback_(event_user_, &e);
+  }
+
+  // Standard (FID 0) CSBK opcodes, TS 102 361-4 (Tier III) and -2
+  static char const *csbk_name(int op)
+  {
+    switch (op) {
+    case 0x04: return "UU_V_Req";
+    case 0x05: return "UU_Ans_Rsp";
+    case 0x07: return "CT_CSBK";
+    case 0x19: return "C_ALOHA";
+    case 0x1a: return "C_UDTHD";
+    case 0x1c: return "C_AHOY";
+    case 0x1e: return "C_ACKVIT";
+    case 0x1f: return "C_RAND";
+    case 0x20: return "C_ACKD";
+    case 0x21: return "C_ACKU";
+    case 0x22: return "P_ACKD";
+    case 0x23: return "P_ACKU";
+    case 0x28: return "C_BCAST";
+    case 0x2a: return "P_MAINT";
+    case 0x2e: return "C_CLEAR";
+    case 0x2f: return "P_PROTECT";
+    case 0x30: return "PV_GRANT";
+    case 0x31: return "TV_GRANT";
+    case 0x32: return "BTV_GRANT";
+    case 0x33: return "PD_GRANT";
+    case 0x34: return "TD_GRANT";
+    case 0x35: return "PV_GRANT_DX";
+    case 0x36: return "PD_GRANT_DX";
+    case 0x37: return "PD_GRANT_MI";
+    case 0x38: return "BS_Dwn_Act";
+    case 0x3d: return "Preamble";
+    default: return "?";
     }
   }
 
@@ -668,6 +775,11 @@ private:
   dmr_data::assembler data_[2]; // packet data, per slot, for diagnosis
   int data_good_slot_ = -1, data_any_slot_ = -1;
   uint32_t r34_ = 0, r34_clean_ = 0, r34_swapped_ = 0; // rate 3/4 blocks: how well the trellis fit
+  dv_event_callback event_callback_ = nullptr; // control blocks, logged
+  void *event_user_ = nullptr;
+  std::map<std::string, uint64_t> csbk_seen_; // control blocks logged: symbols_ when
+  bool mbc_open_[2] = {false, false};          // a checked MBC header awaits its blocks
+  uint64_t csbk_good_ = 0, csbk_bad_ = 0;      // control blocks: CRC good, failed
 };
 
 } // namespace

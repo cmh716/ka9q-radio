@@ -673,7 +673,7 @@ int demod_dv(void *arg){
   audio_queue.mode = mode;
   // A P25 Phase 1 or NXDN Type-C control channel can follow its voice grants,
   // an LTR home repeater the calls of the groups homed on it
-  struct dv_events events = { .chan = chan, .system = is_nxdn ? "NXDN" : is_ltr ? "LTR" : "P25" };
+  struct dv_events events = { .chan = chan, .system = is_nxdn ? "NXDN" : is_ltr ? "LTR" : is_dmr ? "DMR" : "P25" };
   // voice-channels: lanes beyond the first play on channels of their own
   // (kept through a restart as the same follower; closed otherwise)
   if(!following || chan->p25.voice_channels < 2)
