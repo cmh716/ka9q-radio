@@ -88,9 +88,14 @@ name is relative to the current directory, not --directory.
 With --by-talkgroup, how long audio waits after it arrives before it's
 written, so that radiod's report of a new call, which can come a little
 after the call's first audio, still starts the call's file at the right
-place. Default 0.25. On a heavily loaded machine, where the report can
-be later than that, more avoids the first moments of a call landing at
-the end of the one before.
+place. Default 0.25, at most 1. On a heavily loaded machine, where the
+report can be later than that, more avoids the first moments of a call
+landing at the end of the one before.
+.IP
+The audio is held in pcmrecord's packet queue, 64 packets (1.28 s of
+radiod's 20 ms packets). A burst of audio that fills it is written early,
+whatever the holdback, though still split at the call changes already
+reported.
 .TP
 .B "\-\-talkgroups file|directory"
 With --by-talkgroup, take talkgroup names from a CSV file, or from every

@@ -7,10 +7,11 @@
 // call's audio in a burst with its status 100 ms behind.
 // Talkgroup names (--talkgroups): TG 200 and 300 have names, from two files
 // in a directory; the others are filed by number alone.
-// pcmrecord holds audio 1 s for late call changes (--call-holdback), not
-// its 0.25 s: a status sent 0.1 s behind its audio can reach it 0.35 s
-// behind on a busy machine (a 20 ms sleep can take 0.25 s), which isn't
-// what these check.
+// pcmrecord holds audio 1 s for late call changes (--call-holdback, its
+// most), not its 0.25 s: a status sent 0.1 s behind its audio can reach it
+// 0.35 s behind on a busy machine (a 20 ms sleep can take 0.25 s), which
+// isn't what these check. TG 400/500's burst (100 packets) overfills the
+// queue, which then writes early (still split at the reported change).
 //
 //   recorder-test path/to/pcmrecord work-directory
 //

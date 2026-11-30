@@ -40,7 +40,8 @@ Command-line options:
  --talkgroups <file or directory>: talkgroup names for --by-talkgroup, from a CSV file with "Decimal" and "Alpha Tag"
         columns (a radioreference.com talkgroup download) or a directory of them; default /var/lib/ka9q-radio/talkgroups.d.
         A subdirectory holds the files of the system radiod's "system" setting names; other files name P25 talkgroups.
- --call-holdback <seconds>: with --by-talkgroup, how long audio waits for a late call change before it's written (default 0.25)
+ --call-holdback <seconds>: with --by-talkgroup, how long audio waits for a late call change before it's written (default 0.25,
+        at most 1: the resequencing queue holds 64 packets, 1.28 s of radiod's 20 ms ones, and a fuller queue is written early)
         A named talkgroup is filed as <number>_<name>/..., and a named system's calls under <system>/...
 @endverbatim
  */
@@ -252,8 +253,10 @@ static char const *Talkgroups_name; // CSV file or directory of talkgroup names,
 static FILE *Call_log;
 // With --by-talkgroup, audio waits this long after it arrives before it's
 // written, so a call change reported a little late still lands before the
-// audio it governs (--call-holdback)
+// audio it governs (--call-holdback). Held in the resequencing queue, so no
+// more than it holds: RESEQ packets of 20 ms are 1.28 s
 static double Call_holdback = 0.25; // seconds
+#define CALL_HOLDBACK_MAX 1.0
 
 const char *App_path;
 static int Input_fd,Status_fd;
@@ -351,7 +354,7 @@ static void usage(FILE *out,char const *name){
         "      --by-talkgroup                 Record digital calls in talkgroup directories\n"
         "      --call-log file                Append call CSV log (with --by-talkgroup)\n"
         "      --talkgroups file|directory    Load talkgroup names (with --by-talkgroup)\n"
-        "      --call-holdback seconds        Hold audio for late call changes (default 0.25)\n"
+        "      --call-holdback seconds        Hold audio for late call changes (default 0.25, max 1)\n"
         "  -p, --prefix-source                Prefix filenames with sender socket identity\n"
         "  -j, --jt                           K1JT filenames; enable padding and clock reset\n"
         "  -L, --length, --lengthlimit, --limit seconds\n"
@@ -449,8 +452,8 @@ int main(int argc,char *argv[]){
       {
 	char *end;
 	double const s = strtod(optarg,&end);
-	if(end == optarg || *end != '\0' || !(s >= 0 && s <= 10)){
-	  fprintf(stderr,"--call-holdback: %s isn't seconds from 0 to 10\n",optarg);
+	if(end == optarg || *end != '\0' || !(s >= 0 && s <= CALL_HOLDBACK_MAX)){
+	  fprintf(stderr,"--call-holdback: %s isn't seconds from 0 to %g (the packet queue holds no more)\n",optarg,CALL_HOLDBACK_MAX);
 	  exit(EX_USAGE);
 	}
 	Call_holdback = s;
