@@ -7,6 +7,10 @@
 // call's audio in a burst with its status 100 ms behind.
 // Talkgroup names (--talkgroups): TG 200 and 300 have names, from two files
 // in a directory; the others are filed by number alone.
+// pcmrecord holds audio 1 s for late call changes (--call-holdback), not
+// its 0.25 s: a status sent 0.1 s behind its audio can reach it 0.35 s
+// behind on a busy machine (a 20 ms sleep can take 0.25 s), which isn't
+// what these check.
 //
 //   recorder-test path/to/pcmrecord work-directory
 //
@@ -201,7 +205,7 @@ int main(int argc, char **argv){
   fclose(tf);
   pid_t const pid = fork();
   if(pid == 0){
-    execl(argv[1],argv[1],"--by-talkgroup","--call-log",log,"--talkgroups",names,"-d",rec,GROUP,(char *)NULL);
+    execl(argv[1],argv[1],"--by-talkgroup","--call-holdback","1","--call-log",log,"--talkgroups",names,"-d",rec,GROUP,(char *)NULL);
     _exit(127);
   }
   sleep(1);

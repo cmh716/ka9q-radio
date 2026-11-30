@@ -40,6 +40,7 @@ Command-line options:
  --talkgroups <file or directory>: talkgroup names for --by-talkgroup, from a CSV file with "Decimal" and "Alpha Tag"
         columns (a radioreference.com talkgroup download) or a directory of them; default /var/lib/ka9q-radio/talkgroups.d.
         A subdirectory holds the files of the system radiod's "system" setting names; other files name P25 talkgroups.
+ --call-holdback <seconds>: with --by-talkgroup, how long audio waits for a late call change before it's written (default 0.25)
         A named talkgroup is filed as <number>_<name>/..., and a named system's calls under <system>/...
 @endverbatim
  */
@@ -251,8 +252,8 @@ static char const *Talkgroups_name; // CSV file or directory of talkgroup names,
 static FILE *Call_log;
 // With --by-talkgroup, audio waits this long after it arrives before it's
 // written, so a call change reported a little late still lands before the
-// audio it governs
-#define CALL_HOLDBACK 0.25 // seconds
+// audio it governs (--call-holdback)
+static double Call_holdback = 0.25; // seconds
 
 const char *App_path;
 static int Input_fd,Status_fd;
@@ -293,6 +294,7 @@ enum {
   OPT_BY_TALKGROUP,
   OPT_CALL_LOG,
   OPT_TALKGROUPS,
+  OPT_CALL_HOLDBACK,
 };
 
 static struct option Options[] = {
@@ -317,6 +319,7 @@ static struct option Options[] = {
   {"by-talkgroup", no_argument, NULL, OPT_BY_TALKGROUP},
   {"call-log", required_argument, NULL, OPT_CALL_LOG},
   {"talkgroups", required_argument, NULL, OPT_TALKGROUPS},
+  {"call-holdback", required_argument, NULL, OPT_CALL_HOLDBACK},
   {"subdirectories", no_argument, NULL, 's'},
   {"subdirs", no_argument, NULL, 's'},
   {"timeout", required_argument, NULL, 't'},
@@ -348,6 +351,7 @@ static void usage(FILE *out,char const *name){
         "      --by-talkgroup                 Record digital calls in talkgroup directories\n"
         "      --call-log file                Append call CSV log (with --by-talkgroup)\n"
         "      --talkgroups file|directory    Load talkgroup names (with --by-talkgroup)\n"
+        "      --call-holdback seconds        Hold audio for late call changes (default 0.25)\n"
         "  -p, --prefix-source                Prefix filenames with sender socket identity\n"
         "  -j, --jt                           K1JT filenames; enable padding and clock reset\n"
         "  -L, --length, --lengthlimit, --limit seconds\n"
@@ -440,6 +444,17 @@ int main(int argc,char *argv[]){
       break;
     case OPT_TALKGROUPS:
       Talkgroups_name = optarg;
+      break;
+    case OPT_CALL_HOLDBACK:
+      {
+	char *end;
+	double const s = strtod(optarg,&end);
+	if(end == optarg || *end != '\0' || !(s >= 0 && s <= 10)){
+	  fprintf(stderr,"--call-holdback: %s isn't seconds from 0 to 10\n",optarg);
+	  exit(EX_USAGE);
+	}
+	Call_holdback = s;
+      }
       break;
     case 'S':
       if(optarg){
@@ -1038,11 +1053,13 @@ static void scan_sessions(){
       send_queue(sp,false); // held audio that has now waited long enough
     // A call change whose audio never came (a call's end, with silence after
     // it): apply it once it's clearly not waiting for packets in flight
+    // (well past the holdback: 1 s by default)
+    double const settled = Call_holdback + 0.75;
     if(By_talkgroup && sp->nchanges > 0
-       && now.tv_sec - sp->changes[0].received.tv_sec + (now.tv_nsec - sp->changes[0].received.tv_nsec) * 1e-9 > 1.0)
+       && now.tv_sec - sp->changes[0].received.tv_sec + (now.tv_nsec - sp->changes[0].received.tv_nsec) * 1e-9 > settled)
       drain_queue(sp); // the audio before it, split at any change it reaches
     while(By_talkgroup && sp->nchanges > 0
-	  && now.tv_sec - sp->changes[0].received.tv_sec + (now.tv_nsec - sp->changes[0].received.tv_nsec) * 1e-9 > 1.0){
+	  && now.tv_sec - sp->changes[0].received.tv_sec + (now.tv_nsec - sp->changes[0].received.tv_nsec) * 1e-9 > settled){
       call_change(sp,&sp->changes[0].call);
       memmove(&sp->changes[0],&sp->changes[1],(size_t)(sp->nchanges - 1) * sizeof sp->changes[0]);
       sp->nchanges--;
@@ -1984,7 +2001,7 @@ static bool call_gate(struct session *sp,struct reseq const *qp,bool flush){
   if(!flush && !sp->hurry){
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC,&now);
-    if((int64_t)now.tv_sec * BILLION + now.tv_nsec - qp->received < (int64_t)(CALL_HOLDBACK * BILLION))
+    if((int64_t)now.tv_sec * BILLION + now.tv_nsec - qp->received < (int64_t)(Call_holdback * BILLION))
       return false;
   }
   if(sp->skip_gap){
