@@ -560,6 +560,51 @@ try:
 finally:
     proc.kill()
     proc.wait()
+# Tone-outs: tones' pages.csv noted on the catalog's channels
+pages = d / 'pages.csv'
+with open(pages, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(['time', 'frequency_mhz', 'department', 'type', 'tone_a_hz', 'tone_b_hz', 'a_seconds', 'b_seconds'])
+    for t, mhz, who in (('2026-11-22 03:08:28', '453.4750', 'Alden'), ('2026-11-23 03:08:28', '453.4750', 'Alden'),
+                        ('2026-11-24 01:00:00', '453.4750', 'Bowmansville'), ('2026-11-24 02:00:00', '453.4750', 'Bowmansville'),
+                        ('2026-11-24 03:00:00', '453.4750', 'Crittenden'),          # once: not yet
+                        ('2026-11-25 01:00:00', '453.4755', 'unknown'), ('2026-11-25 02:00:00', '453.4750', 'unknown'),
+                        ('2026-11-25 03:00:00', '459.1230', 'Elsewhere'), ('2026-11-25 04:00:00', '459.1230', 'Elsewhere')):
+        w.writerow([t, mhz, who, 'two-tone', '1000.0', '2000.0', '1.0', '3.0'])
+s2 = dict(s, pages=[pages, d / 'no-such-pages.csv'])
+tone = freqs.tone_out_rows(s2)
+r = next((x for x in tone if x['Frequency'] == '453.4750'), None)
+check(r is not None and r['Proposal'] == 'Tone-outs: Alden, Bowmansville, unidentified tones',
+      f"tone-outs: departments paged twice, unidentified last ({r and r['Proposal']})")
+check(r is not None and r['Why'].startswith('7 pages 2026-11-22 to 2026-11-25') and 'Crittenden' not in r['Proposal'],
+      f"tone-outs: the count and dates in Why, a department paged once left out ({r and r['Why']})")
+check(not any(x['Frequency'] == '459.1230' for x in tone), 'tone-outs: a frequency not in the catalog: no row')
+before = next(x for x in catalog.read_csv(cat / 'master.csv') if x['ID'] == 'm1')['Notes']
+corr = json.loads(r['Payload'])['corrections'][0]
+check(corr['To'] == (f'{before}; ' if before else '') + 'Tone-outs: Alden, Bowmansville, unidentified tones',
+      f"tone-outs: added to the channel's Notes ({corr['To']})")
+# Approved and applied: the note is there, and isn't proposed again
+quiet(freqs.review, s2)
+marked = []
+for r0 in catalog.read_csv(sheet):
+    r0['Decision'] = 'Approve' if r0['Proposal'].startswith('Tone-outs') else ''
+    marked.append(r0)
+catalog.write_csv(sheet, freqs.COLUMNS, marked)
+quiet(freqs.apply, s2)
+m1 = next(x for x in catalog.read_csv(cat / 'master.csv') if x['ID'] == 'm1')
+check(m1['Notes'].endswith('Tone-outs: Alden, Bowmansville, unidentified tones'), f"tone-outs: applied ({m1['Notes']})")
+check(not freqs.tone_out_rows(s2), 'tone-outs: noted already: not proposed again')
+# A department newly paged twice: added to the entry; one no longer in the log is kept
+with open(pages, 'a', newline='') as f:
+    csv.writer(f).writerow(['2026-11-26 01:00:00', '453.4750', 'Crittenden', 'two-tone', '1', '2', '1', '3'])
+lines = pages.read_text().splitlines()
+pages.write_text('\n'.join(l for l in lines if 'Bowmansville' not in l) + '\n')
+tone = freqs.tone_out_rows(s2)
+check(len(tone) == 1 and tone[0]['Proposal'] == 'Tone-outs: add Crittenden', f"tone-outs: a new department ({tone and tone[0]['Proposal']})")
+to = json.loads(tone[0]['Payload'])['corrections'][0]['To'] if tone else ''
+check(to.endswith('Tone-outs: Alden, Bowmansville, Crittenden, unidentified tones') and to.count('Tone-outs') == 1,
+      f'tone-outs: the entry extended in place, a department gone from the log kept ({to})')
+
 # The lock: held by another (activity, or a rotation), rotation refused
 holder = _sp.Popen([sys.executable, '-c', 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); print("held",flush=True); time.sleep(30)',
                     str(log) + '.lock'], stdout=_sp.PIPE)

@@ -43,6 +43,10 @@ cd ~/ka9q-radio/contrib
    - **Add (ID ...)**: a callsign heard in Morse at a frequency no list has:
      added under the licensee's name, with the tone heard most there. See
      "Who is it?" below.
+   - **Tone-outs**: the fire or EMS departments `tones` heard paged on a
+     catalog channel. Approve, and they're noted in its Notes (eg
+     `Tone-outs: Alden, Bowmansville, unidentified tones`). See "Which
+     channels carry tone-outs" below.
 
 To take a channel off the air yourself (too distant, an empty carrier), keep it
 in `master.csv` but clear its Profiles, and say why in Notes. If it's later
@@ -187,6 +191,38 @@ An ID heard on a frequency its license doesn't list is worth a look: a
 licensee who moved, a typo in a list, or a station off its license. Many
 stations don't send Morse IDs at all (voice IDs, digital systems' own IDs),
 and Canadian stations aren't in the FCC's database.
+
+### Which channels carry tone-outs
+
+`tones` (see `tones(1)`) logs every fire or EMS page it decodes in
+`pages.csv`: the time, frequency, and the department whose tones it matched
+(`unknown` when none of its list's departments). `freqs review` reads it
+(`pages =` in the settings, default `~/pages/pages.csv`; several logs, for
+several tones instances, with spaces between) and proposes, for each catalog
+channel paged on, **Tone-outs**: the departments paged there in the
+channel's Notes, eg
+
+```
+Tone-outs: Alden, Bowmansville, Crittenden, Lancaster Village, unidentified tones
+```
+
+A department is noted once it's been paged twice on the channel;
+`unidentified tones`, once two pages there matched no department (worth
+looking up their tones, for tones' list). The Why column has the counts and
+dates. The entry is only ever added to: a department newly paged is
+proposed (`Tone-outs: add Millgrove`), and one gone from the log (rotated
+away) stays noted. Pages on a frequency the catalog doesn't have get no
+proposal.
+
+tones hears only the channels sent to the groups it listens to (in its
+settings, `TONES_GROUPS`), so a channel on no such group isn't checked.
+
+To see the pages without the review: `~/pages/pages.csv` itself, or by
+frequency and department:
+
+```sh
+python3 -c "import csv,collections; c=collections.Counter((r['frequency_mhz'],r['department']) for r in csv.DictReader(open('$HOME/pages/pages.csv'))); [print(*k,n) for k,n in sorted(c.items())]"
+```
 
 ### Housekeeping
 

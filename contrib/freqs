@@ -27,6 +27,10 @@ the time. review turns it into proposals, one a row:
            by the licensee's; or, at a frequency in no list (and no trunked
            system's), added under the licensee's name. A likely misread
            of a call heard more there (one Morse element off) is set aside
+  Tone-outs  the departments paged on a catalog channel (tones' log,
+           pages.csv): noted in its Notes ("Tone-outs: Alden, Bowmansville"),
+           a department once paged twice there, "unidentified tones" for
+           pages tones' department list doesn't name. Only ever added to
 
 Type Approve or Reject in the Decision column, save, close the sheet, and
 run apply. Blank rows wait. A rejected proposal doesn't come back (unless
@@ -47,6 +51,7 @@ Settings (all optional), in ~/Frequencies/freqs.conf:
   config = ~/Frequencies/uhf.d/50-conventional.conf
   names = ~/Frequencies/names/uhf-names.csv
   uls = ~/.local/share/fcc-uls/uls.db   ; fcc-uls's database: whose callsign it is
+  pages = ~/pages/pages.csv  ; tones' logs of pages (several: space between)
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
@@ -101,6 +106,7 @@ DEFAULTS = {
     'config': '~/Frequencies/uhf.d/50-conventional.conf',
     'names': '~/Frequencies/names/uhf-names.csv',
     'uls': '~/.local/share/fcc-uls/uls.db',
+    'pages': '~/pages/pages.csv',
 }
 COLUMNS = ['Decision', 'Frequency', 'Name', 'Proposal', 'Why', 'List', 'Key', 'Payload']
 APPROVE = {'approve', 'approved', 'yes', 'y', 'a', 'ok', 'keep'}
@@ -114,6 +120,7 @@ def settings(path=None):
     s = dict(cp['freqs'])
     for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls'):
         s[k] = Path(os.path.expanduser(s[k]))
+    s['pages'] = [Path(os.path.expanduser(p)) for p in s['pages'].split()]
     return s
 
 
@@ -819,6 +826,84 @@ def identify_rows(s, results, others):
     return out
 
 
+# --- paging tones (tones' pages.csv) ---
+
+PAGES_ENOUGH = 2  # pages of a department (or of unidentified tones) on a channel for it to be noted
+TONE_OUTS = 'Tone-outs: '
+UNIDENTIFIED = 'unidentified tones'
+
+
+def read_pages(paths):
+    """tones' logs: {Hz: {department: [count, first, last]}}; 'unknown'
+    (tones' name for pages its list doesn't name) as UNIDENTIFIED"""
+    pages = collections.defaultdict(dict)
+    for path in paths:
+        if not path.exists():
+            continue
+        with open(path, newline='') as f:
+            for r in csv.DictReader(f):
+                try:
+                    hz = round(float(r['frequency_mhz']) * 1e6)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                who = (r.get('department') or '').strip()
+                who = UNIDENTIFIED if who in ('', 'unknown') else who
+                t = (r.get('time') or '')[:10]
+                c = pages[hz].setdefault(who, [0, t, t])
+                c[0] += 1
+                c[1], c[2] = min(c[1], t), max(c[2], t)
+    return pages
+
+
+def tone_out_names(notes):
+    """The departments a Notes' Tone-outs entry names, and the entry"""
+    for part in (notes or '').split('; '):
+        if part.startswith(TONE_OUTS):
+            return [n.strip() for n in part[len(TONE_OUTS):].split(', ') if n.strip()], part
+    return [], None
+
+
+def tone_out_rows(s):
+    """Tone-outs rows: a catalog channel's Notes given the departments paged
+    there (added to what it has: names already noted are kept)"""
+    pages = read_pages(s['pages'])
+    if not pages:
+        return []
+    master = catalog.read_csv(s['catalog'] / 'master.csv')
+    out = []
+    for r in master:
+        if not r.get('RX MHz'):
+            continue
+        # (every page within 1 kHz of the channel)
+        who = {}
+        for hz, by in pages.items():
+            if abs(float(r['RX MHz']) * 1e6 - hz) <= 1000:
+                for n, (k, a, b) in by.items():
+                    c = who.setdefault(n, [0, a, b])
+                    c[0] += k
+                    c[1], c[2] = min(c[1], a), max(c[2], b)
+        heard = {n for n, c in who.items() if c[0] >= PAGES_ENOUGH}
+        if heard:
+            had, entry = tone_out_names(r.get('Notes', ''))
+            names = sorted(set(had) | heard, key=lambda n: (n == UNIDENTIFIED, n.lower()))
+            if set(names) == set(had):
+                continue  # (noted already)
+            new = TONE_OUTS + ', '.join(names)
+            notes = r.get('Notes', '')
+            notes = notes.replace(entry, new) if entry else (f'{notes}; {new}' if notes else new)
+            corrections = [{'ID': r['ID'], 'Action': 'change', 'Field': 'Notes', 'From': r.get('Notes', ''), 'To': notes}]
+            fresh = sorted(heard - set(had), key=lambda n: (n == UNIDENTIFIED, n.lower()))
+            total = sum(c[0] for c in who.values())
+            first, last = min(c[1] for c in who.values()), max(c[2] for c in who.values())
+            why = (f'{total} pages {first} to {last}: '
+                   + ', '.join(f'{n} x{who[n][0]}' for n in sorted(heard, key=lambda n: -who[n][0])))
+            out.append({'Frequency': mhz_text(r['RX MHz']), 'Name': r.get('Name', ''),
+                        'Proposal': ('Tone-outs: add ' if had else 'Tone-outs: ') + ', '.join(fresh),
+                        'Why': why, 'List': 'catalog', 'Key': key_of('tones', r['ID'], corrections),
+                        'Payload': json.dumps({'kind': 'tones', 'corrections': corrections})})
+    return out
+
+
 def review(s, quiet=False):
     """The sheet, from the latest evidence; decisions already typed kept"""
     logged, transmissions, coverage = survey.evidence(str(s['activity']))
@@ -828,6 +913,7 @@ def review(s, quiet=False):
     proposals = (change_rows(s, transmissions, coverage, results) + add_rows(s, transmissions, coverage, results)
                  + unlisted_rows(s, found, results))
     proposals += identify_rows(s, results, proposals)
+    proposals += tone_out_rows(s)
     for p in proposals:
         if not p['Name']:
             p['Name'] = json.loads(p['Payload']).get('row', {}).get('Name', '')
@@ -846,13 +932,14 @@ def review(s, quiet=False):
         d, basis = typed.get(p['Key'], ('', None))
         p['Decision'] = d if basis == p['Payload'] else ''
         rows.append(p)
-    order = {'change': 0, 'identify': 1, 'enable': 2, 'remove': 3, 'add': 4}
+    order = {'change': 0, 'identify': 1, 'tones': 2, 'enable': 3, 'remove': 4, 'add': 5}
     rows.sort(key=lambda r: (order[r['Key'].split(':')[0]], float(r['Frequency'] or 0)))
     survey.write_csv(str(sheet), COLUMNS, rows)
     if not quiet:
         kinds = collections.Counter(r['Key'].split(':')[0] for r in rows)
         print(f'{days:.1f} days of evidence. {len(rows)} to decide in {sheet}: '
-              f"{kinds['change']} to change, {kinds['identify']} to identify, {kinds['enable']} to put on the air, "
+              f"{kinds['change']} to change, {kinds['identify']} to identify, {kinds['tones']} tone-outs to note, "
+              f"{kinds['enable']} to put on the air, "
               f"{kinds['remove']} to remove, "
               f"{kinds['add']} to add.")
         print('Type Approve or Reject in the Decision column, save and close it, then: freqs apply')
