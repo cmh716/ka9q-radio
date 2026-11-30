@@ -383,7 +383,9 @@ private:
     // (a CSBK's or MBC header's CRC too: a control channel has no voice headers)
     bool const self_checked = type == kDataTypeVoiceLc || type == kDataTypeDataHeader
       || type == kDataTypeCsbk || type == kDataTypeMbcHeader;
-    if (!self_checked && cc != cc_) {
+    // (an MBC's continuation: its header's code, whatever the other slot set since)
+    int const expected = type == kDataTypeMbcBlock && mbc_[chan].open ? mbc_[chan].cc : cc_;
+    if (!self_checked && cc != expected) {
       cc_mismatch_++;
       return;
     }
