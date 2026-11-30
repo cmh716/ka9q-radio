@@ -1,0 +1,31 @@
+# tones: fire/EMS paging tones (two-tone, long tone) found, logged, recorded
+# and announced (see tones(1)). A template: one copy per instance, each with
+# its own settings in ~/.config/tones/<instance>.conf (an example:
+# tones-example.conf), and its own recordings and log in ~/pages/<instance>/.
+#   mkdir -p ~/.config/tones
+#   cp tones@.service ~/.config/systemd/user/
+#   cp tones-example.conf ~/.config/tones/fire.conf   # then edit it
+#   chmod 600 ~/.config/tones/fire.conf                # (an ntfy topic is a secret)
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now tones@fire
+#   sudo loginctl enable-linger $USER      # (to start at boot, logged in or not)
+# Pages and -v's messages are in the journal: journalctl --user -u tones@fire -f
+[Unit]
+Description=tones %i: paging tones logged, recorded and announced
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# TONES_GROUPS and TONES_OPTIONS, and anything the alert command needs
+# (NTFY_TOPIC): the file's settings are in tones' environment, and so in
+# its command's
+EnvironmentFile=%E/tones/%i.conf
+# Relative paths in the settings are from the home directory
+WorkingDirectory=%h
+# A -d in TONES_OPTIONS replaces this one
+ExecStart=/usr/local/bin/tones -d %h/pages/%i $TONES_OPTIONS $TONES_GROUPS
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

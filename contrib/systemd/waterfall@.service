@@ -1,0 +1,27 @@
+# waterfall: a web spectrum and waterfall of a radiod front end (see
+# waterfall(1)). A template, its instance the radiod status group: one copy
+# per front end, eg waterfall@fobos-uhf.local, on http://host:8090/.
+#   cp waterfall@.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now waterfall@fobos-uhf.local
+#   sudo loginctl enable-linger $USER      # (to start at boot, logged in or not)
+# Options, if any, in ~/.config/waterfall/<instance>.conf, eg
+# ~/.config/waterfall/fobos-vhf.local.conf for a second front end, which
+# needs a port of its own:
+#   WATERFALL_OPTIONS=-p 8091 -v
+# (-v: viewers coming and going, in journalctl --user -u waterfall@fobos-vhf.local)
+[Unit]
+Description=waterfall: web spectrum of %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Optional (the leading -): without it, the defaults
+EnvironmentFile=-%E/waterfall/%i.conf
+WorkingDirectory=%h
+ExecStart=/usr/local/bin/waterfall $WATERFALL_OPTIONS %i
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

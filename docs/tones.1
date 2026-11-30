@@ -76,5 +76,28 @@ tones \-t departments.csv \-d ~/pages \-n Alden \\
   \-c "NTFY_TOPIC=my\-long\-secret\-topic ~/ka9q\-radio/contrib/page\-alert\-ntfy.sh" \\
   fire\-dispatch.local
 .fi
+.SH SERVICE
+contrib/systemd/tones@.service runs tones as a systemd user service, one
+instance per set of channels: tones@fire reads its settings from
+~/.config/tones/fire.conf (TONES_GROUPS, the groups; TONES_OPTIONS, the
+options; and whatever the command needs, such as NTFY_TOPIC, which are in
+tones' environment and so in the command's) and keeps its recordings and log
+in ~/pages/fire unless \-d says otherwise. contrib/systemd/tones-example.conf
+is a settings file to start from. As the settings are read by systemd, not a
+shell, the command is one word, a program or script, its settings in the file:
+.PP
+.nf
+mkdir \-p ~/.config/tones
+cp ~/ka9q\-radio/contrib/systemd/tones@.service ~/.config/systemd/user/
+cp ~/ka9q\-radio/contrib/systemd/tones\-example.conf ~/.config/tones/fire.conf
+chmod 600 ~/.config/tones/fire.conf    # then edit it
+systemctl \-\-user daemon\-reload
+systemctl \-\-user enable \-\-now tones@fire
+sudo loginctl enable\-linger $USER      # to start at boot, logged in or not
+journalctl \-\-user \-u tones@fire \-f    # its pages, as they're found
+.fi
+.PP
+Two instances shouldn't share a recordings directory (or a log). A channel
+watched by two instances is found twice.
 .SH SEE ALSO
 radiod(8), monitor(1), pcmrecord(1)

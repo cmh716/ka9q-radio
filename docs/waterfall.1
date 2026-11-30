@@ -37,5 +37,20 @@ Say when viewers come and go.
 .nf
 waterfall fobos-uhf.local
 .fi
+.SH SERVICE
+contrib/systemd/waterfall@.service runs waterfall as a systemd user service,
+its instance the radiod status group: waterfall@fobos\-uhf.local. Options,
+if any, go in ~/.config/waterfall/<instance>.conf as WATERFALL_OPTIONS; a
+second front end needs a port of its own:
+.PP
+.nf
+cp ~/ka9q\-radio/contrib/systemd/waterfall@.service ~/.config/systemd/user/
+systemctl \-\-user daemon\-reload
+systemctl \-\-user enable \-\-now waterfall@fobos\-uhf.local     # port 8090
+mkdir \-p ~/.config/waterfall
+echo 'WATERFALL_OPTIONS=\-p 8091' > ~/.config/waterfall/fobos\-vhf.local.conf
+systemctl \-\-user enable \-\-now waterfall@fobos\-vhf.local     # port 8091
+sudo loginctl enable\-linger $USER    # to start at boot, logged in or not
+.fi
 .SH SEE ALSO
 radiod(8), monitor(1), powers(1)
