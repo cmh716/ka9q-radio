@@ -232,8 +232,6 @@ private:
 
   void signal_lost() override
   {
-    mbc_flush(0);
-    mbc_flush(1);
     sync_reset();
     end_calls();
     idle_detector_.reset();
@@ -259,8 +257,10 @@ private:
     // Packet data in progress can't continue across lost sync (blocks may
     // have gone by unseen, and a later packet's blocks fit a stale header);
     // the counters and the reports made stay
-    for (int s = 0; s < 2; s++)
+    for (int s = 0; s < 2; s++) {
       data_[s].abandon();
+      mbc_flush(s); // (an MBC likewise: logged as far as it got)
+    }
     symbol_count_ = 0;
     rx_count_ = 0;
     threshold_ = 0;
@@ -505,7 +505,7 @@ private:
       // A continuation belongs to the header only as the very next burst of
       // its slot (288 dibits on): after a gap, a lost sync or another burst
       // between, it can't be placed
-      if (!m.open || symbols_ - m.last > 2 * kBurstDibits + 24) {
+      if (!m.open || cc != m.cc || symbols_ - m.last > 2 * kBurstDibits + 24) {
         mbc_flush(chan);
         return;
       }
@@ -519,19 +519,18 @@ private:
     }
     // CRC-CCITT over the first ten bytes, masked: CSBK 0xa5a5, MBC header 0xaaaa
     uint16_t const mask = type == kDataTypeCsbk ? 0xa5a5 : 0xaaaa;
-    if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11])) {
-      mbc_flush(chan);
+    mbc_flush(chan); // (under its own color code, before this one's)
+    if ((dmr_data::crc_ccitt(b, 10) ^ mask) != (b[10] << 8 | b[11]))
       return;
-    }
     cc_ = cc;
     burst_types_[type]++;
-    mbc_flush(chan);
     if (type == kDataTypeCsbk || (b[0] & 0x80)) { // (an MBC header that is its own last block)
-      note(chan, type == kDataTypeCsbk ? "CSBK" : "MBC", b, std::string());
+      note(chan, cc, type == kDataTypeCsbk ? "CSBK" : "MBC", b, std::string());
       return;
     }
     mbc& m = mbc_[chan];
     m.open = true;
+    m.cc = cc;
     m.complete = false;
     std::memcpy(m.header, b, 10);
     m.blocks.clear();
@@ -548,19 +547,19 @@ private:
     if (!m.open)
       return;
     m.open = false;
-    note(chan, m.complete ? "MBC" : "MBC (rest missed)", m.header, m.blocks);
+    note(chan, m.cc, m.complete ? "MBC" : "MBC (rest missed)", m.header, m.blocks);
   }
 
   // One control block (and an MBC's continuation blocks, each a line of its
   // own after it) as events, unless the same was logged on this slot and
   // color code in the last minute
-  void note(int chan, char const *kind, uint8_t const *b, std::string const& blocks)
+  void note(int chan, int cc, char const *kind, uint8_t const *b, std::string const& blocks)
   {
     std::string key(reinterpret_cast<char const *>(b), 10);
     key += blocks;
     key += kind;
     key += static_cast<char>(chan);
-    key += static_cast<char>(cc_);
+    key += static_cast<char>(cc);
     auto it = csbk_seen_.find(key);
     if (it != csbk_seen_.end() && symbols_ - it->second < 4800 * 60)
       return;
@@ -572,7 +571,7 @@ private:
     dv_event e{};
     e.type = DV_EVENT_NOTE;
     int n = std::snprintf(e.text, sizeof e.text, "DMR TS%d cc=%d %s LB=%d PF=%d op=%02X fid=%02X%s%s data=",
-                          chan + 1, cc_, kind, b[0] >> 7, (b[0] >> 6) & 1, b[0] & 0x3f, b[1],
+                          chan + 1, cc, kind, b[0] >> 7, (b[0] >> 6) & 1, b[0] & 0x3f, b[1],
                           b[1] == 0 ? " " : "", b[1] == 0 ? csbk_name(b[0] & 0x3f) : "");
     for (int i = 2; i < 10; i++)
       n += std::snprintf(e.text + n, sizeof e.text - n, "%02x", b[i]);
@@ -582,7 +581,7 @@ private:
       dv_event c{};
       c.type = DV_EVENT_NOTE;
       int m = std::snprintf(c.text, sizeof c.text, "DMR TS%d cc=%d MBC block %zu/%zu (unverified) data=",
-                            chan + 1, cc_, k + 1, nblocks);
+                            chan + 1, cc, k + 1, nblocks);
       for (size_t i = 0; i < 12; i++)
         m += std::snprintf(c.text + m, sizeof c.text - m, "%02x", static_cast<uint8_t>(blocks[k * 12 + i]));
       event_callback_(event_user_, &c);
@@ -830,6 +829,7 @@ private:
   struct mbc {                                 // an MBC being collected, per slot
     bool open = false;                         // its header checked, awaiting blocks
     bool complete = false;                     // its last block arrived
+    int cc = -1;                               // its header's color code: its blocks' too
     uint8_t header[10]{};
     std::string blocks;                        // continuation blocks, 12 bytes each
     uint64_t last = 0;                         // symbols_ at its latest block
