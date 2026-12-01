@@ -71,6 +71,13 @@ def parse_time(text):
     if not isinstance(text, str):
         raise ValueError('no time')  # (a truncated row's missing cell)
     text = text.strip()
+    # (activity's own format read by position: strptime is most of a review's time)
+    if len(text) == 20 and text[19] == 'Z' and text[4] == text[7] == '-' and text[10] == ' ' and text[13] == text[16] == ':':
+        try:
+            return datetime.datetime(int(text[0:4]), int(text[5:7]), int(text[8:10]), int(text[11:13]),
+                                     int(text[14:16]), int(text[17:19]), tzinfo=datetime.timezone.utc)
+        except ValueError:
+            pass  # (strptime's error, below)
     if text.endswith('Z'):
         return datetime.datetime.strptime(text[:-1], '%Y-%m-%d %H:%M:%S').replace(tzinfo=datetime.timezone.utc)
     return datetime.datetime.strptime(text, '%Y-%m-%d %H:%M:%S').astimezone()
@@ -124,6 +131,22 @@ def monitored_seconds(f, coverage):
 SLACK = datetime.timedelta(seconds=10)  # (rows are to the second; a stretch's end is its last spectrum)
 
 
+class CoverageIndex:
+    """Coverage stretches by start, for eligible_at: those near a moment
+    without a pass over them all (a review asks for every transmission)"""
+    def __init__(self, coverage):
+        self.rows = sorted(coverage, key=lambda c: c[0])
+        self.starts = [c[0] for c in self.rows]
+        self.longest = max((e - s for s, e, _, _ in self.rows), default=datetime.timedelta(0))
+
+    def around(self, when):
+        """Every stretch within SLACK of when (a superset of those eligible_at uses)"""
+        import bisect
+        i = bisect.bisect_left(self.starts, when - SLACK - self.longest)
+        j = bisect.bisect_right(self.starts, when + SLACK)
+        return [c for c in self.rows[i:j] if c[1] >= when - SLACK]
+
+
 def eligible_at(coverage, when, hz):
     """Who can be credited a transmission at hz, when: a test of a
     candidate's frequency, or None if activity wasn't watching then.
@@ -132,7 +155,10 @@ def eligible_at(coverage, when, hz):
     a retune, rows being to the second) which held the transmission can't be
     told: a candidate must be inside both, unless some other stretch has
     when strictly inside it and covers it. With none containing when, those
-    within SLACK of it: inside all of them"""
+    within SLACK of it: inside all of them. coverage: a list, or a
+    CoverageIndex of one (the same answer, sooner)"""
+    if isinstance(coverage, CoverageIndex):
+        coverage = coverage.around(when)
     matches = [(s, e, lo, hi) for s, e, lo, hi in coverage if s <= when <= e and lo <= hz <= hi]
     if matches:
         ending = [(lo, hi) for s, e, lo, hi in matches if e == when]
@@ -586,12 +612,13 @@ def survey(rows, transmissions, lo, hi, coverage=None):
     keys = [f for f, _ in freqs]
     heard = collections.defaultdict(list)
     import bisect
+    index = CoverageIndex(coverage) if coverage is not None else None
     for hz, start, end, secs in transmissions:
         # With coverage: only a transmission heard where and when activity
         # was watching counts, and only for candidates inside that span
         ok = None
         if coverage is not None:
-            ok = eligible_at(coverage, start, hz)
+            ok = eligible_at(index, start, hz)
             if ok is None:
                 continue
         k = bisect.bisect_left(keys, hz)
