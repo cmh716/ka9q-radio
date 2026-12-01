@@ -451,16 +451,33 @@ check(freqs.between_trunked(t, 469125000) is None and freqs.between_trunked(t, 4
 master_before = (cat / 'master.csv').read_bytes()
 fields, mrows = freqs.survey.read_candidates(str(cat / 'master.csv'))
 for ident, name, mhz, source in (('unlisted-x1', 'Heard between', '469.506250', 'freqs: heard, in no list'),
-                                 ('m9', 'Listed between', '469.506250', 'RR')):
+                                 ('m9', 'Listed between', '469.506250', 'RR'),
+                                 ('id-w2on', 'Morse ID on', '469.512500', 'freqs: Morse ID heard'),
+                                 ('m10', 'Listed on', '469.512500', 'RR'),
+                                 ('id-w2sh', 'Shared on', '469.500000', 'freqs: Morse ID heard')):
     r = dict.fromkeys(catalog.FIELDS, '')
     r.update({'ID': ident, 'Name': name, 'RX MHz': mhz, 'RX Mode': 'DMR', 'RX Squelch Type': 'Digital',
               'Service': 'Unknown', 'Group': 'unknown', 'Profiles': 'uhf', 'Receive Only': 'yes', 'Source': source})
+    if name == 'Shared on':
+        r.update({'RX Mode': 'FMN', 'RX Squelch Type': 'CTCSS', 'RX Squelch Value': '114.8'})
     mrows.append(catalog.upgrade(r))
 catalog.write_csv(cat / 'master.csv', catalog.FIELDS, mrows)
+tones_before = s['tones'].read_bytes()
+with open(s['tones'], 'a', newline='') as f:
+    csv.writer(f).writerow(['469.50000', '30', '', '', 'NXDN (no voice)', 'NXDN (no voice) x18; 114.8 PL x12', ''])
 by = {r['Name']: r for r in quiet(freqs.review, s)}
+s['tones'].write_bytes(tones_before)
 check(by.get('Heard between', {}).get('Proposal') == 'Remove' and 'both trunked' in by['Heard between'].get('Why', ''),
       'a channel freqs added, midway between two trunked: removed, the pair named')
 check('trunked' not in by.get('Listed between', {}).get('Why', ''), 'a listed one there: not taken for the pair')
+check(by.get('Morse ID on', {}).get('Proposal') == 'Remove' and "trunked system's frequency (radiod's trunked config)" in by['Morse ID on'].get('Why', ''),
+      f"a channel freqs added on a trunked system's own frequency: removed ({by.get('Morse ID on', {}).get('Why')})")
+check(by.get('Listed on', {}).get('Proposal') != 'Remove', 'a listed one there: kept')
+check(by.get('Shared on', {}).get('Proposal') != 'Remove', 'one freqs added on a trunked frequency, its own tone heard there 12 times: shared, kept')
+check(freqs.tone_heard({469500000: ('', 'NXDN x3; 114.8 PL x12; D243 x2')}, 469500400, '114.8 PL') == 12
+      and freqs.tone_heard({469500000: ('', '114.8 PL x12')}, 469500000, 'D243') == 0, 'tone_heard: a tone\'s count, within 1 kHz')
+check(freqs.trunked_site(s, 424300400) == 'system 1, site Site' and freqs.trunked_site(s, 424310000) is None,
+      'a site list names the system and site (within 1 kHz)')
 (cat / 'master.csv').write_bytes(master_before)
 (d / '02-pair.conf').unlink()
 (d / '01-trunked.conf').unlink()

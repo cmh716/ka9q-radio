@@ -113,6 +113,15 @@ a receiver there hears both (a DMR decoder there reports itself 6 kHz off).
 Such a frequency already added from hearing it (Source `freqs: heard, in no
 list`) is proposed for removal: its calls are the system's.
 
+A channel freqs added itself (Source `freqs: ...`, from hearing it or a
+Morse ID: a trunked site sends one too) that turns out to be on one of a
+trunked system's frequencies, its site list or county download saved since,
+is proposed for removal too, the system and site named in Why. Unless its
+own tone is heard there (10 times or more): then the frequency is shared,
+say a conventional repeater in one town and a trunked site in another, and
+it's kept. Channels from your lists (RadioReference, RepeaterBook) are
+never removed for this.
+
 To check more lists, save them in `~/Frequencies/downloads/` (RadioReference
 county downloads, RepeaterBook exports) or `~/Frequencies/downloads/sites/`
 (trunked site downloads), then restart activity:

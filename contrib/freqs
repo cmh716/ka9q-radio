@@ -20,7 +20,8 @@ the time. review turns it into proposals, one a row:
            measured, under a placeholder name (Unknown 462.03125, Service Unknown);
            never a trunked system's, nor midway between two of its channels
            (both keyed at once, taken for one signal there: one so added
-           is proposed for removal)
+           is proposed for removal, as is one added on a trunked system's
+           own frequency, its site list downloaded since)
   Identify a callsign heard in Morse on a catalog channel (tone-survey's
            ids), looked up in the FCC's licenses (fcc-uls): noted in the
            channel's Notes, and a placeholder name (Unknown ...) replaced
@@ -272,6 +273,59 @@ def between_trunked(trunked, hz, within=7000):
     return None
 
 
+def trunked_site(s, hz, within=1000):
+    """Which list has hz (within 1 kHz) as a trunked system's: 'system 8099,
+    site Tonawanda' from a site list, or a county download's TRS row
+    ('Roswell Park ..., Site 001 RPCI (ErieCounty.csv)'); None if only
+    radiod's config has it"""
+    if s['downloads'].is_dir():
+        for p in sorted(s['downloads'].glob('*.csv')):
+            try:
+                rows = survey.read_candidates(str(p))[1]
+            except (OSError, csv.Error, UnicodeDecodeError):
+                continue
+            for r in rows:
+                if (r.get('Tag') or '').strip().upper() not in TRUNKED_TAGS:
+                    continue
+                f = survey.frequency_of(r)
+                if f and abs(f - hz) <= within:
+                    who = ', '.join(x for x in ((r.get('Agency/Category') or '').strip(), (r.get('Description') or '').strip()) if x)
+                    return f'{who or "a trunked system"} ({p.name})'
+    if not s['sites'].is_dir():
+        return None
+    for p in sorted(s['sites'].glob('*.csv')):
+        m = re.search(r'(\d+)', p.name)
+        try:
+            with open(p, newline='') as f:
+                rows = list(csv.reader(f))
+        except (OSError, csv.Error, UnicodeDecodeError):
+            continue
+        if not rows or 'Frequencies' not in rows[0]:
+            continue
+        head = rows[0]
+        at = head.index('Frequencies')
+        for r in rows[1:]:
+            for x in r[at:]:
+                try:
+                    f = float(x.strip().rstrip('cC')) * 1e6
+                except ValueError:
+                    continue
+                if abs(f - hz) <= within:
+                    site = r[head.index('Description')] if 'Description' in head and len(r) > head.index('Description') else ''
+                    return (f'system {m.group(1)}' if m else p.stem) + (f', site {site}' if site else '')
+    return None
+
+
+SHARED_ENOUGH = 10  # its own tone heard this often on a trunked frequency: shared, not the system's
+
+
+def tone_heard(results, hz, tone):
+    """How often tone-survey heard this tone ("114.8 PL", "D243") at hz (within 1 kHz)"""
+    heard = (near(results, hz) or ('', ''))[1]
+    m = re.search(rf'(?:^|; ){re.escape(tone)} x(\d+)', heard)
+    return int(m.group(1)) if m else 0
+
+
 def between_text(pair):
     return f'between {pair[0] / 1e6:.4f} and {pair[1] / 1e6:.4f}, both trunked'
 
@@ -309,6 +363,26 @@ def change_rows(s, logged_tx, coverage, results):
                                'Action': 'remove', 'Field': '', 'From': survey.fingerprint(r, fields), 'To': '',
                                'Evidence': f'{between_text(pair)}: two of the system\'s channels keyed at once, '
                                            f'heard as one signal here; its calls are the system\'s'}]
+    followed = config_trunked(s['base'])
+    # A channel freqs added (from hearing it, or a Morse ID) on a trunked
+    # system's own frequency, its site list downloaded since: the system's
+    # channel, not a conventional one (a site sends a Morse ID too)
+    for r in rows:
+        if r['ID'] in found or not (r.get('Source') or '').startswith('freqs:'):
+            continue
+        hz = round(float(r.get('RX MHz') or 0) * 1e6)
+        if near_trunked(trunked, hz, within=1000):
+            # (its own tone heard there: a conventional user sharing the
+            # frequency, eg a site elsewhere reusing it; kept)
+            tone = survey.listed_tone(r)
+            if tone and tone != 'none' and tone_heard(results, hz, tone) >= SHARED_ENOUGH:
+                continue
+            where = trunked_site(s, hz) or "radiod's trunked config"
+            found[r['ID']] = [{'ID': r['ID'], 'Name': r.get('Name', ''), 'RX MHz': r.get('RX MHz', ''),
+                               'Action': 'remove', 'Field': '', 'From': survey.fingerprint(r, fields), 'To': '',
+                               'Evidence': f'a trunked system\'s frequency ({where}): what\'s heard here is the system\'s'
+                                           + (', followed by its own section' if any(abs(f - hz) <= 1000 for f in followed)
+                                              else '')}]
     for ident, cs in found.items():
         r = by_id[ident]
         payload = [{k: c[k] for k in ('ID', 'Action', 'Field', 'From', 'To')} for c in cs]
