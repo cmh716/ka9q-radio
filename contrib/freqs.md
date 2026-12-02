@@ -138,7 +138,7 @@ a proposal's Why ends with the radios heard on its frequency (`radios: MDC
 users sharing it. To see them all:
 
 ```sh
-grep -v ',""$' ~/tone-survey.csv | cut -d, -f1,8
+python3 -c 'import csv,os; [print(r["frequency_mhz"], r["units"], r.get("emergencies") or "") for r in csv.DictReader(open(os.path.expanduser("~/tone-survey.csv"))) if r.get("units")]'
 ```
 
 MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as

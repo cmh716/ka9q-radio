@@ -349,11 +349,35 @@ static void load_results(void){
       char *x = NULL; // the last " x"
       for(char *q = strstr(item," x"); q != NULL; q = strstr(q + 1," x"))
 	x = q;
-      if(x == NULL || f->nunits >= (int)(sizeof f->units / sizeof f->units[0]))
+      if(x == NULL)
 	continue;
       *x = '\0';
-      strlcpy(f->units[f->nunits].id,item,sizeof f->units[0].id);
-      f->units[f->nunits++].count = atoi(x + 2);
+      int const count = atoi(x + 2);
+      // ("MDC 0815 emergency", from a version that kept an emergency as
+      // an ID of its own: the radio's ID, its count into emergencies too)
+      size_t const len = strlen(item),sl = strlen(" emergency");
+      bool const legacy = len > sl && strcmp(item + len - sl," emergency") == 0;
+      if(legacy){
+	item[len - sl] = '\0';
+	int k = 0;
+	while(k < f->nemerg && strcmp(f->emerg[k].id,item) != 0)
+	  k++;
+	if(k < f->nemerg)
+	  f->emerg[k].count += count;
+	else if(f->nemerg < (int)(sizeof f->emerg / sizeof f->emerg[0])){
+	  strlcpy(f->emerg[f->nemerg].id,item,sizeof f->emerg[0].id);
+	  f->emerg[f->nemerg++].count = count;
+	}
+      }
+      int k = 0;
+      while(k < f->nunits && strcmp(f->units[k].id,item) != 0)
+	k++;
+      if(k < f->nunits)
+	f->units[k].count += count;   // (the same radio, from the legacy entry)
+      else if(f->nunits < (int)(sizeof f->units / sizeof f->units[0])){
+	strlcpy(f->units[f->nunits].id,item,sizeof f->units[0].id);
+	f->units[f->nunits++].count = count;
+      }
     }
     // The emergencies column: "MDC 0815 x2"
     for(char *item = n >= 9 ? field[8] : NULL,*next; item != NULL && *item != '\0'; item = next){
@@ -365,11 +389,18 @@ static void load_results(void){
       char *x = NULL;
       for(char *q = strstr(item," x"); q != NULL; q = strstr(q + 1," x"))
 	x = q;
-      if(x == NULL || f->nemerg >= (int)(sizeof f->emerg / sizeof f->emerg[0]))
+      if(x == NULL)
 	continue;
       *x = '\0';
-      strlcpy(f->emerg[f->nemerg].id,item,sizeof f->emerg[0].id);
-      f->emerg[f->nemerg++].count = atoi(x + 2);
+      int k = 0;  // (one entry a radio: a legacy units entry may have begun it)
+      while(k < f->nemerg && strcmp(f->emerg[k].id,item) != 0)
+	k++;
+      if(k < f->nemerg)
+	f->emerg[k].count += atoi(x + 2);
+      else if(f->nemerg < (int)(sizeof f->emerg / sizeof f->emerg[0])){
+	strlcpy(f->emerg[f->nemerg].id,item,sizeof f->emerg[0].id);
+	f->emerg[f->nemerg++].count = atoi(x + 2);
+      }
     }
     if(f->transmissions > 0 || f->nids > 0 || f->nunits > 0){
       Nfreqs++;
