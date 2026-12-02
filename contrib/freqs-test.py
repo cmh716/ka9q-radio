@@ -638,5 +638,24 @@ finally:
     holder.kill()
     holder.wait()
 
+# The radios heard on a proposal's frequency, in its Why
+with open(tones, 'a', newline='') as f:
+    pass
+rows_t = list(csv.reader(open(tones, newline='')))
+rows_t[0] = rows_t[0] + ['units'] if 'units' not in rows_t[0] else rows_t[0]
+with open(tones, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(rows_t[0])
+    for r0 in rows_t[1:]:
+        r0 = r0 + [''] * (len(rows_t[0]) - len(r0))
+        if r0[0] == '468.00000':
+            r0[-1] = 'MDC 2A5C x3; FleetSync 114-1058 x1'
+        w.writerow(r0)
+props = [{'Frequency': '468.0000', 'Why': 'heard'}, {'Frequency': '469.0000', 'Why': 'heard'}]
+freqs.add_radios(props, freqs.read_ids(tones, 'units'))
+check(props[0]['Why'] == 'heard; radios: MDC 2A5C x3, FleetSync 114-1058 x1' and props[1]['Why'] == 'heard',
+      "the radios heard on a proposal's frequency in its Why; none elsewhere")
+check(freqs.read_ids(tones, 'units').get(468000000) == {'MDC 2A5C': 3, 'FleetSync 114-1058': 1}, 'the units column read')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

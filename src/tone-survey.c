@@ -49,6 +49,7 @@
 #include "dcs.h"
 #include "voice-detect.h"
 #include "cw-detect.h"
+#include "unitid-detect.h"
 
 #define MAX_GROUPS 16
 #define MAX_SESSIONS 1024
@@ -155,6 +156,8 @@ struct freqstat {
   int other;            // the transmissions of kinds past MAX_KINDS
   int nids;             // callsigns heard in Morse (the station's ID), with how often
   struct { char call[16]; int count; } ids[8];
+  int nunits;           // radios' own IDs (MDC-1200, FleetSync, DTMF), with how often
+  struct { char id[32]; int count; } units[16];
 };
 static struct freqstat Freqs[MAX_FREQS];
 static int Nfreqs;
@@ -186,6 +189,22 @@ static void tally_id(double freq,char const *call){
   if(f->nids < (int)(sizeof f->ids / sizeof f->ids[0])){
     strlcpy(f->ids[f->nids].call,call,sizeof f->ids[0].call);
     f->ids[f->nids++].count = 1;
+  }
+}
+
+// A radio's ID (MDC-1200, FleetSync, DTMF) heard on freq
+static void tally_unit(double freq,char const *id){
+  struct freqstat *f = find_freq(freq);
+  if(f == NULL)
+    return;
+  for(int k = 0; k < f->nunits; k++)
+    if(strcmp(f->units[k].id,id) == 0){
+      f->units[k].count++;
+      return;
+    }
+  if(f->nunits < (int)(sizeof f->units / sizeof f->units[0])){
+    strlcpy(f->units[f->nunits].id,id,sizeof f->units[0].id);
+    f->units[f->nunits++].count = 1;
   }
 }
 
@@ -235,9 +254,9 @@ static void load_results(void){
   char line[4096];
   int loaded = 0;
   while(fgets(line,sizeof line,fp) != NULL && Nfreqs < MAX_FREQS){
-    char *field[7];
+    char *field[8];
     int n = 0;
-    for(char *p = line; n < 7 && p != NULL; n++){
+    for(char *p = line; n < 8 && p != NULL; n++){
       if(*p == '"'){ // quoted: to the closing quote (the labels hold no quotes)
 	field[n] = ++p;
 	p = strchr(p,'"');
@@ -302,7 +321,23 @@ static void load_results(void){
       strlcpy(f->ids[f->nids].call,item,sizeof f->ids[0].call);
       f->ids[f->nids++].count = atoi(x + 2);
     }
-    if(f->transmissions > 0 || f->nids > 0){
+    // The units column: "MDC 1A2B x3; FleetSync 100-1001 x1"
+    for(char *item = n >= 8 ? field[7] : NULL,*next; item != NULL && *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL){
+	*next = '\0';
+	next += 2;
+      }
+      char *x = NULL; // the last " x"
+      for(char *q = strstr(item," x"); q != NULL; q = strstr(q + 1," x"))
+	x = q;
+      if(x == NULL || f->nunits >= (int)(sizeof f->units / sizeof f->units[0]))
+	continue;
+      *x = '\0';
+      strlcpy(f->units[f->nunits].id,item,sizeof f->units[0].id);
+      f->units[f->nunits++].count = atoi(x + 2);
+    }
+    if(f->transmissions > 0 || f->nids > 0 || f->nunits > 0){
       Nfreqs++;
       loaded++;
     }
@@ -341,7 +376,7 @@ static void write_results(void){
     return;
   }
   qsort(Freqs,(size_t)Nfreqs,sizeof Freqs[0],by_freq);
-  fprintf(fp,"frequency_mhz,transmissions,first,last,commonest,heard,ids\n");
+  fprintf(fp,"frequency_mhz,transmissions,first,last,commonest,heard,ids,units\n");
   for(int i = 0; i < Nfreqs; i++){
     struct freqstat const *f = &Freqs[i];
     int order[MAX_KINDS][2];
@@ -367,9 +402,15 @@ static void write_results(void){
       snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->ids[k].call,f->ids[k].count);
       strlcat(ids,item,sizeof ids);
     }
+    char units[1024] = "";
+    for(int k = 0; k < f->nunits; k++){
+      char item[64];
+      snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->units[k].id,f->units[k].count);
+      strlcat(units,item,sizeof units);
+    }
     char a[32],b[32];
-    fprintf(fp,"%.5f,%d,%s,%s,\"%s\",\"%s\",\"%s\"\n",f->freq * 1e-6,f->transmissions,utc(f->first,a,sizeof a),
-	    utc(f->last,b,sizeof b),f->nkinds ? f->kinds[order[0][0]].what : "",heard,ids);
+    fprintf(fp,"%.5f,%d,%s,%s,\"%s\",\"%s\",\"%s\",\"%s\"\n",f->freq * 1e-6,f->transmissions,utc(f->first,a,sizeof a),
+	    utc(f->last,b,sizeof b),f->nkinds ? f->kinds[order[0][0]].what : "",heard,ids,units);
   }
   bool ok = !ferror(fp);
   ok = fclose(fp) == 0 && ok;
@@ -403,6 +444,7 @@ struct session {
   struct dcs_decoder dcs;
   struct voice_detect voice;  // with no tone: someone talking, a carrier, or noise
   struct cw_detect cw;        // a Morse ID in it (its buffer only while a transmission goes on)
+  struct unitid_detect units; // the radio's own ID: MDC-1200, FleetSync, DTMF
   int dcs_votes;          // periods with a DCS code (the commonest kept below)
   int dcs_code[8];        // codes seen, and their periods
   bool dcs_inv[8];
@@ -433,6 +475,7 @@ static void tx_begin(struct session *sp){
   init_dcs_decoder(&sp->dcs,(float)SAMPRATE);
   vd_init(&sp->voice,(float)SAMPRATE);
   cw_init(&sp->cw,(float)SAMPRATE);
+  uid_init(&sp->units,(float)SAMPRATE);
   sp->dcs_votes = 0;
   sp->ndcs = 0;
 }
@@ -455,6 +498,22 @@ static void tx_end(struct session *sp){
     }
   }
   cw_free(&sp->cw); // (its buffer: only while a transmission goes on)
+  // The radio's own IDs in it (a digital call's audio is the decoder's, not the radio's)
+  if(sp->digital[0] == '\0'){
+    char found[256];
+    uid_result(&sp->units,found,sizeof found);
+    for(char *item = found,*next; *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL)
+	*next = '\0';
+      if(Verbose)
+	printf("%.4f MHz  unit %s\n",freq * 1e-6,item);
+      tally_unit(freq,item);
+      if(next == NULL)
+	break;
+      next += 2;
+    }
+  }
   if((double)sp->samples / SAMPRATE < Min_seconds)
     return;
   char what[96];
@@ -498,6 +557,7 @@ static void audio(struct session *sp,float const *x,int n){
     process_dcs_sample(&sp->dcs,x[i]);
     vd_sample(&sp->voice,x[i]);
     cw_sample(&sp->cw,x[i]);
+    uid_sample(&sp->units,x[i]);
     if(++sp->tone_fill >= (int)(Tone_period * SAMPRATE)){
       sp->tone_fill = 0;
       sp->periods++;

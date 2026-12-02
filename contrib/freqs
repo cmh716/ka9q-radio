@@ -718,15 +718,16 @@ def misreads(calls):
     return out
 
 
-def read_ids(path):
-    """tone-survey's Morse IDs: frequency (Hz) -> {callsign: times heard}"""
+def read_ids(path, column='ids'):
+    """tone-survey's Morse IDs (or, column units, the radios' own IDs:
+    MDC-1200, FleetSync, DTMF): frequency (Hz) -> {ID: times heard}"""
     out = {}
     if not path.exists():
         return out
     with open(path, newline='') as f:
         for r in csv.DictReader(f):
             calls = {}
-            for item in filter(None, (r.get('ids') or '').split('; ')):
+            for item in filter(None, (r.get(column) or '').split('; ')):
                 call, _, n = item.rpartition(' x')
                 if call and n.isdigit():
                     calls[call] = int(n)
@@ -817,6 +818,20 @@ def near(table, hz, within=1000):
         if abs(k - hz) <= within:
             return v
     return None
+
+
+def add_radios(proposals, units):
+    """The radios heard on each proposal's frequency (MDC-1200, FleetSync,
+    DTMF: who shares it), the most heard six, in its Why (not its key or
+    decision)"""
+    for p in proposals:
+        try:
+            hz = float(p['Frequency']) * 1e6
+        except ValueError:
+            continue
+        heard = near(units, hz)
+        if heard:
+            p['Why'] += '; radios: ' + ', '.join(f'{k} x{n}' for k, n in sorted(heard.items(), key=lambda x: -x[1])[:6])
 
 
 def identify_rows(s, results, others):
@@ -987,6 +1002,7 @@ def review(s, quiet=False):
     proposals = (change_rows(s, transmissions, coverage, results) + add_rows(s, transmissions, coverage, results)
                  + unlisted_rows(s, found, results))
     proposals += identify_rows(s, results, proposals)
+    add_radios(proposals, read_ids(s['tones'], 'units'))
     proposals += tone_out_rows(s)
     for p in proposals:
         if not p['Name']:

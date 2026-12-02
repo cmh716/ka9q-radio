@@ -127,6 +127,23 @@ county downloads, RepeaterBook exports) or `~/Frequencies/downloads/sites/`
 (trunked site downloads), then restart activity:
 `systemctl --user restart freqs-activity`.
 
+### Which radios? MDC-1200, FleetSync and DTMF
+
+Many radios send their own ID as a short data burst when the talker keys up
+(or lets go): Motorola's MDC-1200, Kenwood's FleetSync, or DTMF digits.
+tone-survey reads them and keeps them with the frequency, with counts (its
+`units` column: `MDC 2A5C x12; FleetSync 114-1058 x6`). In `freqs review`,
+a proposal's Why ends with the radios heard on its frequency (`radios: MDC
+2A5C x12, ...`): several fleets or ID ranges on one channel are several
+users sharing it. To see them all:
+
+```sh
+grep -v ',""$' ~/tone-survey.csv | cut -d, -f1,8
+```
+
+MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
+fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does.
+
 ### Who is it? Morse IDs and the FCC's licenses
 
 Repeaters and many licensed stations send their callsign in Morse every 10 to

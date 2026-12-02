@@ -27,8 +27,15 @@ A Morse ID keyed in a transmission (a tone, 500 to 1300 Hz, keyed at 10 to
 and its callsign (US: beginning A, K, N or W, letters and digits) kept for
 the frequency.
 .P
+The radio's own ID, sent as a burst as the talker keys up or lets go, is
+read too: MDC-1200 (Motorola: shown as its 4 hex digits, eg MDC 2A5C),
+FleetSync and FleetSync II (Kenwood: fleet and unit, eg FleetSync
+114-1058) and DTMF (2 digits or more, eg DTMF 4712), with any tone under
+it. They tell apart the radios sharing a channel.
+.P
 The results, one row per frequency: transmissions, first and last heard,
-the commonest, everything heard with counts, and the callsigns heard in Morse (ids), rewritten every minute
+the commonest, everything heard with counts, the callsigns heard in Morse
+(ids), and the radios' IDs with counts (units), rewritten every minute
 and at exit. frequency-survey.py \-\-tones checks a candidate list's listed
 tones against them.
 .P

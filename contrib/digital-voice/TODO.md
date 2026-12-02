@@ -80,7 +80,7 @@ for DMR, D-STAR and YSF.
     positions, alerts and receiver state as messages. Probably a wrapper
     reading radiod's status stream (as monitor and pcmrecord do) rather
     than code in radiod. (rtl_433's readings already go to MQTT: see 23.)
-14. [ ] **CW IDs and the FCC's licenses**: decode the Morse IDs repeaters and
+14. [x] **CW IDs and the FCC's licenses**: decode the Morse IDs repeaters and
     many Part 90 stations send (each 10-15 minutes) on the audit's channels,
     and look the callsigns up in a local copy of the FCC's ULS downloads
     (land mobile, amateur: licensee, location, frequencies), so the
@@ -88,10 +88,13 @@ for DMR, D-STAR and YSF.
     frequency and distance too, without an ID. Done: cw-detect.h in
     tone-survey (its ids column), contrib/fcc-uls (freqs.md). Next: the
     ULS licensee as the placeholder name in freqs's Add proposals.
-15. [ ] **Unit IDs on analog channels**: MDC-1200 (Motorola), FleetSync
-    (Kenwood), DTMF ANI: the radio's ID at push-to-talk, in tone-survey, to
-    tell a shared channel's users apart (freqs's "listen" cases: a DCS
-    listed, heard untoned).
+15. [x] **Unit IDs on analog channels**: MDC-1200 (Motorola), FleetSync
+    and FleetSync II (Kenwood), DTMF ANI: the radio's ID at push-to-talk,
+    in tone-survey (unitid-detect.h; its units column) and in review's
+    Why, to tell a shared channel's users apart. Found in the recordings:
+    FleetSync 114-1058 (LTR 4643, 451.55) and 201-2007 (LTR 4705). Next,
+    perhaps: the IDs in pcmrecord's trunked recordings (LTR is followed,
+    not audited), and MDC's emergency and status opcodes.
 16. [ ] **Transcription and keyword alerts**: whisper.cpp on the recordings
     (pcmrecord, tones): searchable text, alerts on chosen words (a street,
     "structure fire"), beside the paging alerts.
