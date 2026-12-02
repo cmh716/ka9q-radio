@@ -142,7 +142,8 @@ grep -v ',""$' ~/tone-survey.csv | cut -d, -f1,8
 ```
 
 MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
-fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does.
+fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does. A radio that sent an MDC
+emergency is counted in the next column too, `emergencies` (`MDC 0815 x1`).
 
 ### Who is it? Morse IDs and the FCC's licenses
 

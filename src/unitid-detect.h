@@ -62,7 +62,7 @@ struct uid_dtmf {
   float coeff[8];
   char last;                   // the digit of the last block, or 0
   int run;                     // blocks it has lasted
-  int quiet;                   // blocks since the last key
+  int quiet;                   // blocks since a key was last confirmed held
   bool taken;                  // already read (one per press)
   char digits[24];
   int ndigits;
@@ -80,7 +80,7 @@ struct unitid_detect {
   struct uid_fs_lane fs1[UID_LANES],fs2[UID_LANES];
   struct uid_dtmf dtmf;
   int nids;
-  struct { char text[32]; long at; } ids[UID_MAX];
+  struct { char text[32]; long at; bool emergency; } ids[UID_MAX];
 };
 
 static inline void uid_init(struct unitid_detect *u,float fs){
@@ -115,15 +115,22 @@ static inline void uid_init(struct unitid_detect *u,float fs){
 }
 
 // An ID found: kept once (several lanes find the same burst; a radio
-// sends it at key-up and again at the end)
-static inline void uid_found(struct unitid_detect *u,char const *text){
+// sends it at key-up and again at the end); emergency, if any of its
+// packets was one (the ID the same: the radio's, not another's)
+static inline void uid_found_flag(struct unitid_detect *u,char const *text,bool emergency){
   for(int k = 0; k < u->nids; k++)
-    if(strcmp(u->ids[k].text,text) == 0)
+    if(strcmp(u->ids[k].text,text) == 0){
+      u->ids[k].emergency |= emergency;
       return;
+    }
   if(u->nids < UID_MAX){
     snprintf(u->ids[u->nids].text,sizeof u->ids[0].text,"%s",text);
+    u->ids[u->nids].emergency = emergency;
     u->ids[u->nids++].at = u->n;
   }
+}
+static inline void uid_found(struct unitid_detect *u,char const *text){
+  uid_found_flag(u,text,false);
 }
 
 static inline int uid_popcount(uint64_t v){
@@ -158,8 +165,8 @@ static inline void uid_mdc_packet(struct unitid_detect *u,struct uid_mdc_lane *l
   if(data[0] != 0x01 && data[0] != 0x00)
     return;                         // (a command: its ID is the addressee's)
   char text[32];
-  snprintf(text,sizeof text,"MDC %04X%s",(unsigned)(data[2] << 8 | data[3]),data[0] == 0x00 ? " emergency" : "");
-  uid_found(u,text);
+  snprintf(text,sizeof text,"MDC %04X",(unsigned)(data[2] << 8 | data[3]));
+  uid_found_flag(u,text,data[0] == 0x00);
 }
 
 static inline void uid_mdc_bit(struct unitid_detect *u,struct uid_mdc_lane *l,int bit){
@@ -276,7 +283,9 @@ static inline void uid_dtmf_block(struct uid_dtmf *d){
     if(ok && d->energy / n > 1e-6)
       key = keys[r][c - 4];
   }
-  d->quiet = key != 0 ? 0 : d->quiet + 1;
+  // (the gap timer starts again only on a key confirmed, two blocks: a
+  // single block like one, voice's talk-off, doesn't keep a sequence open)
+  d->quiet = key != 0 && key == d->last && d->run + 1 >= 2 ? 0 : d->quiet + 1;
   if(key != 0 && key == d->last){
     if(++d->run >= 2 && !d->taken && d->ndigits < (int)sizeof d->digits - 1){
       d->digits[d->ndigits++] = key;   // (two blocks, 50 ms: a key press)
@@ -343,8 +352,20 @@ static inline void uid_sample(struct unitid_detect *u,float x){
   u->n++;
 }
 
+// Those of the IDs found that sent an emergency, "; " between, or ""
+static inline char const *uid_emergencies(struct unitid_detect const *u,char *out,size_t size){
+  out[0] = '\0';
+  for(int k = 0; k < u->nids; k++)
+    if(u->ids[k].emergency){
+      if(out[0])
+	strncat(out,"; ",size - strlen(out) - 1);
+      strncat(out,u->ids[k].text,size - strlen(out) - 1);
+    }
+  return out;
+}
+
 // What was found, "; " between (MDC 1A2B; FleetSync 100-1001; DTMF 123),
-// or "" if nothing
+// or "" if nothing (emergencies: uid_emergencies())
 static inline char const *uid_result(struct unitid_detect *u,char *out,size_t size){
   out[0] = '\0';
   uid_dtmf_done(u);

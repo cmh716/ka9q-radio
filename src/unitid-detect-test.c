@@ -123,6 +123,17 @@ static void dtmf(char const *keys,double amp){
   }
 }
 
+// One 25 ms burst of a key's tones: a block, not a press (talk-off)
+static void dtmf_block(char key,double amp){
+  static char const *const rows = "123A456B789C*0#D";
+  static double const lo[4] = {697,770,852,941},hi[4] = {1209,1336,1477,1633};
+  int const i = (int)(strchr(rows,key) - rows);
+  for(long k = 0; k < lrint(0.025 * FS); k++){
+    double const t = k / FS;
+    Buf[N++] += (float)(amp * (sin(2 * M_PI * lo[i / 4] * t) + sin(2 * M_PI * hi[i % 4] * t)));
+  }
+}
+
 static void start(void){ N = 0; Clock = 0; Phase = 0; memset(Buf,0,sizeof Buf); }
 static void finish(double noise,double ctcss){
   double ph = 0;
@@ -132,6 +143,12 @@ static void finish(double noise,double ctcss){
   }
 }
 static int Bad;
+static char Emergencies[256];
+static void check_emergency(char const *want){
+  int const ok = strcmp(Emergencies,want) == 0;
+  printf("%-44s emergencies \"%s\"%s\n","",Emergencies,ok ? "" : "  FAIL");
+  Bad += !ok;
+}
 static void expect(char const *what,char const *want){
   static struct unitid_detect u;
   uid_init(&u,(float)FS);
@@ -139,6 +156,7 @@ static void expect(char const *what,char const *want){
     uid_sample(&u,Buf[k]);
   char got[256];
   uid_result(&u,got,sizeof got);
+  uid_emergencies(&u,Emergencies,sizeof Emergencies);
   int const ok = strcmp(got,want) == 0;
   printf("%-44s \"%s\"%s\n",what,got,ok ? "" : "  FAIL");
   if(!ok)
@@ -170,7 +188,18 @@ int main(void){
   start(); silence(0.2); Clock = N; mdc(0x63,0x85,0x7777,0.3,0); silence(0.3); Clock = N; mdc(0x01,0x80,0x1111,0.3,0); voice(1); finish(0.01,0);
   expect("a radio check, then the sender's PTT ID","MDC 1111");
   start(); silence(0.2); Clock = N; mdc(0x00,0x80,0x0815,0.3,0); voice(1); finish(0.01,0);
-  expect("MDC emergency","MDC 0815 emergency");
+  expect("MDC emergency: the radio's ID","MDC 0815");
+  check_emergency("MDC 0815");
+  start(); silence(0.2); Clock = N; mdc(0x01,0x80,0x0815,0.3,0); voice(1); Clock = N; mdc(0x00,0x80,0x0815,0.3,0); silence(0.3); finish(0.01,0);
+  expect("PTT ID and an emergency, one radio: once","MDC 0815");
+  check_emergency("MDC 0815");
+  start(); silence(0.2); Clock = N; mdc(0x01,0x80,0x0815,0.3,0); voice(1); finish(0.01,0);
+  expect("a PTT ID alone","MDC 0815");
+  check_emergency("");
+  start(); silence(0.2); dtmf("12",0.15); silence(0.2);
+  for(int b = 0; b < 12; b++){ dtmf_block('5',0.15); silence(0.2); }   // single blocks like a key, through the gap
+  dtmf("345",0.15); silence(0.3); finish(0.005,0);
+  expect("single unconfirmed blocks don't join two sequences","DTMF 12; DTMF 345");
   start(); silence(0.2); dtmf("4712",0.15); voice(3); dtmf("4712",0.15); silence(0.3); finish(0.01,0.05);
   expect("DTMF sent at key-up and again at the end: once","DTMF 4712");
   start(); silence(0.2); dtmf("12",0.15); voice(2); dtmf("345",0.15); silence(0.3); finish(0.01,0.05);

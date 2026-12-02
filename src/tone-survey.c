@@ -158,6 +158,8 @@ struct freqstat {
   struct { char call[16]; int count; } ids[8];
   int nunits;           // radios' own IDs (MDC-1200, FleetSync, DTMF), with how often
   struct { char id[32]; int count; } units[16];
+  int nemerg;           // of them, those that sent an emergency (MDC), with how often
+  struct { char id[32]; int count; } emerg[8];
 };
 static struct freqstat Freqs[MAX_FREQS];
 static int Nfreqs;
@@ -208,6 +210,22 @@ static void tally_unit(double freq,char const *id){
   }
 }
 
+// An emergency sent by a radio (its ID) on freq
+static void tally_emergency(double freq,char const *id){
+  struct freqstat *f = find_freq(freq);
+  if(f == NULL)
+    return;
+  for(int k = 0; k < f->nemerg; k++)
+    if(strcmp(f->emerg[k].id,id) == 0){
+      f->emerg[k].count++;
+      return;
+    }
+  if(f->nemerg < (int)(sizeof f->emerg / sizeof f->emerg[0])){
+    strlcpy(f->emerg[f->nemerg].id,id,sizeof f->emerg[0].id);
+    f->emerg[f->nemerg++].count = 1;
+  }
+}
+
 static void tally(double freq,char const *what){
   if(!(freq > 0))
     return;
@@ -254,9 +272,9 @@ static void load_results(void){
   char line[4096];
   int loaded = 0;
   while(fgets(line,sizeof line,fp) != NULL && Nfreqs < MAX_FREQS){
-    char *field[8];
+    char *field[9];
     int n = 0;
-    for(char *p = line; n < 8 && p != NULL; n++){
+    for(char *p = line; n < 9 && p != NULL; n++){
       if(*p == '"'){ // quoted: to the closing quote (the labels hold no quotes)
 	field[n] = ++p;
 	p = strchr(p,'"');
@@ -337,6 +355,22 @@ static void load_results(void){
       strlcpy(f->units[f->nunits].id,item,sizeof f->units[0].id);
       f->units[f->nunits++].count = atoi(x + 2);
     }
+    // The emergencies column: "MDC 0815 x2"
+    for(char *item = n >= 9 ? field[8] : NULL,*next; item != NULL && *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL){
+	*next = '\0';
+	next += 2;
+      }
+      char *x = NULL;
+      for(char *q = strstr(item," x"); q != NULL; q = strstr(q + 1," x"))
+	x = q;
+      if(x == NULL || f->nemerg >= (int)(sizeof f->emerg / sizeof f->emerg[0]))
+	continue;
+      *x = '\0';
+      strlcpy(f->emerg[f->nemerg].id,item,sizeof f->emerg[0].id);
+      f->emerg[f->nemerg++].count = atoi(x + 2);
+    }
     if(f->transmissions > 0 || f->nids > 0 || f->nunits > 0){
       Nfreqs++;
       loaded++;
@@ -376,7 +410,7 @@ static void write_results(void){
     return;
   }
   qsort(Freqs,(size_t)Nfreqs,sizeof Freqs[0],by_freq);
-  fprintf(fp,"frequency_mhz,transmissions,first,last,commonest,heard,ids,units\n");
+  fprintf(fp,"frequency_mhz,transmissions,first,last,commonest,heard,ids,units,emergencies\n");
   for(int i = 0; i < Nfreqs; i++){
     struct freqstat const *f = &Freqs[i];
     int order[MAX_KINDS][2];
@@ -408,9 +442,15 @@ static void write_results(void){
       snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->units[k].id,f->units[k].count);
       strlcat(units,item,sizeof units);
     }
+    char emerg[512] = "";
+    for(int k = 0; k < f->nemerg; k++){
+      char item[64];
+      snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->emerg[k].id,f->emerg[k].count);
+      strlcat(emerg,item,sizeof emerg);
+    }
     char a[32],b[32];
-    fprintf(fp,"%.5f,%d,%s,%s,\"%s\",\"%s\",\"%s\",\"%s\"\n",f->freq * 1e-6,f->transmissions,utc(f->first,a,sizeof a),
-	    utc(f->last,b,sizeof b),f->nkinds ? f->kinds[order[0][0]].what : "",heard,ids,units);
+    fprintf(fp,"%.5f,%d,%s,%s,\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"\n",f->freq * 1e-6,f->transmissions,utc(f->first,a,sizeof a),
+	    utc(f->last,b,sizeof b),f->nkinds ? f->kinds[order[0][0]].what : "",heard,ids,units,emerg);
   }
   bool ok = !ferror(fp);
   ok = fclose(fp) == 0 && ok;
@@ -500,8 +540,20 @@ static void tx_end(struct session *sp){
   cw_free(&sp->cw); // (its buffer: only while a transmission goes on)
   // The radio's own IDs in it (a digital call's audio is the decoder's, not the radio's)
   if(sp->digital[0] == '\0'){
-    char found[256];
+    char found[256],emergencies[256];
     uid_result(&sp->units,found,sizeof found);
+    uid_emergencies(&sp->units,emergencies,sizeof emergencies);
+    for(char *item = emergencies,*next; *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL)
+	*next = '\0';
+      if(Verbose)
+	printf("%.4f MHz  EMERGENCY from %s\n",freq * 1e-6,item);
+      tally_emergency(freq,item);
+      if(next == NULL)
+	break;
+      next += 2;
+    }
     for(char *item = found,*next; *item != '\0'; item = next){
       next = strstr(item,"; ");
       if(next != NULL)
