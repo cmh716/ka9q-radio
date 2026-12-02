@@ -157,7 +157,7 @@ struct freqstat {
   int nids;             // callsigns heard in Morse (the station's ID), with how often
   struct { char call[16]; int count; } ids[8];
   int nunits;           // radios' own IDs (MDC-1200, FleetSync, DTMF), with how often
-  struct { char id[32]; int count; } units[16];
+  struct { char id[32]; int count; bool legacy; } units[16];  // (legacy: merged from an old emergency entry, at reload)
   int nemerg;           // of them, those that sent an emergency (MDC), with how often
   struct { char id[32]; int count; } emerg[8];
 };
@@ -354,7 +354,10 @@ static void load_results(void){
       *x = '\0';
       int const count = atoi(x + 2);
       // ("MDC 0815 emergency", from a version that kept an emergency as
-      // an ID of its own: the radio's ID, its count into emergencies too)
+      // an ID of its own: the radio's ID, its count into emergencies too.
+      // Its transmissions may be the same as the plain entry's, or others:
+      // the file can't say, so the radio's count is the larger of the two,
+      // a lower bound, exact if they were the same)
       size_t const len = strlen(item),sl = strlen(" emergency");
       bool const legacy = len > sl && strcmp(item + len - sl," emergency") == 0;
       if(legacy){
@@ -372,10 +375,17 @@ static void load_results(void){
       int k = 0;
       while(k < f->nunits && strcmp(f->units[k].id,item) != 0)
 	k++;
-      if(k < f->nunits)
-	f->units[k].count += count;   // (the same radio, from the legacy entry)
+      if(k < f->nunits){
+	if(legacy || f->units[k].legacy){
+	  if(count > f->units[k].count)
+	    f->units[k].count = count;  // (one entry legacy: the larger, not the sum)
+	} else
+	  f->units[k].count += count;
+	f->units[k].legacy |= legacy;
+      }
       else if(f->nunits < (int)(sizeof f->units / sizeof f->units[0])){
 	strlcpy(f->units[f->nunits].id,item,sizeof f->units[0].id);
+	f->units[f->nunits].legacy = legacy;
 	f->units[f->nunits++].count = count;
       }
     }
