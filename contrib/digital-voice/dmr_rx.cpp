@@ -21,6 +21,7 @@
 #include "dmr_idle.h"
 #include "dmr_alias.h"
 #include "dmr_data.h"
+#include "dmr_capplus.h"
 #include "upstream/bptc19696.h"
 #include "upstream/ezpwd/rs"
 #include "upstream/golay2087.h"
@@ -545,6 +546,11 @@ private:
       if (op == 0x03)
         connect_plus_grant(b);
     }
+    if (type == kDataTypeCsbk && b[1] == 0x10 && (b[0] & 0x3f) == 0x3e) {
+      // Capacity Plus's channel status, from its rest channel
+      control_signalling_++;
+      capacity_plus_status(b);
+    }
     if (type == kDataTypeCsbk || (b[0] & 0x80)) { // (an MBC header that is its own last block)
       note(chan, cc, type == kDataTypeCsbk ? "CSBK" : "MBC", b, std::string());
       return;
@@ -570,7 +576,51 @@ private:
     uint32_t const group = (b[5] << 16) | (b[6] << 8) | b[7];
     unsigned const lcn = b[8] >> 4;
     int const slot = (b[8] >> 3) & 1;
-    if (event_callback_ == nullptr || lcn == 0 || group == 0)
+    grant(lcn, slot, group, source);
+  }
+
+  // Capacity Plus (dmr_capplus.h): the rest channel when it moves, a group
+  // call on a logical slot as a grant (its LCN looked up in dmr-channels by
+  // the follower, as Connect Plus's; the status names no source, and its
+  // talkgroup only to 255: the voice channel's own header has the rest), a
+  // private call as a note when it begins
+  void capacity_plus_status(uint8_t const *b)
+  {
+    capplus_status const st = capplus_parse(b);
+    if (event_callback_ == nullptr)
+      return;
+    if (st.rest != 0 && st.rest != capplus_rest_) {
+      capplus_rest_ = st.rest;
+      dv_event e{};
+      e.type = DV_EVENT_NOTE;
+      std::snprintf(e.text, sizeof e.text, "Capacity Plus rest channel LCN %d", st.rest);
+      event_callback_(event_user_, &e);
+    }
+    for (int k = 0; k < st.ncalls; k++) {
+      capplus_call const& c = st.calls[k];
+      if (c.group) {
+        grant(static_cast<unsigned>(c.lcn), c.slot, c.id, 0);
+        continue;
+      }
+      grant_seen& last = private_seen_[c.lcn & 15][c.slot];
+      bool const repeat = last.source == c.id && symbols_ - last.at < kGrantRepeat;
+      last.source = c.id;
+      last.at = symbols_;
+      if (repeat)
+        continue;
+      dv_event e{};
+      e.type = DV_EVENT_NOTE;
+      std::snprintf(e.text, sizeof e.text, "Capacity Plus private call radio %u LCN %d slot %d", c.id, c.lcn, c.slot + 1);
+      event_callback_(event_user_, &e);
+    }
+  }
+
+  // A voice channel grant (Connect Plus, Capacity Plus): its logical channel
+  // number, slot, talkgroup and source (0: not given). The same call on the
+  // same channel and slot again within kGrantRepeat is an update
+  void grant(unsigned lcn, int slot, uint32_t group, uint32_t source)
+  {
+    if (event_callback_ == nullptr || lcn == 0 || lcn > 15 || group == 0)
       return;
     grant_seen& last = grants_seen_[lcn][slot];
     bool const repeat = last.group == group && last.source == source && symbols_ - last.at < kGrantRepeat;
@@ -911,6 +961,8 @@ private:
     uint64_t at = 0;                           // symbols_ then
   };
   grant_seen grants_seen_[16][2];
+  grant_seen private_seen_[16][2];             // a Capacity Plus slot's private call (its radio in source)
+  int capplus_rest_ = 0;                       // the rest channel last announced (Capacity Plus)
   static constexpr uint64_t kGrantRepeat = 4800 * 3; // 3 s
 };
 

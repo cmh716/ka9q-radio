@@ -557,8 +557,35 @@ does the matching (contrib/trunk-map.md), for NXDN and LTR too. For example:
     dmr-channels = "2:424m425 3:424m625 5:424m9 6:424m6625 7:424m575 10:424m675"
     data = saianet.local
 
-Capacity Plus, Capacity Max and standard DMR Tier III aren't followed;
-their control blocks are logged as above.
+**Capacity Plus** (Motorola, feature set ID 0x10) has no control
+channel: idle radios sit on a rest channel, which the system moves among
+its repeaters, and the rest channel sends a channel status (op=3E fid=10)
+naming itself and the calls on each logical slot (LSN: LSN 2n-1 is
+LCN n's timeslot 1, 2n its timeslot 2). radiod turns a group call in it
+into a grant, as Connect Plus's ("grant TG 101 src 0 LCN 2 slot 1": the
+status names no source, and talkgroups only to 255), and logs the rest
+channel when it moves ("Capacity Plus rest channel LCN 4") and private
+calls ("Capacity Plus private call radio 6005 LCN 2 slot 2"). Following is
+set up as for Connect Plus, with every repeater in **control-channels**
+(the follower moves to whichever is the rest channel when the one it's on
+goes quiet) and in **dmr-channels**:
+
+    [Cleveland-Hill]
+    mode = dmr
+    follow = yes
+    voice-channels = 2
+    freq = "461m35"
+    control-channels = "461m35 463m3"
+    dmr-channels = "1:463m3 2:461m35"
+    data = clevehill.local
+
+A small system is as well heard with a plain **mode = dmr** channel on
+each repeater (both slots of each decoded), the grants then logged only;
+following helps where the repeaters are many, or their frequencies not
+known yet (contrib/trunk-map works them out from the grants).
+
+Capacity Max and standard DMR Tier III aren't followed; their control
+blocks are logged as above.
 
 ### mode = ltr, ltr-repeaters
 

@@ -110,8 +110,7 @@ for DMR, D-STAR and YSF.
     would clean up.
 20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
     (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
-21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus (the
-    casinos likely Capacity Plus). The biggest gap; a project on the scale
+21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus. The biggest gap; a project on the scale
     of the P25 follower. SaiaNet, the busiest system here, is Motorola
     Connect Plus (its CSBKs' FID 0x06; RadioReference says Tier III),
     control channel 424.7125 (2026-11-30). Its voice grants (opcode 0x03):
@@ -122,7 +121,15 @@ for DMR, D-STAR and YSF.
     2 424.425, 3 424.625, 5 424.900, 6 424.6625, 7 424.575, 10 424.675;
     4 still unknown). Following written (dmr-channels, follow = yes on
     mode = dmr): checked in follow-test, not yet live. Capacity Plus
-    still to do.
+    (2026-12-02): its channel status (FID 0x10, opcode 0x3E,
+    dmr_capplus.h) read: the rest channel, group calls as grants, private
+    calls; heard from Cleveland Hill (461.350, cc 14: TG 100/101, radios
+    4004, 6001, 6005, 6008) and Seneca Nation (453.2875, cc 8: rest LCN 3;
+    its other listed frequencies silent: the voice repeaters elsewhere,
+    trunk-map to find). Not yet live: following a moving rest channel
+    (control-channels), the second status fragment, the neighbour (0x3B)
+    and private-call (0x3D) blocks. (The casinos aren't Capacity Plus:
+    NXDN Type-C, 55-business-trunked.conf.)
 22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with
     transcripts), pages, rtl_433 devices, alerts.
 23. [x] **rtl_433** (contrib/rtl433-feed, rtl433.md): its decoders on a radiod
