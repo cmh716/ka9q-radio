@@ -596,6 +596,17 @@ check(r is not None and r['Proposal'] == 'Tone-outs: Alden, Bowmansville, uniden
 check(r is not None and r['Why'].startswith('7 pages 2026-11-22 to 2026-11-25') and 'Crittenden' not in r['Proposal'],
       f"tone-outs: the count and dates in Why, a department paged once left out ({r and r['Why']})")
 check(not any(x['Frequency'] == '459.1230' for x in tone), 'tone-outs: a frequency not in the catalog: no row')
+# ...and, in a review, the radios heard on its frequency in its Why (as every proposal's)
+_rows = list(csv.reader(open(tones, newline='')))
+_hdr = _rows[0] + ([] if 'units' in _rows[0] else ['units'])
+with open(tones, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(_hdr)
+    for r0 in _rows[1:]:
+        w.writerow(r0 + [''] * (len(_hdr) - len(r0)))
+    w.writerow(['453.47500', '3', '', '', 'none', 'none x3'] + [''] * (len(_hdr) - 7) + ['MDC 1234 x2'])
+_tr = next((x for x in quiet(freqs.review, s2) if x['Proposal'].startswith('Tone-outs')), None)
+check(_tr is not None and _tr['Why'].endswith('; radios: MDC 1234 x2'), f"tone-outs in a review: the radios in Why ({_tr and _tr['Why']})")
 before = next(x for x in catalog.read_csv(cat / 'master.csv') if x['ID'] == 'm1')['Notes']
 corr = json.loads(r['Payload'])['corrections'][0]
 check(corr['To'] == (f'{before}; ' if before else '') + 'Tone-outs: Alden, Bowmansville, unidentified tones',

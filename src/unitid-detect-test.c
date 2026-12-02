@@ -38,16 +38,19 @@ static void voice(double seconds){ // harmonics with a moving pitch and syllable
     Buf[N++] += (float)(0.15 * env * v);
   }
 }
-// Fractional bit timing: each bit's samples by its own end time
+// Fractional bit timing, as a transmitter's: each bit from its own start
+// time (Clock, in samples, fractional), the tone's phase continuous in
+// time, not stepped a whole sample at a time (which would leave it up to
+// a sample's worth of phase off at the bit's end)
 static double Clock;
 static void bit_tone(double hz,double baud,double amp){
   double const end = Clock + FS / baud;
-  long const k = lrint(end) - lrint(Clock);
-  for(long i = 0; i < k; i++){
-    Phase += 2 * M_PI * hz / FS;
-    Buf[N++] += (float)(amp * cos(Phase));
-  }
+  for(long n = (long)ceil(Clock); n < end; n++)
+    Buf[n] += (float)(amp * cos(Phase + 2 * M_PI * hz * (n - Clock) / FS));
+  Phase += 2 * M_PI * hz * (end - Clock) / FS;
   Clock = end;
+  if((long)ceil(Clock) > N)
+    N = (int)ceil(Clock);
 }
 
 // MDC-1200: op, arg, unit; XOR-precoded MSK (the sign at each bit boundary is the bit)
@@ -162,6 +165,16 @@ int main(void){
   expect("DTMF ANI","DTMF 4712");
   start(); silence(0.2); Clock = N; mdc(0x01,0x80,0x1234,0.3,0); voice(2); Clock = N; mdc(0x01,0x00,0x1234,0.3,0); finish(0.02,0);
   expect("MDC at key-up and again at the end: once","MDC 1234");
+  start(); silence(0.2); Clock = N; mdc(0x35,0x00,0x7777,0.3,0); voice(1); finish(0.01,0);
+  expect("MDC call alert: its ID the addressee's, not kept","");
+  start(); silence(0.2); Clock = N; mdc(0x63,0x85,0x7777,0.3,0); silence(0.3); Clock = N; mdc(0x01,0x80,0x1111,0.3,0); voice(1); finish(0.01,0);
+  expect("a radio check, then the sender's PTT ID","MDC 1111");
+  start(); silence(0.2); Clock = N; mdc(0x00,0x80,0x0815,0.3,0); voice(1); finish(0.01,0);
+  expect("MDC emergency","MDC 0815 emergency");
+  start(); silence(0.2); dtmf("4712",0.15); voice(3); dtmf("4712",0.15); silence(0.3); finish(0.01,0.05);
+  expect("DTMF sent at key-up and again at the end: once","DTMF 4712");
+  start(); silence(0.2); dtmf("12",0.15); voice(2); dtmf("345",0.15); silence(0.3); finish(0.01,0.05);
+  expect("two DTMF sequences: apart","DTMF 12; DTMF 345");
   // Nothing
   start(); voice(8); finish(0.02,0.05);
   expect("voice alone","");

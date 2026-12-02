@@ -5,7 +5,10 @@
 //    once a bit is the bit), a 40-bit sync (0x07092A446F, or inverted),
 //    then 112 bits interleaved 7 x 16 into 14 bytes, least significant
 //    bit first: opcode, argument, the 16-bit unit ID (shown in hex, as
-//    radios show it), a CRC-16 (CCITT, reflected, inverted) over those 4
+//    radios show it), a CRC-16 (CCITT, reflected, inverted) over those 4.
+//    Only the packets whose ID is the radio sending: PTT ID (opcode 0x01,
+//    at key-up or the end) and emergency (0x00); a command's (call alert,
+//    radio check, inhibit...) is the radio it's addressed to
 //  - FleetSync (Kenwood): FFSK, 1200 bit/s (1200 Hz a 1, 1800 Hz a 0) or
 //    2400 bit/s (FleetSync II: 1200 Hz a 1, 2400 Hz a 0), a 32-bit sync
 //    (0xAAAA23EB or 0xAAAA052B), then 64 bits: fleet and unit, a CRC
@@ -59,6 +62,7 @@ struct uid_dtmf {
   float coeff[8];
   char last;                   // the digit of the last block, or 0
   int run;                     // blocks it has lasted
+  int quiet;                   // blocks since the last key
   bool taken;                  // already read (one per press)
   char digits[24];
   int ndigits;
@@ -151,8 +155,10 @@ static inline void uid_mdc_packet(struct unitid_detect *u,struct uid_mdc_lane *l
     }
   if(uid_mdc_crc(data,4) != (uint16_t)(data[4] | data[5] << 8))
     return;
+  if(data[0] != 0x01 && data[0] != 0x00)
+    return;                         // (a command: its ID is the addressee's)
   char text[32];
-  snprintf(text,sizeof text,"MDC %04X",(unsigned)(data[2] << 8 | data[3]));
+  snprintf(text,sizeof text,"MDC %04X%s",(unsigned)(data[2] << 8 | data[3]),data[0] == 0x00 ? " emergency" : "");
   uid_found(u,text);
 }
 
@@ -270,6 +276,7 @@ static inline void uid_dtmf_block(struct uid_dtmf *d){
     if(ok && d->energy / n > 1e-6)
       key = keys[r][c - 4];
   }
+  d->quiet = key != 0 ? 0 : d->quiet + 1;
   if(key != 0 && key == d->last){
     if(++d->run >= 2 && !d->taken && d->ndigits < (int)sizeof d->digits - 1){
       d->digits[d->ndigits++] = key;   // (two blocks, 50 ms: a key press)
@@ -284,6 +291,18 @@ static inline void uid_dtmf_block(struct uid_dtmf *d){
   memset(d->s2,0,sizeof d->s2);
   d->energy = 0;
   d->n = 0;
+}
+
+// A sequence of digits ended (half a second without a key, or the
+// transmission's end): an ID if 2 digits or more (one alone: likely talk-off)
+static inline void uid_dtmf_done(struct unitid_detect *u){
+  struct uid_dtmf *d = &u->dtmf;
+  if(d->ndigits >= 2){
+    char text[32];
+    snprintf(text,sizeof text,"DTMF %.*s",d->ndigits,d->digits);
+    uid_found(u,text);              // (the same sent again later in it: once)
+  }
+  d->ndigits = 0;
 }
 
 static inline void uid_dtmf_sample(struct uid_dtmf *d,float x){
@@ -318,6 +337,8 @@ static inline void uid_sample(struct unitid_detect *u,float x){
     uid_fs_sample(u,&u->fs2[j],y);
   }
   uid_dtmf_sample(&u->dtmf,y);
+  if(u->dtmf.ndigits > 0 && u->dtmf.quiet >= 20)   // (20 blocks: 0.5 s)
+    uid_dtmf_done(u);
   u->prev = y;
   u->n++;
 }
@@ -326,12 +347,7 @@ static inline void uid_sample(struct unitid_detect *u,float x){
 // or "" if nothing
 static inline char const *uid_result(struct unitid_detect *u,char *out,size_t size){
   out[0] = '\0';
-  if(u->dtmf.ndigits >= 2){         // (one digit alone: likely talk-off)
-    char text[32];
-    snprintf(text,sizeof text,"DTMF %.*s",u->dtmf.ndigits,u->dtmf.digits);
-    uid_found(u,text);
-    u->dtmf.ndigits = 0;
-  }
+  uid_dtmf_done(u);
   for(int k = 0; k < u->nids; k++){
     if(k)
       strncat(out,"; ",size - strlen(out) - 1);

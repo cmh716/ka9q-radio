@@ -1002,8 +1002,8 @@ def review(s, quiet=False):
     proposals = (change_rows(s, transmissions, coverage, results) + add_rows(s, transmissions, coverage, results)
                  + unlisted_rows(s, found, results))
     proposals += identify_rows(s, results, proposals)
-    add_radios(proposals, read_ids(s['tones'], 'units'))
     proposals += tone_out_rows(s)
+    add_radios(proposals, read_ids(s['tones'], 'units'))   # (every proposal's, tone-outs' too)
     for p in proposals:
         if not p['Name']:
             p['Name'] = json.loads(p['Payload']).get('row', {}).get('Name', '')
