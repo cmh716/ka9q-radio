@@ -1,0 +1,115 @@
+# radio-mqtt: what the receiver hears, as MQTT messages
+
+`radio-mqtt` follows radiod's log and tone-survey's (their `-v` lines, in the
+journal) and publishes what they hear to an MQTT broker, as JSON: calls,
+grants, radios' own IDs, Morse callsigns, MDC emergencies. Home Assistant,
+Node-RED or your own scripts can then act on them: a notification for an
+emergency, a light when a talkgroup is busy, a log of who called.
+
+It speaks MQTT itself: nothing to install but a broker.
+
+## Messages
+
+Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
+
+| Topic | When | Fields |
+|---|---|---|
+| `call` | a call starts, and ends | `state` (start, end), `channel`, `system` (P25, NXDN, DMR, LTR), `frequency` (MHz), `talkgroup`, `source`, `slot`, `time` (its start, Unix seconds), `seconds` (at the end) |
+| `grant` | a trunked control channel grants a call | `channel`, `system`, `talkgroup` or `unit`, `source`, `on` (where), `channel_number` and `slot` (DMR), `encrypted`, `emergency` |
+| `transmission` | tone-survey has judged an audited transmission | `frequency`, `seconds`, `heard` (a tone, a digital mode, voice, carrier, noise) |
+| `unit` | a radio's own ID is heard | `frequency`, `id` (`MDC 2A5C`, `FleetSync 114-1058`, `DTMF 4712`) |
+| `emergency` | an MDC emergency | `frequency`, `id` |
+| `callsign` | a Morse ID is heard | `frequency`, `callsign`, `licensee` (name, city, state: with fcc-uls's database) |
+| `event` | Capacity Plus's rest channel moving and private activity, a control channel found or lost, an LTR repeater naming itself | `channel`, `text` |
+| `status` | `online` (retained); `offline` when the bridge goes (the broker sends it) | |
+
+Calls come from followed trunked calls (their voice lanes) and from
+conventional DMR, NXDN and LTR channels' status lines; one ends when its
+talkgroup or talker changes, when the channel says nothing's on, or after
+5 s without a word of it. A conventional P25 channel's calls aren't in
+radiod's log yet: only its trunked calls are.
+
+To watch them (with mosquitto's clients):
+
+```sh
+mosquitto_sub -h BROKER -t 'ka9q/#' -v
+```
+
+or, without a broker, what it would publish:
+
+```sh
+~/ka9q-radio/contrib/radio-mqtt --print --broker 127.0.0.1:1 2>/dev/null
+```
+
+## Setting up
+
+1. A broker. If Home Assistant runs its Mosquitto add-on, use that one: give
+   radio-mqtt a user of its own there. Otherwise, on this machine, see
+   contrib/rtl433.md ("MQTT") for installing mosquitto and its passwords;
+   rtl_433's readings can go to the same broker.
+
+2. With a broker that has passwords, its user and password in a file only you
+   can read:
+
+   ```sh
+   printf 'MQTT_USERNAME=radio\nMQTT_PASSWORD=SECRET\n' > ~/.config/radio-mqtt.env
+   chmod 600 ~/.config/radio-mqtt.env
+   ```
+
+3. Try it by hand (Ctrl-C to stop): `--print` shows each message as it goes.
+
+   ```sh
+   set -a; . ~/.config/radio-mqtt.env; set +a
+   ~/ka9q-radio/contrib/radio-mqtt --broker BROKER --print
+   ```
+
+4. As a user service: copy `contrib/systemd/radio-mqtt.service` to
+   `~/.config/systemd/user/`, set `--broker` in it, then
+   `systemctl --user daemon-reload && systemctl --user enable --now radio-mqtt`.
+
+It reads radiod's journal, so your user must be able to (the `adm` or
+`systemd-journal` group), and radiod must run with `-v`. radiod's lines
+come through whole only if journald keeps them all: see
+`RateLimitIntervalSec` in `/etc/systemd/journald.conf`.
+
+## Home Assistant
+
+The MQTT integration pointed at the broker; then automations triggered by
+the topics. An MDC emergency to your phone:
+
+```yaml
+- alias: Radio emergency
+  triggers:
+    - trigger: mqtt
+      topic: ka9q/uhf/emergency
+  actions:
+    - action: notify.mobile_app_your_phone
+      data:
+        message: "Emergency from {{ trigger.payload_json.id }} on {{ trigger.payload_json.frequency }} MHz"
+```
+
+A talkgroup watch (calls starting on talkgroups 218 or 224):
+
+```yaml
+- alias: Talkgroup watch
+  triggers:
+    - trigger: mqtt
+      topic: ka9q/uhf/call
+  conditions:
+    - "{{ trigger.payload_json.state == 'start' and trigger.payload_json.talkgroup in [218, 224] }}"
+  actions:
+    - action: notify.mobile_app_your_phone
+      data:
+        message: "TG {{ trigger.payload_json.talkgroup }} on {{ trigger.payload_json.frequency }} MHz"
+```
+
+And a sensor with the last call (in `configuration.yaml`):
+
+```yaml
+mqtt:
+  sensor:
+    - name: Last radio call
+      state_topic: ka9q/uhf/call
+      value_template: "{{ value_json.talkgroup }}"
+      json_attributes_topic: ka9q/uhf/call
+```

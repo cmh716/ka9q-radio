@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""radio-mqtt: what the receiver hears, as MQTT messages.
+
+Follows radiod's log (its -v lines, in the journal) and tone-survey's, and
+publishes, as JSON, under a prefix (ka9q/<host>/ by default):
+
+  call         a call starting and ending ("state": "start", "end"): a
+               trunked system's followed call, or a conventional DMR, NXDN
+               or LTR channel's; channel, system, frequency, talkgroup,
+               source, slot, its length at the end
+  grant        a trunked control channel's voice grant (P25, NXDN, DMR)
+  transmission an audited transmission judged by tone-survey (frequency,
+               seconds, what: a tone, a digital mode, voice...)
+  unit         a radio's own ID heard (MDC-1200, FleetSync, DTMF)
+  emergency    an MDC emergency (the radio's ID)
+  callsign     a Morse ID heard (with its licensee, if fcc-uls's database
+               is there)
+  event        anything else worth knowing: Capacity Plus rest channel and
+               private activity, a control channel moving, an LTR repeater
+  status       "online" (retained), "offline" when the bridge goes (the
+               broker sends it, as its last will)
+
+Home Assistant (or Node-RED, or anything) acts on them: an automation
+triggered by an MQTT topic, eg ka9q/uhf/emergency, or ka9q/uhf/call with
+a template on the payload's talkgroup. See contrib/radio-mqtt.md.
+
+Speaks MQTT 3.1.1 itself (QoS 0): no library to install.
+
+  radio-mqtt [--broker HOST[:PORT]] [--prefix ka9q/HOST] [--radiod radiod@fobos-uhf]
+             [--tone-survey freqs-tone-survey]
+
+The broker's user and password, if it has them, from MQTT_USERNAME and
+MQTT_PASSWORD (as rtl_433_mqtt_hass.py takes them).
+"""
+# SPDX-License-Identifier: GPL-3.0-or-later
+import argparse
+import json
+import os
+import queue
+import re
+import select
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+CALL_GAP = 5.0  # seconds without a line before a call is taken as ended
+
+
+# --- MQTT, 3.1.1, QoS 0 ---
+
+def _string(s):
+    b = s.encode()
+    return struct.pack('!H', len(b)) + b
+
+
+def _length(n):
+    out = bytearray()
+    while True:
+        byte, n = n % 128, n // 128
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+class Mqtt:
+    """A publishing client: connects (again, with a pause, whenever the
+    connection goes), its will "offline" on the status topic"""
+
+    def __init__(self, host, port, client_id, status_topic, user=None, password=None, keepalive=60):
+        self.host, self.port, self.client_id = host, port, client_id
+        self.status_topic, self.user, self.password, self.keepalive = status_topic, user, password, keepalive
+        self.sock = None
+        self.lock = threading.Lock()
+        self.last_sent = 0.0
+
+    def _connect(self):
+        sock = socket.create_connection((self.host, self.port), timeout=10)
+        flags = 0x02 | 0x04 | 0x20  # clean session, a will, retained
+        payload = _string(self.client_id) + _string(self.status_topic) + _string('offline')
+        if self.user:
+            flags |= 0x80
+            payload += _string(self.user)
+            if self.password is not None:
+                flags |= 0x40
+                payload += _string(self.password)
+        var = _string('MQTT') + bytes([4, flags]) + struct.pack('!H', self.keepalive)
+        body = var + payload
+        sock.sendall(bytes([0x10]) + _length(len(body)) + body)
+        ack = sock.recv(4)
+        if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0:
+            sock.close()
+            raise ConnectionError(f'the broker refused the connection (code {ack[3] if len(ack) >= 4 else "?"})')
+        self.sock = sock
+        self.last_sent = time.monotonic()
+        self._publish('status', self.status_topic, 'online', retain=True)
+
+    def _publish(self, _, topic, payload, retain=False):
+        data = payload.encode() if isinstance(payload, str) else payload
+        body = _string(topic) + data
+        self.sock.sendall(bytes([0x30 | (1 if retain else 0)]) + _length(len(body)) + body)
+        self.last_sent = time.monotonic()
+
+    def _alive(self):
+        """Whether the connection is still open: what the broker sent (its
+        ping replies) read and dropped; nothing to read when it has closed
+        it. (A write to a connection the far end has closed succeeds the
+        first time: the message would be lost unnoticed)"""
+        try:
+            while select.select([self.sock], [], [], 0)[0]:
+                if not self.sock.recv(4096):
+                    return False
+            return True
+        except OSError:
+            return False
+
+    def publish(self, topic, payload, retain=False):
+        """Sent, connecting first if need be; False if the broker can't be reached (the message is lost)"""
+        with self.lock:
+            if self.sock is not None and not self._alive():
+                self.sock.close()
+                self.sock = None
+            for attempt in range(2):
+                try:
+                    if self.sock is None:
+                        self._connect()
+                    self._publish(None, topic, payload, retain)
+                    return True
+                except OSError as e:
+                    if self.sock is not None:
+                        self.sock.close()
+                    self.sock = None
+                    if attempt:
+                        print(f'radio-mqtt: {self.host}:{self.port}: {e}', file=sys.stderr, flush=True)
+            return False
+
+    def ping(self):
+        """Keep the connection open (a PINGREQ when nothing was sent for half the keepalive)"""
+        with self.lock:
+            if self.sock is None or time.monotonic() - self.last_sent < self.keepalive / 2:
+                return
+            try:
+                self.sock.sendall(b'\xc0\x00')
+                self.last_sent = time.monotonic()
+            except OSError:
+                self.sock.close()
+                self.sock = None
+
+
+# --- radiod's lines ---
+
+# (a channel's name is radiod's: often two words, "nxdn 424700")
+FOLLOW_VOICE = re.compile(r'^(.+?) (P25|NXDN|DMR) voice ([\d.]+) MHz TG (\d+) src (\S+) ')
+# Every decoder's grant: P25 "grant TG 218 from 1007286 on 423.9375 MHz [encrypted] [EMERGENCY]",
+# NXDN "grant TG 77 from 720 on ch 2", DMR "grant TG 101 src 0 LCN 2 slot 1",
+# LTR "grant TG 3001 on repeater 3"
+GRANT = re.compile(r'^(.+?) (P25|NXDN|DMR|LTR) grant (TG|unit) (\d+)(?: (?:src|from) (\d+))?'
+                   r'(?: on (.+?))?(?: LCN (\d+) slot (\d))?( encrypted)?( EMERGENCY)?$')
+DMR_STATUS = re.compile(r'^(\S+) (\d+) DMR samples=.* slot=(\d) cc=-?\d+ src=(\S+) dst=(\S+(?: \d+)?) ')
+NXDN_STATUS = re.compile(r'^(\S+) (\d+) (NXDN(?:48|96)) samples=.* src=(\S+) dst=(\S+(?: \d+)?) ')
+LTR_STATUS = re.compile(r'^(\S+) (\d+) LTR samples=.* repeater=(\d+) area=(\d+) .*TG=(\S+)')
+NOTE = re.compile(r'^(\S+ \d+) (.*(?:Capacity Plus|control channel|repeater \d+, area).*)$')
+
+
+def number(text):
+    text = text.replace('TG ', '').replace('TG', '')
+    return int(text) if text.isdigit() else (text if text not in ('-', '') else None)
+
+
+def mhz_of(name):
+    """radiod's channel name for a frequency, eg 'dmr 461350' (kHz) -> 461.35; else None"""
+    m = re.search(r' (\d{6,})$', name)
+    return int(m.group(1)) / 1000 if m and len(m.group(1)) == 6 else None
+
+
+class Calls:
+    """Calls from the lines that name them, each lane or slot apart: a start
+    when one first names a call, an end when the call changes, the line
+    says nothing's on, or nothing more is heard of it for CALL_GAP"""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.open = {}
+
+    def seen(self, key, now, call):
+        cur = self.open.get(key)
+        if cur is not None and all(cur[k] == call[k] for k in ('talkgroup', 'source', 'frequency')):
+            cur['last'] = now
+            return
+        if cur is not None and cur['source'] is None and call['source'] is not None \
+                and cur['talkgroup'] == call['talkgroup'] and cur['frequency'] == call['frequency']:
+            cur['source'], cur['last'] = call['source'], now  # (the talker named a second in)
+            return
+        self.end(key, now)
+        call = dict(call, start=now, last=now)
+        self.open[key] = call
+        self.emit('call', self.payload(call, 'start', now))
+
+    def idle(self, key, now):
+        self.end(key, now)
+
+    def end(self, key, now):
+        call = self.open.pop(key, None)
+        if call is not None:
+            self.emit('call', self.payload(call, 'end', call['last']))
+
+    def sweep(self, now):
+        for key in [k for k, c in self.open.items() if now - c['last'] > CALL_GAP]:
+            self.end(key, now)
+
+    @staticmethod
+    def payload(call, state, at):
+        p = {k: call[k] for k in ('channel', 'system', 'frequency', 'talkgroup', 'source', 'slot')}
+        p.update(state=state, time=round(at if state == 'start' else call['start'], 1))
+        if state == 'end':
+            p['seconds'] = round(call['last'] - call['start'] + 1, 1)  # (lines a second apart: the last second counts)
+        return p
+
+
+def radiod_line(line, now, calls, emit):
+    if m := FOLLOW_VOICE.match(line):
+        calls.seen(('follow', m.group(1)), now, {
+            'channel': m.group(1), 'system': m.group(2), 'frequency': float(m.group(3)),
+            'talkgroup': int(m.group(4)), 'source': number(m.group(5)), 'slot': None})
+    elif m := GRANT.match(line):
+        p = {'channel': m.group(1), 'system': m.group(2),
+             ('talkgroup' if m.group(3) == 'TG' else 'unit'): int(m.group(4)),
+             'source': int(m.group(5)) or None if m.group(5) else None, 'time': round(now, 1)}
+        if m.group(6):
+            p['on'] = m.group(6)
+        if m.group(7):
+            p['channel_number'], p['slot'] = int(m.group(7)), int(m.group(8))
+        if m.group(9):
+            p['encrypted'] = True
+        if m.group(10):
+            p['emergency'] = True
+        emit('grant', p)
+    elif m := DMR_STATUS.match(line):
+        name = f'{m.group(1)} {m.group(2)}'
+        slot, src, dst = int(m.group(3)), number(m.group(4)), number(m.group(5))
+        if dst is None:
+            for key in [k for k in calls.open if k[0] == 'conv' and k[1] == name]:
+                calls.idle(key, now)
+        else:
+            calls.seen(('conv', name, slot), now, {'channel': name, 'system': 'DMR', 'frequency': mhz_of(name),
+                                                   'talkgroup': dst, 'source': src, 'slot': slot or None})
+    elif m := NXDN_STATUS.match(line):
+        name = f'{m.group(1)} {m.group(2)}'
+        src, dst = number(m.group(4)), number(m.group(5))
+        if dst is None:
+            calls.idle(('conv', name, 0), now)
+        else:
+            calls.seen(('conv', name, 0), now, {'channel': name, 'system': 'NXDN', 'frequency': mhz_of(name),
+                                                'talkgroup': dst, 'source': src, 'slot': None})
+    elif m := LTR_STATUS.match(line):
+        name = f'{m.group(1)} {m.group(2)}'
+        tg = number(m.group(5))
+        if tg is None:
+            calls.idle(('conv', name, 0), now)
+        else:
+            calls.seen(('conv', name, 0), now, {'channel': name, 'system': 'LTR', 'frequency': mhz_of(name),
+                                                'talkgroup': tg, 'source': None, 'slot': None})
+    elif m := NOTE.match(line):
+        emit('event', {'channel': m.group(1), 'text': m.group(2), 'time': round(now, 1)})
+
+
+# --- tone-survey's lines ---
+
+TS_UNIT = re.compile(r'^([\d.]+) MHz  unit (.+)$')
+TS_EMERGENCY = re.compile(r'^([\d.]+) MHz  EMERGENCY from (.+)$')
+TS_ID = re.compile(r'^([\d.]+) MHz  ID (\S+)')
+TS_TX = re.compile(r'^([\d.]+) MHz  ([\d.]+) s  (.+)$')
+
+
+def licensee(db, call):
+    if db is None:
+        return None
+    try:
+        r = db.execute('SELECT name, city, state FROM license WHERE call = ? ORDER BY amateur', (call,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return None if r is None else {'name': r[0].title(), 'city': (r[1] or '').title(), 'state': r[2]}
+
+
+def tone_line(line, now, emit, db):
+    if m := TS_UNIT.match(line):
+        emit('unit', {'frequency': float(m.group(1)), 'id': m.group(2), 'time': round(now, 1)})
+    elif m := TS_EMERGENCY.match(line):
+        emit('emergency', {'frequency': float(m.group(1)), 'id': m.group(2), 'time': round(now, 1)})
+    elif m := TS_ID.match(line):
+        p = {'frequency': float(m.group(1)), 'callsign': m.group(2), 'time': round(now, 1)}
+        if (lic := licensee(db, m.group(2))) is not None:
+            p['licensee'] = lic
+        emit('callsign', p)
+    elif m := TS_TX.match(line):
+        emit('transmission', {'frequency': float(m.group(1)), 'seconds': float(m.group(2)),
+                              'heard': m.group(3), 'time': round(now, 1)})
+
+
+# --- the journal ---
+
+def follow(argv, source, q):
+    """journalctl -f's lines (JSON), as (source, time, message), into q"""
+    while True:
+        try:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors='replace')
+            for raw in p.stdout:
+                try:
+                    j = json.loads(raw)
+                except ValueError:
+                    continue
+                msg = j.get('MESSAGE')
+                if isinstance(msg, list):  # (bytes, when not UTF-8)
+                    msg = bytes(msg).decode(errors='replace')
+                if msg:
+                    q.put((source, int(j.get('__REALTIME_TIMESTAMP', 0)) / 1e6 or time.time(), msg))
+            p.wait()
+        except OSError as e:
+            print(f'radio-mqtt: {argv[0]}: {e}', file=sys.stderr, flush=True)
+        time.sleep(5)  # (journalctl gone: again)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], epilog='See contrib/radio-mqtt.md.')
+    ap.add_argument('--broker', default='localhost', help='HOST[:PORT] (default localhost:1883)')
+    ap.add_argument('--prefix', help='topics under this (default ka9q/<this host>)')
+    ap.add_argument('--radiod', default='radiod@fobos-uhf', help="radiod's systemd unit (system)")
+    ap.add_argument('--tone-survey', default='freqs-tone-survey', help="tone-survey's systemd unit (user); '' for none")
+    ap.add_argument('--uls', default='~/.local/share/fcc-uls/uls.db', help="fcc-uls's database: callsigns' licensees")
+    ap.add_argument('--print', action='store_true', help='print the messages too')
+    a = ap.parse_args(argv)
+    host, _, port = a.broker.partition(':')
+    prefix = (a.prefix or f'ka9q/{socket.gethostname()}').rstrip('/')
+    mqtt = Mqtt(host, int(port or 1883), f'radio-mqtt-{socket.gethostname()}-{os.getpid()}', f'{prefix}/status',
+                os.environ.get('MQTT_USERNAME'), os.environ.get('MQTT_PASSWORD'))
+    uls = Path(os.path.expanduser(a.uls))
+    db = sqlite3.connect(f'file:{uls}?mode=ro', uri=True, check_same_thread=False) if uls.exists() else None
+
+    def emit(kind, payload):
+        text = json.dumps(payload, separators=(',', ':'))
+        if a.print:
+            print(f'{prefix}/{kind} {text}', flush=True)
+        mqtt.publish(f'{prefix}/{kind}', text)
+
+    q = queue.Queue()
+    sources = [(['journalctl', '-f', '-n', '0', '-o', 'json', '-u', a.radiod], 'radiod')]
+    if a.tone_survey:
+        sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey], 'tone-survey'))
+    for cmd, name in sources:
+        threading.Thread(target=follow, args=(cmd, name, q), daemon=True).start()
+    calls = Calls(emit)
+    mqtt.publish(f'{prefix}/status', 'online', retain=True)
+    while True:
+        try:
+            source, t, msg = q.get(timeout=1)
+            if source == 'radiod':
+                radiod_line(msg, t, calls, emit)
+            else:
+                tone_line(msg, t, emit, db)
+        except queue.Empty:
+            pass
+        calls.sweep(time.time())
+        mqtt.ping()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

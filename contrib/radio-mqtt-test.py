@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Tests for radio-mqtt: radiod's and tone-survey's lines (as logged here)
+into messages, calls' starts and ends, and the MQTT client against a small
+broker that decodes what it's sent. Run: python3 contrib/radio-mqtt-test.py"""
+# SPDX-License-Identifier: GPL-3.0-or-later
+import importlib.util
+import socket
+import sqlite3
+import sys
+import threading
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+loader = SourceFileLoader('radio_mqtt', str(HERE / 'radio-mqtt'))
+spec = importlib.util.spec_from_loader('radio_mqtt', loader)
+rm = importlib.util.module_from_spec(spec)
+loader.exec_module(rm)
+
+failures = 0
+
+
+def check(ok, what):
+    global failures
+    if not ok:
+        failures += 1
+    print(('ok   ' if ok else 'FAIL ') + what)
+
+
+out = []
+emit = lambda kind, p: out.append((kind, p))
+calls = rm.Calls(emit)
+
+
+def feed(lines, t0=1000.0, step=1.0):
+    for i, line in enumerate(lines):
+        rm.radiod_line(line, t0 + i * step, calls, emit)
+
+
+# A followed NXDN call, a second a line, then the lane quiet
+feed(['nxdn 454550 NXDN grant TG 77 from 720 on ch 2',
+      'nxdn 454550 NXDN voice 464.7125 MHz TG 77 src 741 syncs=21 frames=22 voice=44 muted=0 errors=0.3% offset=-921.1 Hz',
+      'nxdn 454550 NXDN voice 464.7125 MHz TG 77 src 741 syncs=41 frames=42 voice=88 muted=0 errors=0.3% offset=-921.1 Hz',
+      'nxdn 454550 NXDN voice 464.7125 MHz TG 77 src 741 syncs=61 frames=62 voice=132 muted=0 errors=0.3% offset=-921.1 Hz'])
+calls.sweep(1003.0 + rm.CALL_GAP + 0.1)
+kinds = [k for k, _ in out]
+check(kinds == ['grant', 'call', 'call'], f'a followed call: its grant, start, end ({kinds})')
+g, s, e = (p for _, p in out)
+check(g == {'channel': 'nxdn 454550', 'system': 'NXDN', 'talkgroup': 77, 'source': 720, 'on': 'ch 2', 'time': 1000.0},
+      f'the NXDN grant ({g})')
+check(s['state'] == 'start' and s['talkgroup'] == 77 and s['source'] == 741 and s['frequency'] == 464.7125
+      and s['channel'] == 'nxdn 454550', f'the call start ({s})')
+check(e['state'] == 'end' and e['seconds'] == 3.0 and e['time'] == 1001.0, f'its end: 3 lines, 3 s, its start time ({e})')
+
+# P25, DMR (Connect Plus, Capacity Plus) and LTR grants
+out.clear()
+feed(['p25 424362 P25 grant TG 218 from 1007286 on 423.9375 MHz',
+      'p25 424362 P25 grant TG 5 on 424.0000 MHz encrypted EMERGENCY',
+      'dmr 424712 DMR grant TG 509301 src 5093004 LCN 4 slot 2',
+      'dmr 461350 DMR grant TG 101 src 0 LCN 2 slot 1',
+      'ltr 424488 LTR grant TG 3001 on repeater 3'])
+gr = [p for k, p in out if k == 'grant']
+check(len(gr) == 5, f'five grants ({len(gr)})')
+check(gr[0]['talkgroup'] == 218 and gr[0]['source'] == 1007286 and gr[0]['on'] == '423.9375 MHz', 'P25')
+check(gr[1].get('encrypted') and gr[1].get('emergency') and gr[1]['source'] is None, 'P25 encrypted, emergency, no source')
+check(gr[2]['channel_number'] == 4 and gr[2]['slot'] == 2 and gr[2]['source'] == 5093004, 'DMR Connect Plus: LCN, slot')
+check(gr[3]['source'] is None and gr[3]['channel_number'] == 2, 'DMR Capacity Plus: no source (0)')
+check(gr[4]['on'] == 'repeater 3' and gr[4]['talkgroup'] == 3001, 'LTR')
+
+# A conventional DMR channel: a call in its status lines, then nothing on
+out.clear()
+feed(['dmr 428725 DMR samples=1 symbols=1 syncs=1 bursts=1 voice=1 muted=0 slot=1 cc=10 src=5114059 dst=TG 9 errors=0.0% offset=+1.0 Hz lc=0 lc_bad=0 data=-',
+      'dmr 428725 DMR samples=2 symbols=2 syncs=2 bursts=2 voice=2 muted=0 slot=1 cc=10 src=5114059 dst=TG 9 errors=0.0% offset=+1.0 Hz lc=0 lc_bad=0 data=-',
+      'dmr 428725 DMR samples=3 symbols=3 syncs=3 bursts=3 voice=3 muted=0 slot=0 cc=10 src=- dst=- errors=0.0% offset=+1.0 Hz lc=0 lc_bad=0 data=-'], t0=2000)
+check([(k, p['state']) for k, p in out] == [('call', 'start'), ('call', 'end')], f'conventional DMR: start, end ({out})')
+check(out and out[0][1]['talkgroup'] == 9 and out[0][1]['slot'] == 1 and out[0][1]['frequency'] == 428.725,
+      'its talkgroup, slot, frequency from the channel name')
+check(out and out[1][1]['seconds'] == 2.0, 'ended by the line saying nothing is on')
+
+# A talkgroup changing on a lane: the first call ends, the next starts
+out.clear()
+feed(['dmr 424712 DMR voice 424.5750 MHz TG 500123 src 5001046 syncs=82 frames=171 voice=208 muted=5 errors=2.8% offset=-40.9 Hz',
+      'dmr 424712 DMR voice 424.5750 MHz TG 500999 src 5001046 syncs=82 frames=171 voice=208 muted=5 errors=2.8% offset=-40.9 Hz'], t0=3000)
+check([(p['state'], p['talkgroup']) for _, p in out] == [('start', 500123), ('end', 500123), ('start', 500999)],
+      f'a new talkgroup on a lane: end, start ({[(p["state"], p["talkgroup"]) for _, p in out]})')
+calls.sweep(9999)
+
+# LTR and Capacity Plus notes; status lines that are none of these: nothing
+out.clear()
+feed(['ltr 424488 LTR samples=1 words=520/1993 repeater=3 area=0 voice=4219 TG=3001 offset=-948.5 Hz',
+      'ltr 424488 LTR samples=2 words=526/2008 repeater=3 area=0 voice=4269 TG=- offset=-865.6 Hz',
+      'dmr 461350 Capacity Plus rest channel LSN 3 (LCN 2 slot 1)',
+      'dmr 461350 Capacity Plus private voice or data to radio 6005 LCN 2 slot 2',
+      'p25 460100 P25 samples=133757760 symbols=13369868 syncs=8502 frames=8606 LDU1=4064 LDU2=3816 voice=70911 encrypted=9 NAC=a32 BCH=0 TSBK=0/0 offset=-14.0 Hz',
+      'fftwf_import_system_wisdom() failed'], t0=4000)
+check([k for k, _ in out] == ['call', 'call', 'event', 'event'], f'LTR call; Capacity Plus events; the rest nothing ({[k for k, _ in out]})')
+check(out[2][1]['text'] == 'Capacity Plus rest channel LSN 3 (LCN 2 slot 1)' and out[2][1]['channel'] == 'dmr 461350', 'the event')
+
+# tone-survey's lines, a callsign named from the license database
+db = sqlite3.connect(':memory:')
+db.execute('CREATE TABLE license(usi, call, service, status, expires, name, city, state, amateur)')
+db.execute("INSERT INTO license VALUES(1, 'KNEN375', 'PW', 'A', '', 'NYS CORRECTIONS', 'ALBANY', 'NY', 0)")
+out.clear()
+for line in ['455.0000 MHz  unit MDC 2A5C', '455.0000 MHz  EMERGENCY from MDC 0815',
+             '453.9750 MHz  ID KNEN375 ("E KNEN375")', '463.7250 MHz  ID WPKI731 ("EKI731 WPKI731")',
+             '460.5250 MHz  8.8 s  voice', '455.0000 MHz  5.4 s  100.0 PL']:
+    rm.tone_line(line, 5000.0, emit, db)
+check([k for k, _ in out] == ['unit', 'emergency', 'callsign', 'callsign', 'transmission', 'transmission'],
+      f'tone-survey: unit, emergency, callsigns, transmissions ({[k for k, _ in out]})')
+check(out[0][1] == {'frequency': 455.0, 'id': 'MDC 2A5C', 'time': 5000.0}, 'the unit')
+check(out[2][1]['licensee'] == {'name': 'Nys Corrections', 'city': 'Albany', 'state': 'NY'}, 'a callsign with its licensee')
+check('licensee' not in out[3][1], 'one not in the database: none')
+check(out[5][1]['heard'] == '100.0 PL' and out[5][1]['seconds'] == 5.4, 'a transmission')
+
+# The MQTT client against a small broker: CONNECT (will, user), PUBLISH, its reconnection
+received = []
+
+
+def broker(sock, n_conns):
+    for _ in range(n_conns):
+        c, _ = sock.accept()
+        buf = b''
+        with c:
+            while True:
+                data = c.recv(4096)
+                if not data:
+                    break
+                buf += data
+                while len(buf) >= 2:
+                    # (lengths under 128 here)
+                    kind, ln = buf[0], buf[1]
+                    if len(buf) < 2 + ln:
+                        break
+                    body, buf = buf[2:2 + ln], buf[2 + ln:]
+                    if kind == 0x10:
+                        received.append(('connect', body))
+                        c.sendall(b'\x20\x02\x00\x00')
+                    elif kind & 0xf0 == 0x30:
+                        tl = int.from_bytes(body[:2], 'big')
+                        received.append(('publish', kind & 1, body[2:2 + tl].decode(), body[2 + tl:].decode()))
+                        if body[2 + tl:] == b'close':
+                            c.close()
+                            buf = b''
+                            break
+                if c.fileno() == -1:
+                    break
+
+
+srv = socket.socket()
+srv.bind(('127.0.0.1', 0))
+srv.listen(2)
+port = srv.getsockname()[1]
+th = threading.Thread(target=broker, args=(srv, 2), daemon=True)
+th.start()
+m = rm.Mqtt('127.0.0.1', port, 'test', 'ka9q/t/status', 'user', 'pw')
+check(m.publish('ka9q/t/call', '{"a":1}'), 'published')
+m.publish('ka9q/t/x', 'close')       # (the broker drops the connection after this one)
+import time as _t
+_t.sleep(0.2)
+check(m.publish('ka9q/t/grant', '{"b":2}'), 'published again after the broker closed: reconnected')
+_t.sleep(0.3)
+pubs = [r for r in received if r[0] == 'publish']
+conns = [r for r in received if r[0] == 'connect']
+check(len(conns) == 2, f'connected twice ({len(conns)})')
+c0 = conns[0][1]
+check(b'MQTT' in c0 and b'ka9q/t/status' in c0 and b'offline' in c0 and b'user' in c0 and b'pw' in c0
+      and c0[7] == 0x02 | 0x04 | 0x20 | 0x80 | 0x40, 'CONNECT: its will (offline, retained), user, password')
+check(('publish', 1, 'ka9q/t/status', 'online') in pubs, 'status online, retained, on connecting')
+check(('publish', 0, 'ka9q/t/call', '{"a":1}') in pubs and ('publish', 0, 'ka9q/t/grant', '{"b":2}') in pubs,
+      'the messages, not retained')
+bad = rm.Mqtt('127.0.0.1', 1, 'test', 'ka9q/t/status')
+check(bad.publish('ka9q/t/x', 'y') is False, 'no broker: False, no exception')
+
+print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
+sys.exit(1 if failures else 0)

@@ -76,10 +76,12 @@ for DMR, D-STAR and YSF.
     talkgroups). multimon-ng on a radiod FM channel, as rtl433-feed does.
 12. [ ] **APRS positions** (144.390): `aprs`/`aprsfeed` exist; feed their
     positions into monitor's locator display with D-STAR's and YSF's.
-13. [ ] **Reporting to other systems** (MQTT, perhaps others): calls,
-    positions, alerts and receiver state as messages. Probably a wrapper
-    reading radiod's status stream (as monitor and pcmrecord do) rather
-    than code in radiod. (rtl_433's readings already go to MQTT: see 23.)
+13. [x] **Reporting to other systems** (MQTT): contrib/radio-mqtt
+    (radio-mqtt.md): radiod's and tone-survey's logs into MQTT messages:
+    calls (start, end), grants, transmissions, radios' IDs, emergencies,
+    callsigns, events; Home Assistant automations on them (watchlist
+    alerts, 10, are those). Not yet: conventional P25 calls (not in
+    radiod's log), positions (YSF, APRS), receiver state.
 14. [x] **CW IDs and the FCC's licenses**: decode the Morse IDs repeaters and
     many Part 90 stations send (each 10-15 minutes) on the audit's channels,
     and look the callsigns up in a local copy of the FCC's ULS downloads

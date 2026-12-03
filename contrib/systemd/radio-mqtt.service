@@ -1,0 +1,20 @@
+# radio-mqtt: what the receiver hears (calls, grants, radios' IDs, callsigns,
+# emergencies) as MQTT messages, from radiod's and tone-survey's logs. A user
+# service (contrib/radio-mqtt.md):
+#   cp radio-mqtt.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now radio-mqtt
+# The broker (--broker HOST[:PORT]) and radiod's unit to suit. With a broker
+# that has passwords, its user and password in a file only you can read:
+#   printf 'MQTT_USERNAME=radio\nMQTT_PASSWORD=SECRET\n' > ~/.config/radio-mqtt.env && chmod 600 ~/.config/radio-mqtt.env
+[Unit]
+Description=radio-mqtt: what the receiver hears, as MQTT messages
+After=network-online.target
+
+[Service]
+EnvironmentFile=-%h/.config/radio-mqtt.env
+ExecStart=/usr/bin/python3 %h/ka9q-radio/contrib/radio-mqtt --broker localhost --radiod radiod@fobos-uhf
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
