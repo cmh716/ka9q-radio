@@ -18,7 +18,8 @@
 # pcmrecord passes it on raw, and rtl_433 reads it from standard input
 # (cs16). Each decoded message is a line of JSON in ~/rtl433.json, its
 # time in UTC; rtl_433's own options can be added in RTL433_OPTIONS (eg
-# "-F mqtt://localhost" too, or "-R 40 -R 41" for only those decoders).
+# "-R 40 -R 41" for only those decoders; not "-F mqtt": rtl_433's MQTT
+# doesn't work reading from stdin, so radio-mqtt publishes this file's readings).
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 group=${1:-ism433.local}

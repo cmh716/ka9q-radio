@@ -45,6 +45,19 @@ or, without a broker, what it would publish:
 ~/ka9q-radio/contrib/radio-mqtt --print --broker 127.0.0.1:1 2>/dev/null
 ```
 
+## rtl_433's readings
+
+rtl_433's own MQTT output doesn't work when it reads samples from standard
+input, as rtl433-feed has it (contrib/rtl433.md, "MQTT"). So radio-mqtt
+follows rtl433-feed's JSON log (`--rtl433`, by default `~/rtl433.json` if
+it's there; `--rtl433 ''` for none) and publishes each reading in
+rtl_433's own MQTT layout, under `rtl_433/<host>/`: `events` (the reading's
+JSON), `devices[/type][/model][/subtype][/channel][/id]/<field>` (each
+value, formatted as rtl_433 formats it) and `states` (rtl_433's own
+lines). rtl_433's Home Assistant helper (rtl_433_mqtt_hass.py) works with
+them unchanged. Only readings from after radio-mqtt starts are published,
+and the file is followed across rtl433-rotate's daily rotation.
+
 ## Setting up
 
 1. A broker. If Home Assistant runs its Mosquitto add-on, use that one: give

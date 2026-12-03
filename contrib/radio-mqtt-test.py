@@ -355,5 +355,60 @@ for i in range(12):          # (a message every 0.1 s: never idle)
 check(pinged, 'steady traffic: a ping sent all the same')
 check(m7.sock is not first7, 'its answer missing past the deadline: found while sending, the connection made again')
 
+# rtl_433's readings in its own MQTT layout (output_mqtt.c, 23.11)
+line = ('{"time" : "2026-12-03 04:30:34", "model" : "Acurite-606TX", "id" : 63, "battery_ok" : 1, '
+        '"temperature_C" : 5.300, "mic" : "CHECKSUM", "mod" : "ASK", "freq" : 433.941, "rssi" : -8.573, '
+        '"snr" : 14.927, "noise" : -23.500}\n')
+msgs = rm.rtl433_messages(line, 'rtl_433/uhf')
+check(msgs[0] == ('rtl_433/uhf/events', line.strip()), 'events: the line itself')
+d = dict(msgs[1:])
+base = 'rtl_433/uhf/devices/Acurite-606TX/63'
+check(set(d) == {f'{base}/{k}' for k in ('time', 'id', 'battery_ok', 'temperature_C', 'mic', 'mod', 'freq', 'rssi', 'snr', 'noise')},
+      f'devices/model/id/<field>, every field but model ({sorted(d)})')
+check(d[f'{base}/temperature_C'] == '5.3' and d[f'{base}/freq'] == '433.941' and d[f'{base}/id'] == '63'
+      and d[f'{base}/battery_ok'] == '1' and d[f'{base}/time'] == '2026-12-03 04:30:34',
+      'values as rtl_433 prints them: 5.3, 433.941, ints, strings')
+check(d[f'{base}/rssi'] == '-8.573' and d[f'{base}/noise'] == '-23.5', "negatives by %g, as rtl_433's (-8.573, -23.5)")
+check([rm.rtl433_value(v) for v in (0.0, 1.0, 20.25, 12345678.0, 0.00005, 100.123456)] == ['0', '1.0', '20.25', '1.23457e+07', '5e-05', '100.12346'],
+      'formatting: 0 by %g, a whole number keeps .0, big and small by %g, 5 decimals')
+two = ('{"time" : "t", "model" : "Acurite-5n1", "subtype" : 56, "channel" : "B", "id" : 1169, "type" : "TPMS", '
+       '"rows" : [{"len" : 4, "data" : "ab"}], "pressure" : {"kPa" : 230.0}}')
+d2 = dict(rm.rtl433_messages(two, 'rtl_433/uhf')[1:])
+b2 = 'rtl_433/uhf/devices/TPMS/Acurite-5n1/56/B/1169'
+check(f'{b2}/channel' in d2 and f'{b2}/id' in d2 and f'{b2}/subtype' not in d2 and f'{b2}/type' not in d2,
+      'type, model, subtype, channel, id in the topic in that order; channel and id also as fields')
+check(d2.get(f'{b2}/rows/0/len') == '4' and d2.get(f'{b2}/rows/0/data') == 'ab' and d2.get(f'{b2}/pressure/kPa') == '230.0',
+      'arrays /0, nested objects deeper')
+d3 = dict(rm.rtl433_messages('{"model" : "Some/Thing #1", "id" : 5}', 'rtl_433/uhf')[1:])
+check(list(d3) == ['rtl_433/uhf/devices/Some_Thing__1/5/id'], f'a model sanitized into the topic ({list(d3)})')
+check(rm.rtl433_messages('{"time" : "t", "frames" : 3}', 'rtl_433/uhf') == [('rtl_433/uhf/states', '{"time" : "t", "frames" : 3}')],
+      'no model: states')
+check(rm.rtl433_messages('not json', 'rtl_433/uhf') == [], 'not JSON: nothing')
+
+# The file followed: new lines only, a half-written line whole, across a rotation
+import os as _os, queue as _q, tempfile as _tf
+tdir = Path(_tf.mkdtemp())
+log = tdir / 'rtl433.json'
+log.write_text('{"old" : 1}\n')
+fq = _q.Queue()
+threading.Thread(target=rm.follow_file, args=(log, 'rtl433', fq, 0.05), daemon=True).start()
+_t.sleep(0.2)
+with open(log, 'a') as f:
+    f.write('{"a" : 1}\n{"b" : ')
+    f.flush()
+    _t.sleep(0.2)
+    f.write('2}\n')
+_t.sleep(0.2)
+_os.rename(log, tdir / 'rtl433-old.json')      # (rotated: moved aside, rtl_433 still writing the old one a moment)
+with open(tdir / 'rtl433-old.json', 'a') as f:
+    f.write('{"c" : 3}\n')
+_t.sleep(0.2)
+log.write_text('{"d" : 4}\n')                   # (the new one)
+_t.sleep(0.4)
+got = []
+while not fq.empty():
+    got.append(fq.get()[2].strip())
+check(got == ['{"a" : 1}', '{"b" : 2}', '{"c" : 3}', '{"d" : 4}'], f'followed: new only, whole lines, the old to its end, the new from its start ({got})')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

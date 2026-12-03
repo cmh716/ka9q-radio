@@ -20,6 +20,11 @@ publishes, as JSON, under a prefix (ka9q/<host>/ by default):
   status       "online" (retained), "offline" when the bridge goes (the
                broker sends it, as its last will)
 
+and rtl_433's readings (rtl433-feed's JSON log, --rtl433), in rtl_433's own
+MQTT layout under rtl_433/<host>/ (events, devices/..., states), which its
+Home Assistant helper expects: rtl_433's own MQTT output doesn't work
+reading samples from stdin, as rtl433-feed has it.
+
 Home Assistant (or Node-RED, or anything) acts on them: an automation
 triggered by an MQTT topic, eg ka9q/uhf/emergency, or ka9q/uhf/call with
 a template on the payload's talkgroup. See contrib/radio-mqtt.md.
@@ -436,6 +441,124 @@ def tone_line(line, now, emit, db):
                               'heard': m.group(3), 'time': round(now, 1)})
 
 
+# --- rtl_433's readings (its JSON log), in its own MQTT layout ---
+#
+# rtl_433's MQTT output doesn't work when it reads samples from stdin, as
+# rtl433-feed has it do (its MQTT connection is serviced only by the loop
+# that reads a radio: the broker closes it, unnoticed): so its readings are
+# published from its JSON log, in the very layout of its MQTT output
+# (rtl_433 23.11, output_mqtt.c), which the Home Assistant helper
+# (rtl_433_mqtt_hass.py) expects:
+#   <base>/events                      the reading's JSON, as logged
+#   <base>/devices[/type][/model][/subtype][/channel][/id]/<field>
+#                                      each field but type, model and subtype
+#                                      (nested ones deeper, arrays /0, /1...)
+#   <base>/states                      a line without a model (rtl_433's own)
+# <base> rtl_433/<host> (the host's name up to its first dot)
+
+RTL433_TOPIC_KEYS = ('type', 'model', 'subtype', 'channel', 'id')
+RTL433_SKIPPED = ('type', 'model', 'subtype')
+
+
+def rtl433_sanitize(text):
+    return re.sub(r'[^-.A-Za-z0-9]', '_', text)
+
+
+def rtl433_value(v):
+    """A value as rtl_433 prints it to MQTT: ints as they are, doubles with
+    5 decimals and the trailing zeros trimmed (one kept after the point),
+    %g for those over 1e7 or under 1e-4 (negatives among them)"""
+    if isinstance(v, bool):
+        return str(int(v))
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if v > 1e7 or v < 1e-4:
+            return '%g' % v
+        s = '%.5f' % v
+        while s.endswith('0') and s[-2] != '.':
+            s = s[:-1]
+        return s
+    return str(v)
+
+
+def rtl433_fields(topic, value, out):
+    """(topic, payload) for each field under topic, as rtl_433's printers do"""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in RTL433_SKIPPED:
+                continue
+            rtl433_fields(f'{topic}/{k}', v, out)
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            rtl433_fields(f'{topic}/{i}', v, out)
+    else:
+        out.append((topic, rtl433_value(value)))
+
+
+def rtl433_messages(line, base):
+    """One line of rtl_433's JSON log: its MQTT messages, [(topic, payload)]"""
+    line = line.strip()
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    if 'model' not in data:
+        return [(f'{base}/states', line)]
+    out = [(f'{base}/events', line)]
+    topic = f'{base}/devices'
+    for k in RTL433_TOPIC_KEYS:
+        if k not in data:
+            continue
+        v = data[k]
+        topic += '/'
+        if isinstance(v, str):
+            topic += rtl433_sanitize(v)
+        elif isinstance(v, int) and not isinstance(v, bool):
+            topic += str(v)
+        # (any other type: rtl_433 appends the slash and nothing else)
+    rtl433_fields(topic, data, out)
+    return out
+
+
+def follow_file(path, source, q, poll=0.5):
+    """A growing file's new lines, as (source, time, line), into q, from its
+    end when started; across a rotation (the file moved aside and a new one
+    begun, or cut short) the old one read to its end, then the new from its
+    start. (Read as bytes: a line half-written is read again whole)"""
+    f, ino = None, None
+    while True:
+        if f is None:
+            try:
+                f = open(path, 'rb')
+                st = os.fstat(f.fileno())
+                ino = (st.st_dev, st.st_ino)
+                f.seek(0, os.SEEK_END)   # (at start: only what comes from now)
+            except OSError:
+                f = None
+                time.sleep(poll)
+                continue
+        at = f.tell()
+        line = f.readline()
+        if line.endswith(b'\n'):
+            q.put((source, time.time(), line.decode(errors='replace')))
+            continue
+        f.seek(at)                       # (nothing, or half a line: again later)
+        try:
+            st = os.stat(path)
+            if (st.st_dev, st.st_ino) != ino or st.st_size < at:
+                f.close()
+                f = open(path, 'rb')     # (the new one, from its start)
+                st = os.fstat(f.fileno())
+                ino = (st.st_dev, st.st_ino)
+                continue
+        except OSError:
+            pass  # (moved aside, the new one not begun yet)
+        time.sleep(poll)
+
+
 # --- the journal ---
 
 def follow(argv, source, q):
@@ -466,6 +589,10 @@ def main(argv=None):
     ap.add_argument('--radiod', default='radiod@fobos-uhf', help="radiod's systemd unit (system)")
     ap.add_argument('--tone-survey', default='freqs-tone-survey', help="tone-survey's systemd unit (user); '' for none")
     ap.add_argument('--uls', default='~/.local/share/fcc-uls/uls.db', help="fcc-uls's database: callsigns' licensees")
+    ap.add_argument('--rtl433', default='~/rtl433.json',
+                    help="rtl433-feed's JSON log, its readings published in rtl_433's MQTT layout "
+                         "(default ~/rtl433.json, if it's there; '' for none)")
+    ap.add_argument('--rtl433-prefix', help='their topics under this (default rtl_433/<host>, as rtl_433 has them)')
     ap.add_argument('--print', action='store_true', help='print the messages too')
     a = ap.parse_args(argv)
     host, _, port = a.broker.partition(':')
@@ -483,18 +610,31 @@ def main(argv=None):
             print(f'{prefix}/{kind} {text}', flush=True)
         sender.put(f'{prefix}/{kind}', text)
 
+    def emit_raw(topic, text):
+        if a.print:
+            print(f'{topic} {text}', flush=True)
+        sender.put(topic, text)
+
+    rtl433_base = (a.rtl433_prefix or f'rtl_433/{socket.gethostname().split(".")[0]}').rstrip('/')
+
     q = queue.Queue(maxsize=10000)  # (full: journalctl waits, its pipe holds the rest)
     sources = [(['journalctl', '-f', '-n', '0', '-o', 'json', '-u', a.radiod], 'radiod')]
     if a.tone_survey:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey], 'tone-survey'))
     for cmd, name in sources:
         threading.Thread(target=follow, args=(cmd, name, q), daemon=True).start()
+    rtl433 = Path(os.path.expanduser(a.rtl433)) if a.rtl433 else None
+    if rtl433 is not None and (a.rtl433 != ap.get_default('rtl433') or rtl433.exists()):
+        threading.Thread(target=follow_file, args=(rtl433, 'rtl433', q), daemon=True).start()
     calls = Calls(emit)
     while True:
         try:
             source, t, msg = q.get(timeout=1)
             if source == 'radiod':
                 radiod_line(msg, t, calls, emit)
+            elif source == 'rtl433':
+                for topic, text in rtl433_messages(msg, rtl433_base):
+                    emit_raw(topic, text)
             else:
                 tone_line(msg, t, emit, db)
         except queue.Empty:
