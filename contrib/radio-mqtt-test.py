@@ -244,5 +244,72 @@ for _ in range(80):
     _t.sleep(0.1)
 check(got and b'ka9q/t/status' in got[0] and b'online' in got[0], 'a broker up later: connected by the timer, online, no message needed')
 
+# Order kept through a failure: a message that couldn't be sent goes first
+class Flaky:
+    def __init__(self):
+        self.sock, self.sent, self.fail = object(), [], 1
+
+    def connect_now(self):
+        return True
+
+    def publish(self, topic, payload):
+        if self.fail:
+            self.fail -= 1
+            return False
+        self.sent.append(payload)
+        return True
+
+    def ping(self):
+        pass
+
+
+fl = Flaky()
+snd = rm.Sender(fl)
+snd.wait = 0.05
+snd.put('t', 'start')
+snd.put('t', 'end')
+for _ in range(50):
+    if len(fl.sent) == 2:
+        break
+    _t.sleep(0.05)
+check(fl.sent == ['start', 'end'], f'a failed send kept first: start before end ({fl.sent})')
+
+# The pause from the failure: a slow refusal doesn't use it up
+class Slow(Flaky):
+    def __init__(self):
+        super().__init__()
+        self.sock = None
+
+    def connect_now(self):
+        _t.sleep(0.3)
+        return False
+
+
+sl = rm.Sender.__new__(rm.Sender)
+sl.mqtt, sl.wait, sl.next_try = Slow(), 1.0, 0.0
+sl.connected()
+check(sl.next_try - _t.monotonic() > 0.9, 'the next try a full pause after the slow attempt failed')
+
+# A connection the broker closed, or one whose pings go unanswered: dropped on the idle tick
+s5 = socket.socket()
+s5.bind(('127.0.0.1', 0))
+s5.listen(2)
+def quiet_broker(sock):
+    c, _ = sock.accept()
+    c.recv(4096)
+    c.sendall(b'\x20\x02\x00\x00')
+    _t.sleep(3)      # (answers nothing more: no PINGRESP)
+    c.close()
+threading.Thread(target=quiet_broker, args=(s5,), daemon=True).start()
+m5 = rm.Mqtt('127.0.0.1', s5.getsockname()[1], 'test', 'ka9q/t/status', keepalive=1)
+m5.ping_deadline = 0.5
+check(m5.connect_now(), 'connected to a broker that will go quiet')
+_t.sleep(0.6)
+m5.ping()            # (a PINGREQ: due after half the keepalive)
+check(m5.sock is not None and m5.ping_sent is not None, 'idle: a ping sent')
+_t.sleep(0.7)
+m5.ping()            # (unanswered past its deadline)
+check(m5.sock is None, 'a ping unanswered past its deadline: the connection dropped, to be made again')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
