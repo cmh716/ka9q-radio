@@ -270,9 +270,13 @@ static void load_results(void){
   FILE *fp = fopen(Results_path,"r");
   if(fp == NULL)
     return; // (a first run)
-  char line[4096];
+  // (whole rows, however long: a frequency with its 64 radio IDs and the
+  // rest runs past any fixed line, and a row cut through a quoted field
+  // would lose its radios at the next save)
+  char *line = NULL;
+  size_t line_size = 0;
   int loaded = 0;
-  while(fgets(line,sizeof line,fp) != NULL && Nfreqs < MAX_FREQS){
+  while(getline(&line,&line_size,fp) != -1 && Nfreqs < MAX_FREQS){
     char *field[9];
     int n = 0;
     for(char *p = line; n < 9 && p != NULL; n++){
@@ -418,6 +422,7 @@ static void load_results(void){
       loaded++;
     }
   }
+  free(line);
   fclose(fp);
   if(loaded > 0)
     fprintf(stderr,"%s: %d frequencies' results from %s, added to\n",App_path,loaded,Results_path);
