@@ -716,6 +716,7 @@ int demod_dv(void *arg){
   int telemetry_samples = 0;
   uint64_t logged_activity = UINT64_MAX; // (the first second always logged)
   int quiet_seconds = 0;
+  char logged_shown[512] = ""; // what the last line logged showed: the mode, slot, call, source, FM
   struct dv_agc agc = { .level_db = DV_AGC_TARGET_DB, .gain = 1.0f };
   bool const analog = is_auto && chan->dv.analog;
   static struct dv_fm fm_zero; // large: not on the stack
@@ -886,14 +887,21 @@ int demod_dv(void *arg){
 	chan->p25.have_nac = true;
       }
       // A channel's line every second while anything moves (a sync, a frame,
-      // voice, a control message: trunk-map reads the talkgroups), an idle
-      // one's every DV_IDLE_LOG_SECONDS: a line a second from every digital
-      // channel is more than journald keeps
+      // voice, a control message: trunk-map reads the talkgroups) and at
+      // once when what it shows changes (the mode playing, the call, FM
+      // taking over a mixed channel: a decoder can clear a call on losing
+      // the signal without a counter moving), an idle one's every
+      // DV_IDLE_LOG_SECONDS: a line a second from every digital channel is
+      // more than journald keeps
       bool log_now = false;
       if(Verbose > 0){
 	uint64_t const activity = stats.syncs + stats.frames + stats.voice_decoded + stats.tsbks;
-	if(activity != logged_activity || ++quiet_seconds >= DV_IDLE_LOG_SECONDS){
+	char shown[sizeof logged_shown];
+	snprintf(shown,sizeof shown,"%d|%d|%s|%s|%s|%s|%d",(int)stats.active_mode,stats.active_slot,
+		 stats.src_call,stats.dst_call,stats.talker_alias,chan->dv.source,fm_playing);
+	if(activity != logged_activity || strcmp(shown,logged_shown) != 0 || ++quiet_seconds >= DV_IDLE_LOG_SECONDS){
 	  logged_activity = activity;
+	  strlcpy(logged_shown,shown,sizeof logged_shown);
 	  quiet_seconds = 0;
 	  log_now = true;
 	}
