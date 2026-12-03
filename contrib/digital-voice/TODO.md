@@ -122,12 +122,13 @@ for DMR, D-STAR and YSF.
     4 still unknown). Following written (dmr-channels, follow = yes on
     mode = dmr): checked in follow-test, not yet live. Capacity Plus
     (2026-12-02): its channel status (FID 0x10, opcode 0x3E,
-    dmr_capplus.h) read: the rest channel, group calls as grants, private
-    calls; heard from Cleveland Hill (461.350, cc 14: TG 100/101, radios
-    4004, 6001, 6005, 6008) and Seneca Nation (453.2875, cc 8: rest LCN 3;
+    dmr_capplus.h) read: the rest channel (a logical slot), group calls
+    as grants, private voice or data; heard from Cleveland Hill (461.350,
+    cc 14: rest LSN 3 or 4, LCN 2, itself; TG 100/101, radios 4004, 6001,
+    6005, 6008) and Seneca Nation (453.2875, cc 8: rest LSN 3, LCN 2;
     its other listed frequencies silent: the voice repeaters elsewhere,
     trunk-map to find). Not yet live: following a moving rest channel
-    (control-channels), the second status fragment, the neighbour (0x3B)
+    (control-channels), continuation fragments (skipped), the neighbour (0x3B)
     and private-call (0x3D) blocks. (The casinos aren't Capacity Plus:
     NXDN Type-C, 55-business-trunked.conf.)
 22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with

@@ -564,8 +564,11 @@ naming itself and the calls on each logical slot (LSN: LSN 2n-1 is
 LCN n's timeslot 1, 2n its timeslot 2). radiod turns a group call in it
 into a grant, as Connect Plus's ("grant TG 101 src 0 LCN 2 slot 1": the
 status names no source, and talkgroups only to 255), and logs the rest
-channel when it moves ("Capacity Plus rest channel LCN 4") and private
-calls ("Capacity Plus private call radio 6005 LCN 2 slot 2"). Following is
+channel, a logical slot, when it moves ("Capacity Plus rest channel LSN 3
+(LCN 2 slot 1)") and private voice or data, by its destination radio
+("Capacity Plus private voice or data to radio 6005 LCN 2 slot 2"; slots
+1-8 only). A status too long for one block continues in the next; those
+continuations aren't read. Following is
 set up as for Connect Plus, with every repeater in **control-channels**
 (the follower moves to whichever is the rest channel when the one it's on
 goes quiet) and in **dmr-channels**:

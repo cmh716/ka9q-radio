@@ -587,13 +587,14 @@ private:
   void capacity_plus_status(uint8_t const *b)
   {
     capplus_status const st = capplus_parse(b);
-    if (event_callback_ == nullptr)
-      return;
-    if (st.rest != 0 && st.rest != capplus_rest_) {
-      capplus_rest_ = st.rest;
+    if (event_callback_ == nullptr || !st.valid)
+      return;         // (a continuation fragment: not read)
+    if (st.rest_lsn != 0 && st.rest_lsn != capplus_rest_) {
+      capplus_rest_ = st.rest_lsn;
       dv_event e{};
       e.type = DV_EVENT_NOTE;
-      std::snprintf(e.text, sizeof e.text, "Capacity Plus rest channel LCN %d", st.rest);
+      std::snprintf(e.text, sizeof e.text, "Capacity Plus rest channel LSN %d (LCN %d slot %d)", st.rest_lsn,
+                    st.rest_lcn, st.rest_slot + 1);
       event_callback_(event_user_, &e);
     }
     for (int k = 0; k < st.ncalls; k++) {
@@ -610,7 +611,8 @@ private:
         continue;
       dv_event e{};
       e.type = DV_EVENT_NOTE;
-      std::snprintf(e.text, sizeof e.text, "Capacity Plus private call radio %u LCN %d slot %d", c.id, c.lcn, c.slot + 1);
+      std::snprintf(e.text, sizeof e.text, "Capacity Plus private voice or data to radio %u LCN %d slot %d", c.id, c.lcn,
+                    c.slot + 1);
       event_callback_(event_user_, &e);
     }
   }
@@ -962,7 +964,7 @@ private:
   };
   grant_seen grants_seen_[16][2];
   grant_seen private_seen_[16][2];             // a Capacity Plus slot's private call (its radio in source)
-  int capplus_rest_ = 0;                       // the rest channel last announced (Capacity Plus)
+  int capplus_rest_ = 0;                       // the rest channel last announced, a logical slot (Capacity Plus)
   static constexpr uint64_t kGrantRepeat = 4800 * 3; // 3 s
 };
 
