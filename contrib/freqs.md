@@ -151,13 +151,17 @@ freqs radios --min 5    # only channels with 5 or more heard
           DTMF: *32 x3, *3 x3, *28 x3, *8 x1, *328 x1
 ```
 
-A fleet is a run of IDs close together (MDC: decimal-looking IDs within
-100 of each other, hex ones within 0x100; FleetSync: its fleet number), as
-agencies number their radios in blocks. What to make of it:
+Each group is a run of IDs close together (MDC: within 0x100 of each other,
+compared as the hex numbers they are, so 4999 and 49A0, 7 apart, are neighbours;
+FleetSync: its fleet number). Agencies often number their radios in blocks,
+so a group is likely one fleet, but it's an estimate: one agency's radios
+can span several groups, and two agencies' can sit side by side. What to
+make of it:
 
-- **One fleet** on a channel: one user. **Two or more**, far apart: likely
-  two agencies sharing it, which also explains a channel heard with two
-  tones (a tone Change proposal to reject, or a second listing to add).
+- **One group** on a channel: likely one user. **Groups far apart**: worth a
+  look, perhaps two agencies sharing it, which would also explain a channel
+  heard with two tones (a tone Change proposal to reject, or a second
+  listing to add). Confirm with the tones or the talk itself before acting.
 - **ID ranges name users**: RadioReference and agencies' own pages list some
   departments' MDC blocks; a block heard on a channel you don't know says
   whose it is.
@@ -170,7 +174,8 @@ agencies number their radios in blocks. What to make of it:
 
 The counts are since tone-survey's results began (`~/tone-survey.csv`), and
 only for the channels the audit listens to; "last" is when the channel was
-last heard, not each radio.
+last heard, not each radio. tone-survey keeps up to 64 IDs a frequency:
+past that, new ones are left out, and the report says "at least".
 
 MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
 fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does. A radio that sent an MDC

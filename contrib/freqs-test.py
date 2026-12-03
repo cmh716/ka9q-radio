@@ -693,12 +693,23 @@ check(r is not None and r['name'] == 'Off the air' and r['emergencies'] == {'MDC
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
     freqs.radios(s, 456.0)
-check('Off the air' in out.getvalue() and 'EMERGENCY: MDC 0815 x1' in out.getvalue() and '2 radios' in out.getvalue(),
+check('Off the air' in out.getvalue() and 'EMERGENCY: MDC 0815 x1' in out.getvalue() and '2 radio IDs' in out.getvalue(),
       'the printed report: name, radios, emergency')
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
     freqs.radios(s, 999.0)
 check(out.getvalue().startswith('No radio IDs heard yet on 999.0000'), 'nothing there: said so')
+
+# MDC IDs compared as hex: 4999 and 49A0 neighbours; a capped count says "at least"
+g2 = [label for label, _ in freqs.fleets(freqs.parse_counts('MDC 4999 x1; MDC 49A0 x1; MDC 9999 x1'))]
+check('MDC 4999-49A0' in g2 and 'MDC 9999' in g2, f'4999 and 49A0 (7 apart in hex) one group, one base for both ({g2})')
+many = '; '.join(f'MDC {0x1000 + i:04X} x1' for i in range(freqs.TONE_SURVEY_MAX_UNITS))
+with open(tones, 'a', newline='') as f:
+    csv.writer(f).writerow(['457.50000', '1', '', '', 'none', 'none x1'] + [''] * (len(_hdr) - 8) + [many, ''])
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.radios(s, 457.5)
+check('at least 64 radio IDs' in out.getvalue() and 'keeps 64' in out.getvalue(), f'at the cap: "at least" ({out.getvalue()[:90]})')
 
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

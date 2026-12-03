@@ -1340,7 +1340,8 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
 
 # --- the radios heard on each channel ---
 
-MDC_GAP_DEC, MDC_GAP_HEX = 100, 0x100   # IDs this close or closer: one fleet
+MDC_GAP = 0x100     # MDC IDs this close or closer (as the hex numbers they are): grouped
+TONE_SURVEY_MAX_UNITS = 64   # tone-survey keeps this many IDs a frequency (MAX_UNITS): more are left out
 
 
 def parse_counts(text):
@@ -1354,19 +1355,18 @@ def parse_counts(text):
 
 
 def fleets(units):
-    """The radios heard, grouped: MDC IDs into runs of close numbers (agencies
-    number their radios in blocks: decimal-looking IDs within 100, hex ones
-    within 0x100, apart), FleetSync by its fleet, DTMF codes on their own
-    (often control codes, not radios). [(label, [(id, count)])], the
+    """The radios heard, grouped: MDC IDs into runs of close numbers, compared
+    as the hex numbers they are (4999 and 49A0 are 7 apart), within
+    MDC_GAP: an estimate of a fleet (agencies often number their radios in
+    blocks, but not always); FleetSync by its fleet; DTMF codes on their
+    own (often control codes, not radios). [(label, [(id, count)])], the
     busiest group first"""
     groups = []
-    mdc_dec, mdc_hex, fs, dtmf, other = [], [], {}, [], []
+    mdc, fs, dtmf, other = [], {}, [], []
     for ident, n in units.items():
         kind, _, rest = ident.partition(' ')
-        if kind == 'MDC' and rest.isdigit():
-            mdc_dec.append((int(rest), rest, n))
-        elif kind == 'MDC' and re.fullmatch(r'[0-9A-F]{1,4}', rest):
-            mdc_hex.append((int(rest, 16), rest, n))
+        if kind == 'MDC' and re.fullmatch(r'[0-9A-F]{1,4}', rest):
+            mdc.append((int(rest, 16), rest, n))
         elif kind == 'FleetSync':
             m = re.fullmatch(r'(II )?(?:(\d+)-)?(\d+)', rest)
             fleet = (f'FleetSync {m.group(1) or ""}fleet {m.group(2)}'.replace('  ', ' ') if m and m.group(2)
@@ -1376,15 +1376,14 @@ def fleets(units):
             dtmf.append((rest, n))
         else:
             other.append((ident, n))
-    for ids, gap in ((mdc_dec, MDC_GAP_DEC), (mdc_hex, MDC_GAP_HEX)):
-        run = []
-        for value, text, n in sorted(ids):
-            if run and value - run[-1][0] > gap:
-                groups.append(run)
-                run = []
-            run.append((value, text, n))
-        if run:
+    run = []
+    for value, text, n in sorted(mdc):
+        if run and value - run[-1][0] > MDC_GAP:
             groups.append(run)
+            run = []
+        run.append((value, text, n))
+    if run:
+        groups.append(run)
     out = []
     for run in groups:
         if not run:
@@ -1440,12 +1439,16 @@ def radios(s, frequency=None, min_heard=1):
         shown += 1
         nradios = sum(1 for k in r['units'] if not k.startswith('DTMF'))
         heard = sum(r['units'].values())
-        what = (f'{nradios} radio{"s" if nradios != 1 else ""}' if nradios else 'DTMF only') + f', {heard} heard'
+        # (tone-survey keeps a frequency's first TONE_SURVEY_MAX_UNITS IDs:
+        # at that, more were likely heard and left out)
+        full = len(r['units']) >= TONE_SURVEY_MAX_UNITS
+        what = ((f'{"at least " if full else ""}{nradios} radio ID{"s" if nradios != 1 else ""}' if nradios else 'DTMF only')
+                + f', {heard} heard' + (' (tone-survey keeps 64 a frequency)' if full else ''))
         print(f"{r['mhz']:.4f}  {r['name']}  ({what}; last {r['last'] or '?'})")
         for label, ids in r['groups']:
             n = len(ids)
             body = ', '.join(f'{i} x{c}' for i, c in ids[:10]) + (f', and {n - 10} more' if n > 10 else '')
-            count = '' if label == 'DTMF' else f' ({n} radio{"s" if n != 1 else ""})'
+            count = '' if label == 'DTMF' else f' ({n} ID{"s" if n != 1 else ""})'
             print(f'          {label}{count}: {body}')
         if r['emergencies']:
             print('          EMERGENCY: ' + ', '.join(f'{i} x{c}' for i, c in r['emergencies'].items()))

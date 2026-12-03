@@ -147,6 +147,7 @@ static struct stream_info *info(struct sockaddr_storage const *sender,uint32_t s
 // --- per frequency: what was heard ---
 #define MAX_FREQS 1024
 #define MAX_KINDS 16
+#define MAX_UNITS 64   // radios' IDs kept per frequency (more are left out: freqs radios says "at least")
 struct freqstat {
   double freq;
   int transmissions;
@@ -157,7 +158,7 @@ struct freqstat {
   int nids;             // callsigns heard in Morse (the station's ID), with how often
   struct { char call[16]; int count; } ids[8];
   int nunits;           // radios' own IDs (MDC-1200, FleetSync, DTMF), with how often
-  struct { char id[32]; int count; bool legacy; } units[16];  // (legacy: merged from an old emergency entry, at reload)
+  struct { char id[32]; int count; bool legacy; } units[MAX_UNITS];  // (legacy: merged from an old emergency entry, at reload)
   int nemerg;           // of them, those that sent an emergency (MDC), with how often
   struct { char id[32]; int count; } emerg[8];
 };
@@ -477,7 +478,7 @@ static void write_results(void){
       snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->ids[k].call,f->ids[k].count);
       strlcat(ids,item,sizeof ids);
     }
-    char units[1024] = "";
+    char units[MAX_UNITS * 48] = "";
     for(int k = 0; k < f->nunits; k++){
       char item[64];
       snprintf(item,sizeof item,"%s%s x%d",k ? "; " : "",f->units[k].id,f->units[k].count);
