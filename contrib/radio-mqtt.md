@@ -49,8 +49,8 @@ or, without a broker, what it would publish:
 
 rtl_433's own MQTT output doesn't work when it reads samples from standard
 input, as rtl433-feed has it (contrib/rtl433.md, "MQTT"). So radio-mqtt
-follows rtl433-feed's JSON log (`--rtl433`, by default `~/rtl433.json` if
-it's there; `--rtl433 ''` for none) and publishes each reading in
+follows rtl433-feed's JSON log (`--rtl433`, by default `~/rtl433.json`,
+waited for if it isn't there yet; `--rtl433 ''` for none) and publishes each reading in
 rtl_433's own MQTT layout, under `rtl_433/<host>/`: `events` (the reading's
 JSON), `devices[/type][/model][/subtype][/channel][/id]/<field>` (each
 value, formatted as rtl_433 formats it) and `states` (rtl_433's own

@@ -410,5 +410,45 @@ while not fq.empty():
     got.append(fq.get()[2].strip())
 check(got == ['{"a" : 1}', '{"b" : 2}', '{"c" : 3}', '{"d" : 4}'], f'followed: new only, whole lines, the old to its end, the new from its start ({got})')
 
+# The follower started before the file exists: waits for it
+late = tdir / 'later.json'
+lq = _q.Queue()
+threading.Thread(target=rm.follow_file, args=(late, 'rtl433', lq, 0.05), daemon=True).start()
+_t.sleep(0.2)
+late.write_text('')            # (begun empty, as rtl_433 opens it)
+_t.sleep(0.2)
+with open(late, 'a') as f:
+    f.write('{"e" : 5}\n')
+_t.sleep(0.3)
+check(not lq.empty() and lq.get()[2].strip() == '{"e" : 5}', 'started before the file: its lines when it comes')
+
+# A rotation whose new file can't be opened yet: the follower lives on and picks it up after
+rot = tdir / 'rot.json'
+rot.write_text('')
+rq = _q.Queue()
+real_open = rm.open if hasattr(rm, 'open') else open
+fails = {'n': 0}
+import builtins as _b
+def flaky_open(path, *args, **kw):
+    if str(path) == str(rot) and fails['n'] > 0:
+        fails['n'] -= 1
+        raise OSError('busy')
+    return _b.open(path, *args, **kw)
+rm.open = flaky_open
+threading.Thread(target=rm.follow_file, args=(rot, 'rtl433', rq, 0.05), daemon=True).start()
+_t.sleep(0.2)
+_os.rename(rot, tdir / 'rot-old.json')
+rot.write_text('')
+fails['n'] = 3                  # (the new one fails to open three times)
+_t.sleep(0.4)
+with open(rot, 'a') as f:
+    f.write('{"f" : 6}\n')
+_t.sleep(0.4)
+del rm.open
+got = []
+while not rq.empty():
+    got.append(rq.get()[2].strip())
+check(got == ['{"f" : 6}'], f'a failed reopen: the follower lives on, the new file read after ({got})')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

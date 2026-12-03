@@ -549,8 +549,12 @@ def follow_file(path, source, q, poll=0.5):
         try:
             st = os.stat(path)
             if (st.st_dev, st.st_ino) != ino or st.st_size < at:
+                # (the new one, from its start: opened before the old is let
+                # go, so that a failure, another rotation in between, leaves
+                # the old one to read and the next try to come)
+                new = open(path, 'rb')
                 f.close()
-                f = open(path, 'rb')     # (the new one, from its start)
+                f = new
                 st = os.fstat(f.fileno())
                 ino = (st.st_dev, st.st_ino)
                 continue
@@ -591,7 +595,7 @@ def main(argv=None):
     ap.add_argument('--uls', default='~/.local/share/fcc-uls/uls.db', help="fcc-uls's database: callsigns' licensees")
     ap.add_argument('--rtl433', default='~/rtl433.json',
                     help="rtl433-feed's JSON log, its readings published in rtl_433's MQTT layout "
-                         "(default ~/rtl433.json, if it's there; '' for none)")
+                         "(default ~/rtl433.json, waited for if it isn't there yet; '' for none)")
     ap.add_argument('--rtl433-prefix', help='their topics under this (default rtl_433/<host>, as rtl_433 has them)')
     ap.add_argument('--print', action='store_true', help='print the messages too')
     a = ap.parse_args(argv)
@@ -624,7 +628,9 @@ def main(argv=None):
     for cmd, name in sources:
         threading.Thread(target=follow, args=(cmd, name, q), daemon=True).start()
     rtl433 = Path(os.path.expanduser(a.rtl433)) if a.rtl433 else None
-    if rtl433 is not None and (a.rtl433 != ap.get_default('rtl433') or rtl433.exists()):
+    if rtl433 is not None:
+        # (whether it's there yet or not: it waits for the file, eg the bridge
+        # started before rtl433-feed, or during a rotation)
         threading.Thread(target=follow_file, args=(rtl433, 'rtl433', q), daemon=True).start()
     calls = Calls(emit)
     while True:
