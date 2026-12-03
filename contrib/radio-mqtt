@@ -78,6 +78,7 @@ class Mqtt:
         self.lock = threading.Lock()
         self.last_sent = 0.0
         self.ping_sent = None   # when a PINGREQ went unanswered so far (any reply from the broker answers it)
+        self.last_ping = 0.0    # when the last PINGREQ went (or the connection was made): pings on their own clock
         self.ping_deadline = 15.0
 
     def _connect(self):
@@ -103,7 +104,7 @@ class Mqtt:
             sock.close()
             raise ConnectionError(f'the broker refused the connection (code {ack[3] if len(ack) >= 4 else "?"})')
         self.sock = sock
-        self.last_sent = time.monotonic()
+        self.last_sent = self.last_ping = time.monotonic()
         self.ping_sent = None
         self._publish('status', self.status_topic, 'online', retain=True)
 
@@ -135,12 +136,27 @@ class Mqtt:
             return False
         return self.ping_sent is None or time.monotonic() - self.ping_sent <= self.ping_deadline
 
+    def _ping_if_due(self):
+        """A PINGREQ every half keepalive whatever else is sent: with QoS 0
+        nothing else is answered, so steady traffic would otherwise never
+        find out that a connection had gone half-open (writes just buffer)"""
+        now = time.monotonic()
+        if self.ping_sent is None and now - self.last_ping >= self.keepalive / 2:
+            self.sock.sendall(b'\xc0\x00')
+            self.last_sent = self.last_ping = self.ping_sent = now
+
     def publish(self, topic, payload, retain=False):
         """Sent, connecting first if need be; False if the broker can't be reached (the message is lost)"""
         with self.lock:
             if self.sock is not None and not self._healthy():
                 self.sock.close()
                 self.sock = None
+            if self.sock is not None:
+                try:
+                    self._ping_if_due()
+                except OSError:
+                    self.sock.close()
+                    self.sock = None
             for attempt in range(2):
                 try:
                     if self.sock is None:
@@ -185,11 +201,8 @@ class Mqtt:
                 self.sock.close()
                 self.sock = None
                 return
-            if self.ping_sent is not None or now - self.last_sent < self.keepalive / 2:
-                return
             try:
-                self.sock.sendall(b'\xc0\x00')
-                self.last_sent = self.ping_sent = now
+                self._ping_if_due()
             except OSError:
                 self.sock.close()
                 self.sock = None

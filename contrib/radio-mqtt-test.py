@@ -332,5 +332,28 @@ first = m6.sock
 _t.sleep(0.4)          # (the ping unanswered past its deadline; no idle tick since)
 check(m6.publish('ka9q/t/call', 'x') and m6.sock is not first, 'sending: an overdue ping found, the connection made again')
 
+# Steady traffic: pings sent all the same, and a half-open connection found
+s7 = socket.socket()
+s7.bind(('127.0.0.1', 0))
+s7.listen(2)
+def silent_after_connack(sock):
+    for _ in range(2):
+        c, _ = sock.accept()
+        c.recv(4096)
+        c.sendall(b'\x20\x02\x00\x00')
+        conns6.append(c)    # (kept open, answering nothing: half-open as far as the client can tell)
+threading.Thread(target=silent_after_connack, args=(s7,), daemon=True).start()
+m7 = rm.Mqtt('127.0.0.1', s7.getsockname()[1], 'test', 'ka9q/t/status', keepalive=1)
+m7.ping_deadline = 0.4
+m7.connect_now()
+first7 = m7.sock
+pinged = False
+for i in range(12):          # (a message every 0.1 s: never idle)
+    m7.publish('ka9q/t/call', str(i))
+    pinged = pinged or m7.ping_sent is not None
+    _t.sleep(0.1)
+check(pinged, 'steady traffic: a ping sent all the same')
+check(m7.sock is not first7, 'its answer missing past the deadline: found while sending, the connection made again')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
