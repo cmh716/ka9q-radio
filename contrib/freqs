@@ -6,6 +6,7 @@
   freqs config [--write]  what the radiod config would change; --write writes it
   freqs status          what's running, how much evidence there is, what's waiting
   freqs rotate          the activity log cut to its last 3 days (the rest archived): weekly
+  freqs radios [MHz]    the radios heard on each channel (MDC-1200, FleetSync, DTMF), by fleet
 
 The evidence: activity's log (every transmission the receiver hears) and
 tone-survey's results (the tone or digital mode of each), both running all
@@ -1337,6 +1338,122 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
             print(f'{p}: older than {keep_weeks} weeks, deleted')
 
 
+# --- the radios heard on each channel ---
+
+MDC_GAP_DEC, MDC_GAP_HEX = 100, 0x100   # IDs this close or closer: one fleet
+
+
+def parse_counts(text):
+    """'MDC 4579 x4; DTMF 77 x1' -> {'MDC 4579': 4, 'DTMF 77': 1}"""
+    out = {}
+    for item in filter(None, (text or '').split('; ')):
+        ident, _, n = item.rpartition(' x')
+        if ident and n.isdigit():
+            out[ident] = out.get(ident, 0) + int(n)
+    return out
+
+
+def fleets(units):
+    """The radios heard, grouped: MDC IDs into runs of close numbers (agencies
+    number their radios in blocks: decimal-looking IDs within 100, hex ones
+    within 0x100, apart), FleetSync by its fleet, DTMF codes on their own
+    (often control codes, not radios). [(label, [(id, count)])], the
+    busiest group first"""
+    groups = []
+    mdc_dec, mdc_hex, fs, dtmf, other = [], [], {}, [], []
+    for ident, n in units.items():
+        kind, _, rest = ident.partition(' ')
+        if kind == 'MDC' and rest.isdigit():
+            mdc_dec.append((int(rest), rest, n))
+        elif kind == 'MDC' and re.fullmatch(r'[0-9A-F]{1,4}', rest):
+            mdc_hex.append((int(rest, 16), rest, n))
+        elif kind == 'FleetSync':
+            m = re.fullmatch(r'(II )?(?:(\d+)-)?(\d+)', rest)
+            fleet = (f'FleetSync {m.group(1) or ""}fleet {m.group(2)}'.replace('  ', ' ') if m and m.group(2)
+                     else f'FleetSync {m.group(1) or ""}'.strip() if m else 'FleetSync')
+            fs.setdefault(fleet, []).append((m.group(3) if m else rest, n))
+        elif kind == 'DTMF':
+            dtmf.append((rest, n))
+        else:
+            other.append((ident, n))
+    for ids, gap in ((mdc_dec, MDC_GAP_DEC), (mdc_hex, MDC_GAP_HEX)):
+        run = []
+        for value, text, n in sorted(ids):
+            if run and value - run[-1][0] > gap:
+                groups.append(run)
+                run = []
+            run.append((value, text, n))
+        if run:
+            groups.append(run)
+    out = []
+    for run in groups:
+        if not run:
+            continue
+        lo, hi = run[0][1], run[-1][1]
+        label = f'MDC {lo}' if lo == hi else f'MDC {lo}-{hi}'
+        out.append((label, sorted(((t, n) for _, t, n in run), key=lambda x: -x[1])))
+    for fleet, ids in fs.items():
+        out.append((fleet, sorted(ids, key=lambda x: -x[1])))
+    if dtmf:
+        out.append(('DTMF', sorted(dtmf, key=lambda x: -x[1])))
+    if other:
+        out.append(('other', sorted(other, key=lambda x: -x[1])))
+    out.sort(key=lambda g: (g[0] == 'DTMF', -sum(n for _, n in g[1])))
+    return out
+
+
+def radios_report(s):
+    """Each frequency tone-survey heard radios' IDs on, with the catalog's
+    channel there (if any): [{'mhz', 'name', 'last', 'units', 'emergencies',
+    'groups'}], by frequency"""
+    if not s['tones'].exists():
+        return []
+    master = catalog.read_csv(s['catalog'] / 'master.csv') if (s['catalog'] / 'master.csv').exists() else []
+    out = []
+    with open(s['tones'], newline='') as f:
+        for r in csv.DictReader(f):
+            units = parse_counts(r.get('units'))
+            if not units:
+                continue
+            try:
+                mhz = float(r['frequency_mhz'])
+            except (KeyError, ValueError):
+                continue
+            names = [m.get('Name', '') for m in master
+                     if m.get('RX MHz') and abs(float(m['RX MHz']) - mhz) * 1e6 <= 1000]
+            out.append({'mhz': mhz, 'name': ', '.join(dict.fromkeys(n for n in names if n)) or '(not in the catalog)',
+                        'last': r.get('last', ''), 'units': units,
+                        'emergencies': parse_counts(r.get('emergencies')), 'groups': fleets(units)})
+    out.sort(key=lambda x: x['mhz'])
+    return out
+
+
+def radios(s, frequency=None, min_heard=1):
+    """The report, printed"""
+    rows = radios_report(s)
+    if frequency is not None:
+        rows = [r for r in rows if abs(r['mhz'] - frequency) * 1e6 <= 1000]
+    shown = 0
+    for r in rows:
+        if sum(r['units'].values()) < min_heard:
+            continue
+        shown += 1
+        nradios = sum(1 for k in r['units'] if not k.startswith('DTMF'))
+        heard = sum(r['units'].values())
+        what = (f'{nradios} radio{"s" if nradios != 1 else ""}' if nradios else 'DTMF only') + f', {heard} heard'
+        print(f"{r['mhz']:.4f}  {r['name']}  ({what}; last {r['last'] or '?'})")
+        for label, ids in r['groups']:
+            n = len(ids)
+            body = ', '.join(f'{i} x{c}' for i, c in ids[:10]) + (f', and {n - 10} more' if n > 10 else '')
+            count = '' if label == 'DTMF' else f' ({n} radio{"s" if n != 1 else ""})'
+            print(f'          {label}{count}: {body}')
+        if r['emergencies']:
+            print('          EMERGENCY: ' + ', '.join(f'{i} x{c}' for i, c in r['emergencies'].items()))
+    if not shown:
+        print('No radio IDs heard yet' + (f' on {frequency:.4f} MHz' if frequency is not None else '')
+              + f" (tone-survey's units column, {s['tones']}).")
+
+
 # --- status ---
 
 def status(s):
@@ -1367,6 +1484,9 @@ def main(argv=None):
     c = sub.add_parser('config', help='what the radiod config would change; --write writes it')
     c.add_argument('--write', action='store_true')
     sub.add_parser('status', help="what's running, how much evidence, what's waiting")
+    rd = sub.add_parser('radios', help='the radios heard on each channel (MDC-1200, FleetSync, DTMF), grouped into fleets')
+    rd.add_argument('mhz', nargs='?', type=float, help='only this frequency')
+    rd.add_argument('--min', type=int, default=1, help='only channels with radios heard this often (default 1)')
     r = sub.add_parser('rotate', help='the activity log cut to its last days, the rest archived (freqs-rotate.timer)')
     r.add_argument('--keep-days', type=float, default=3, help='days kept in the log (default 3)')
     r.add_argument('--keep-weeks', type=float, default=4, help='archives kept this long (default 4)')
@@ -1379,6 +1499,8 @@ def main(argv=None):
             apply(s)
         elif args.command == 'config':
             config(s, args.write)
+        elif args.command == 'radios':
+            radios(s, args.mhz, args.min)
         elif args.command == 'rotate':
             rotate(s, args.keep_days, args.keep_weeks)
         else:

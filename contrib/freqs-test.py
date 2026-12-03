@@ -668,5 +668,37 @@ check(props[0]['Why'] == 'heard; radios: MDC 2A5C x3, FleetSync 114-1058 x1' and
       "the radios heard on a proposal's frequency in its Why; none elsewhere")
 check(freqs.read_ids(tones, 'units').get(468000000) == {'MDC 2A5C': 3, 'FleetSync 114-1058': 1}, 'the units column read')
 
+# freqs radios: fleets by ID range, the catalog's names, emergencies
+g = dict((label, ids) for label, ids in freqs.fleets(freqs.parse_counts(
+    'MDC 3234 x1; MDC 3248 x2; MDC 3251 x1; MDC 4579 x4; MDC 4692 x2; MDC 8A24 x1; MDC 8A70 x1; MDC 2A26 x1; '
+    'FleetSync 143-1009 x6; FleetSync 143-1029 x6; FleetSync II 150-2001 x1; DTMF *3 x3; MDC 9999 x5')))
+check(g['MDC 3234-3251'] == [('3248', 2), ('3234', 1), ('3251', 1)] and 'MDC 4579' in g and 'MDC 4692' in g
+      and list(g)[0] == 'FleetSync fleet 143', f'MDC decimal IDs within 100 a fleet (4579, 4692: 113 apart, two); the busiest first ({list(g)})')
+check('MDC 8A24-8A70' in g and 'MDC 2A26' in g, 'hex IDs grouped by 0x100')
+check(g.get('FleetSync fleet 143') == [('1009', 6), ('1029', 6)] and 'FleetSync II fleet 150' in g, 'FleetSync by fleet')
+check(list(g)[-1] == 'DTMF' and g['DTMF'] == [('*3', 3)], 'DTMF apart, last')
+_rows = list(csv.reader(open(tones, newline='')))
+_hdr = _rows[0] + [c for c in ('units', 'emergencies') if c not in _rows[0]]
+with open(tones, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(_hdr)
+    for r0 in _rows[1:]:
+        w.writerow(r0 + [''] * (len(_hdr) - len(r0)))
+    w.writerow(['456.00000', '3', '', '2026-12-03 10:00:00Z', 'none', 'none x3'] + [''] * (len(_hdr) - 8)
+               + ['MDC 0815 x2; MDC 0820 x1', 'MDC 0815 x1'])
+rep = freqs.radios_report(s)
+r = next((x for x in rep if abs(x['mhz'] - 456.0) < 1e-6), None)
+check(r is not None and r['name'] == 'Off the air' and r['emergencies'] == {'MDC 0815': 1}
+      and r['groups'][0][0] == 'MDC 0815-0820', f"the catalog's name, fleets, emergencies ({r})")
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.radios(s, 456.0)
+check('Off the air' in out.getvalue() and 'EMERGENCY: MDC 0815 x1' in out.getvalue() and '2 radios' in out.getvalue(),
+      'the printed report: name, radios, emergency')
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.radios(s, 999.0)
+check(out.getvalue().startswith('No radio IDs heard yet on 999.0000'), 'nothing there: said so')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

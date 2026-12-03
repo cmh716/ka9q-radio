@@ -135,11 +135,42 @@ tone-survey reads them and keeps them with the frequency, with counts (its
 `units` column: `MDC 2A5C x12; FleetSync 114-1058 x6`). In `freqs review`,
 a proposal's Why ends with the radios heard on its frequency (`radios: MDC
 2A5C x12, ...`): several fleets or ID ranges on one channel are several
-users sharing it. To see them all:
+users sharing it. To see them, channel by channel, grouped into fleets:
 
 ```sh
-python3 -c 'import csv,os; [print(r["frequency_mhz"], r["units"], r.get("emergencies") or "") for r in csv.DictReader(open(os.path.expanduser("~/tone-survey.csv"))) if r.get("units")]'
+freqs radios            # every channel with radios heard
+freqs radios 424.225    # one channel
+freqs radios --min 5    # only channels with 5 or more heard
 ```
+
+```
+424.2250  BFD Ch1 Disp  (16 radios, 23 heard; last 2026-12-03 13:09:27Z)
+          MDC 4579-4692 (4 radios): 4579 x4, 4692 x2, 4664 x1, 4686 x1
+          MDC 3234-3251 (6 radios): 3248 x2, 3234 x1, 3238 x1, ...
+424.9250  Nothing But Cyclical Noise  (DTMF only, 11 heard; ...)
+          DTMF: *32 x3, *3 x3, *28 x3, *8 x1, *328 x1
+```
+
+A fleet is a run of IDs close together (MDC: decimal-looking IDs within
+100 of each other, hex ones within 0x100; FleetSync: its fleet number), as
+agencies number their radios in blocks. What to make of it:
+
+- **One fleet** on a channel: one user. **Two or more**, far apart: likely
+  two agencies sharing it, which also explains a channel heard with two
+  tones (a tone Change proposal to reject, or a second listing to add).
+- **ID ranges name users**: RadioReference and agencies' own pages list some
+  departments' MDC blocks; a block heard on a channel you don't know says
+  whose it is.
+- **DTMF** alone is usually a repeater's or a system's control codes (`*3`,
+  `*28`), not radios.
+- **A new radio** on a channel shows here; for an alert as it's heard, use
+  radio-mqtt's `ka9q/<host>/unit` messages (contrib/radio-mqtt.md).
+- **EMERGENCY** lines are a radio's emergency button (rare; usually pressed
+  by mistake, but the only place you'd see a real one).
+
+The counts are since tone-survey's results began (`~/tone-survey.csv`), and
+only for the channels the audit listens to; "last" is when the channel was
+last heard, not each radio.
 
 MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
 fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does. A radio that sent an MDC
