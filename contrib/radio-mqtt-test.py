@@ -311,5 +311,26 @@ _t.sleep(0.7)
 m5.ping()            # (unanswered past its deadline)
 check(m5.sock is None, 'a ping unanswered past its deadline: the connection dropped, to be made again')
 
+# The ping deadline checked when sending too (a busy queue never idles)
+s6 = socket.socket()
+s6.bind(('127.0.0.1', 0))
+s6.listen(2)
+conns6 = []
+def quiet_then_answer(sock):
+    for _ in range(2):
+        c, _ = sock.accept()
+        c.recv(4096)
+        c.sendall(b'\x20\x02\x00\x00')
+        conns6.append(c)
+threading.Thread(target=quiet_then_answer, args=(s6,), daemon=True).start()
+m6 = rm.Mqtt('127.0.0.1', s6.getsockname()[1], 'test', 'ka9q/t/status', keepalive=1)
+m6.ping_deadline = 0.3
+m6.connect_now()
+_t.sleep(0.6)
+m6.ping()
+first = m6.sock
+_t.sleep(0.4)          # (the ping unanswered past its deadline; no idle tick since)
+check(m6.publish('ka9q/t/call', 'x') and m6.sock is not first, 'sending: an overdue ping found, the connection made again')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

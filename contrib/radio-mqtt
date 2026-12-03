@@ -127,10 +127,18 @@ class Mqtt:
         except OSError:
             return False
 
+    def _healthy(self):
+        """Still usable: not closed by the broker, and no PINGREQ unanswered
+        past ping_deadline (checked before every send, and on idle ticks: a
+        busy queue mustn't keep a half-open connection in use)"""
+        if not self._alive():
+            return False
+        return self.ping_sent is None or time.monotonic() - self.ping_sent <= self.ping_deadline
+
     def publish(self, topic, payload, retain=False):
         """Sent, connecting first if need be; False if the broker can't be reached (the message is lost)"""
         with self.lock:
-            if self.sock is not None and not self._alive():
+            if self.sock is not None and not self._healthy():
                 self.sock.close()
                 self.sock = None
             for attempt in range(2):
@@ -150,7 +158,7 @@ class Mqtt:
     def connect_now(self):
         """Connected (or already): True; False if the broker can't be reached now"""
         with self.lock:
-            if self.sock is not None and self._alive():
+            if self.sock is not None and self._healthy():
                 return True
             if self.sock is not None:
                 self.sock.close()
@@ -173,7 +181,7 @@ class Mqtt:
             if self.sock is None:
                 return
             now = time.monotonic()
-            if not self._alive() or (self.ping_sent is not None and now - self.ping_sent > self.ping_deadline):
+            if not self._healthy():
                 self.sock.close()
                 self.sock = None
                 return
