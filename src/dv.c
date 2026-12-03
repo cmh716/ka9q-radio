@@ -32,6 +32,7 @@ static void dv_activity_names(char *out,size_t size,uint32_t mask){
 }
 
 #define DV_AUDIO_QUEUE_DEPTH 45 // 900 ms
+#define DV_IDLE_LOG_SECONDS 30   // an idle channel's status line this often, with -v (an active one's every second)
 
 // Speech level control: vocoder output level follows the talker (13 dB
 // between talkers is common) and differs between vocoders. Track the mean
@@ -713,6 +714,8 @@ int demod_dv(void *arg){
   uint64_t const audio_frame_clock = (uint64_t)DV_IQ_SAMPRATE_RADIOD * DV_PCM_SAMPLES;
   uint64_t reported_drops = 0;
   int telemetry_samples = 0;
+  uint64_t logged_activity = UINT64_MAX; // (the first second always logged)
+  int quiet_seconds = 0;
   struct dv_agc agc = { .level_db = DV_AGC_TARGET_DB, .gain = 1.0f };
   bool const analog = is_auto && chan->dv.analog;
   static struct dv_fm fm_zero; // large: not on the stack
@@ -882,7 +885,20 @@ int demod_dv(void *arg){
 	chan->p25.last_nac = stats.last_nac;
 	chan->p25.have_nac = true;
       }
+      // A channel's line every second while anything moves (a sync, a frame,
+      // voice, a control message: trunk-map reads the talkgroups), an idle
+      // one's every DV_IDLE_LOG_SECONDS: a line a second from every digital
+      // channel is more than journald keeps
+      bool log_now = false;
       if(Verbose > 0){
+	uint64_t const activity = stats.syncs + stats.frames + stats.voice_decoded + stats.tsbks;
+	if(activity != logged_activity || ++quiet_seconds >= DV_IDLE_LOG_SECONDS){
+	  logged_activity = activity;
+	  quiet_seconds = 0;
+	  log_now = true;
+	}
+      }
+      if(log_now){
 	if(is_auto){
           char framed[96],sync[96];
           dv_activity_names(framed,sizeof framed,stats.recent_frame_modes);
