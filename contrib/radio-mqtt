@@ -91,7 +91,12 @@ class Mqtt:
         var = _string('MQTT') + bytes([4, flags]) + struct.pack('!H', self.keepalive)
         body = var + payload
         sock.sendall(bytes([0x10]) + _length(len(body)) + body)
-        ack = sock.recv(4)
+        ack = b''
+        while len(ack) < 4:  # (it may come in pieces)
+            part = sock.recv(4 - len(ack))
+            if not part:
+                break
+            ack += part
         if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0:
             sock.close()
             raise ConnectionError(f'the broker refused the connection (code {ack[3] if len(ack) >= 4 else "?"})')
@@ -138,6 +143,24 @@ class Mqtt:
                         print(f'radio-mqtt: {self.host}:{self.port}: {e}', file=sys.stderr, flush=True)
             return False
 
+    def connect_now(self):
+        """Connected (or already): True; False if the broker can't be reached now"""
+        with self.lock:
+            if self.sock is not None and self._alive():
+                return True
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+            try:
+                self._connect()
+                return True
+            except OSError as e:
+                if self.sock is not None:
+                    self.sock.close()
+                self.sock = None
+                print(f'radio-mqtt: {self.host}:{self.port}: {e}', file=sys.stderr, flush=True)
+                return False
+
     def ping(self):
         """Keep the connection open (a PINGREQ when nothing was sent for half the keepalive)"""
         with self.lock:
@@ -149,6 +172,67 @@ class Mqtt:
             except OSError:
                 self.sock.close()
                 self.sock = None
+
+
+class Sender:
+    """Messages sent by a thread of their own, so a slow or absent broker
+    never holds up reading the logs: a bounded queue (the oldest dropped
+    when it's full, and counted), the connection made again on a timer with
+    a growing pause (1 s to a minute), not by the messages, and the status
+    put back online whenever it is"""
+
+    def __init__(self, mqtt, size=1000):
+        self.mqtt = mqtt
+        self.q = queue.Queue(maxsize=size)
+        self.dropped = 0
+        self.wait = 1.0
+        self.next_try = 0.0
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def put(self, topic, payload):
+        while True:
+            try:
+                self.q.put_nowait((topic, payload))
+                return
+            except queue.Full:
+                try:
+                    self.q.get_nowait()
+                    self.dropped += 1
+                except queue.Empty:
+                    pass
+
+    def connected(self):
+        now = time.monotonic()
+        if self.mqtt.sock is not None:
+            return True
+        if now < self.next_try:
+            return False
+        if self.mqtt.connect_now():
+            self.wait = 1.0
+            return True
+        self.next_try = now + self.wait
+        self.wait = min(self.wait * 2, 60.0)
+        return False
+
+    def run(self):
+        reported = 0
+        while True:
+            if not self.connected():
+                time.sleep(0.5)
+                continue
+            if self.dropped != reported:
+                print(f'radio-mqtt: {self.dropped - reported} messages dropped (the broker too slow or away)',
+                      file=sys.stderr, flush=True)
+                reported = self.dropped
+            try:
+                topic, payload = self.q.get(timeout=1)
+            except queue.Empty:
+                self.mqtt.ping()
+                continue
+            if not self.mqtt.publish(topic, payload):
+                self.put(topic, payload)  # (kept for when it's back, at the end of the queue)
+                self.next_try = time.monotonic() + self.wait
+                self.wait = min(self.wait * 2, 60.0)
 
 
 # --- radiod's lines ---
@@ -171,6 +255,15 @@ def number(text):
     return int(text) if text.isdigit() else (text if text not in ('-', '') else None)
 
 
+def destination(text):
+    """A status line's dst: ('talkgroup', n) for "TG 218", ('unit', n) for a
+    private call's "218", None for nothing on"""
+    n = number(text)
+    if n is None:
+        return None
+    return ('talkgroup' if text.startswith('TG') else 'unit'), n
+
+
 def mhz_of(name):
     """radiod's channel name for a frequency, eg 'dmr 461350' (kHz) -> 461.35; else None"""
     m = re.search(r' (\d{6,})$', name)
@@ -188,11 +281,12 @@ class Calls:
 
     def seen(self, key, now, call):
         cur = self.open.get(key)
-        if cur is not None and all(cur[k] == call[k] for k in ('talkgroup', 'source', 'frequency')):
+        if cur is not None and all(cur.get(k) == call.get(k) for k in ('talkgroup', 'unit', 'source', 'frequency')):
             cur['last'] = now
             return
         if cur is not None and cur['source'] is None and call['source'] is not None \
-                and cur['talkgroup'] == call['talkgroup'] and cur['frequency'] == call['frequency']:
+                and cur.get('talkgroup') == call.get('talkgroup') and cur.get('unit') == call.get('unit') \
+                and cur['frequency'] == call['frequency']:
             cur['source'], cur['last'] = call['source'], now  # (the talker named a second in)
             return
         self.end(key, now)
@@ -214,7 +308,9 @@ class Calls:
 
     @staticmethod
     def payload(call, state, at):
-        p = {k: call[k] for k in ('channel', 'system', 'frequency', 'talkgroup', 'source', 'slot')}
+        p = {k: call[k] for k in ('channel', 'system', 'frequency', 'talkgroup', 'source', 'slot') if k in call}
+        if call.get('unit') is not None:
+            p['unit'] = call['unit']  # (a private call: to this radio, no talkgroup)
         p.update(state=state, time=round(at if state == 'start' else call['start'], 1))
         if state == 'end':
             p['seconds'] = round(call['last'] - call['start'] + 1, 1)  # (lines a second apart: the last second counts)
@@ -241,21 +337,21 @@ def radiod_line(line, now, calls, emit):
         emit('grant', p)
     elif m := DMR_STATUS.match(line):
         name = f'{m.group(1)} {m.group(2)}'
-        slot, src, dst = int(m.group(3)), number(m.group(4)), number(m.group(5))
+        slot, src, dst = int(m.group(3)), number(m.group(4)), destination(m.group(5))
         if dst is None:
             for key in [k for k in calls.open if k[0] == 'conv' and k[1] == name]:
                 calls.idle(key, now)
         else:
             calls.seen(('conv', name, slot), now, {'channel': name, 'system': 'DMR', 'frequency': mhz_of(name),
-                                                   'talkgroup': dst, 'source': src, 'slot': slot or None})
+                                                   dst[0]: dst[1], 'source': src, 'slot': slot or None})
     elif m := NXDN_STATUS.match(line):
         name = f'{m.group(1)} {m.group(2)}'
-        src, dst = number(m.group(4)), number(m.group(5))
+        src, dst = number(m.group(4)), destination(m.group(5))
         if dst is None:
             calls.idle(('conv', name, 0), now)
         else:
             calls.seen(('conv', name, 0), now, {'channel': name, 'system': 'NXDN', 'frequency': mhz_of(name),
-                                                'talkgroup': dst, 'source': src, 'slot': None})
+                                                dst[0]: dst[1], 'source': src, 'slot': None})
     elif m := LTR_STATUS.match(line):
         name = f'{m.group(1)} {m.group(2)}'
         tg = number(m.group(5))
@@ -340,20 +436,21 @@ def main(argv=None):
     uls = Path(os.path.expanduser(a.uls))
     db = sqlite3.connect(f'file:{uls}?mode=ro', uri=True, check_same_thread=False) if uls.exists() else None
 
+    sender = Sender(mqtt)
+
     def emit(kind, payload):
         text = json.dumps(payload, separators=(',', ':'))
         if a.print:
             print(f'{prefix}/{kind} {text}', flush=True)
-        mqtt.publish(f'{prefix}/{kind}', text)
+        sender.put(f'{prefix}/{kind}', text)
 
-    q = queue.Queue()
+    q = queue.Queue(maxsize=10000)  # (full: journalctl waits, its pipe holds the rest)
     sources = [(['journalctl', '-f', '-n', '0', '-o', 'json', '-u', a.radiod], 'radiod')]
     if a.tone_survey:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey], 'tone-survey'))
     for cmd, name in sources:
         threading.Thread(target=follow, args=(cmd, name, q), daemon=True).start()
     calls = Calls(emit)
-    mqtt.publish(f'{prefix}/status', 'online', retain=True)
     while True:
         try:
             source, t, msg = q.get(timeout=1)
@@ -364,7 +461,6 @@ def main(argv=None):
         except queue.Empty:
             pass
         calls.sweep(time.time())
-        mqtt.ping()
 
 
 if __name__ == '__main__':

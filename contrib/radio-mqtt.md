@@ -6,7 +6,11 @@ grants, radios' own IDs, Morse callsigns, MDC emergencies. Home Assistant,
 Node-RED or your own scripts can then act on them: a notification for an
 emergency, a light when a talkgroup is busy, a log of who called.
 
-It speaks MQTT itself: nothing to install but a broker.
+It speaks MQTT itself: nothing to install but a broker. A slow or absent
+broker doesn't hold it up: it keeps reading, holds up to 1,000 messages
+for the broker (the oldest dropped after that, and the count logged), and
+tries the broker again on its own timer, every 1 s growing to a minute, so
+its `status` is back online as soon as the broker is, calls or not.
 
 ## Messages
 
@@ -14,7 +18,7 @@ Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
 
 | Topic | When | Fields |
 |---|---|---|
-| `call` | a call starts, and ends | `state` (start, end), `channel`, `system` (P25, NXDN, DMR, LTR), `frequency` (MHz), `talkgroup`, `source`, `slot`, `time` (its start, Unix seconds), `seconds` (at the end) |
+| `call` | a call starts, and ends | `state` (start, end), `channel`, `system` (P25, NXDN, DMR, LTR), `frequency` (MHz), `talkgroup` (a group call) or `unit` (a private call: the radio called), `source`, `slot`, `time` (its start, Unix seconds), `seconds` (at the end) |
 | `grant` | a trunked control channel grants a call | `channel`, `system`, `talkgroup` or `unit`, `source`, `on` (where), `channel_number` and `slot` (DMR), `encrypted`, `emergency` |
 | `transmission` | tone-survey has judged an audited transmission | `frequency`, `seconds`, `heard` (a tone, a digital mode, voice, carrier, noise) |
 | `unit` | a radio's own ID is heard | `frequency`, `id` (`MDC 2A5C`, `FleetSync 114-1058`, `DTMF 4712`) |
@@ -52,8 +56,7 @@ or, without a broker, what it would publish:
    can read:
 
    ```sh
-   printf 'MQTT_USERNAME=radio\nMQTT_PASSWORD=SECRET\n' > ~/.config/radio-mqtt.env
-   chmod 600 ~/.config/radio-mqtt.env
+   (umask 077; printf 'MQTT_USERNAME=radio\nMQTT_PASSWORD=SECRET\n' > ~/.config/radio-mqtt.env)
    ```
 
 3. Try it by hand (Ctrl-C to stop): `--print` shows each message as it goes.

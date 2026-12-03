@@ -172,5 +172,77 @@ check(('publish', 0, 'ka9q/t/call', '{"a":1}') in pubs and ('publish', 0, 'ka9q/
 bad = rm.Mqtt('127.0.0.1', 1, 'test', 'ka9q/t/status')
 check(bad.publish('ka9q/t/x', 'y') is False, 'no broker: False, no exception')
 
+# A conventional private call: to a unit, not a talkgroup
+out.clear()
+feed(['dmr 428725 DMR samples=1 symbols=1 syncs=1 bursts=1 voice=1 muted=0 slot=2 cc=10 src=5114059 dst=218 errors=0.0% offset=+1.0 Hz lc=0 lc_bad=0 data=-',
+      'nxdn 452625 NXDN48 samples=1 syncs=1 frames=1 voice=1 RAN=0 src=741 dst=TG 77 offset=-1.0 Hz',
+      'nxdn 452625 NXDN48 samples=2 syncs=2 frames=2 voice=2 RAN=0 src=741 dst=5 offset=-1.0 Hz'], t0=6000)
+st = [p for k, p in out if k == 'call' and p['state'] == 'start']
+check(st and st[0].get('unit') == 218 and 'talkgroup' not in st[0], f'DMR dst=218: a private call to unit 218 ({st[:1]})')
+check(len(st) == 3 and st[1].get('talkgroup') == 77 and st[2].get('unit') == 5 and 'talkgroup' not in st[2],
+      'NXDN dst=TG 77 a talkgroup; dst=5, a unit: a new call')
+calls.sweep(99999)
+
+# The CONNACK in pieces; the sender: not held up by a broker that stalls, back online with no messages
+def stalling(sock, pieces, stall):
+    c, _ = sock.accept()
+    with c:
+        c.recv(4096)
+        if stall:
+            _t.sleep(stall)
+        for p_ in pieces:
+            c.sendall(p_)
+            _t.sleep(0.05)
+        _t.sleep(1)
+
+
+s2 = socket.socket()
+s2.bind(('127.0.0.1', 0))
+s2.listen(1)
+threading.Thread(target=stalling, args=(s2, [b'\x20', b'\x02\x00', b'\x00'], 0), daemon=True).start()
+m2 = rm.Mqtt('127.0.0.1', s2.getsockname()[1], 'test', 'ka9q/t/status')
+check(m2.connect_now(), 'a CONNACK in pieces: accepted')
+
+s3 = socket.socket()
+s3.bind(('127.0.0.1', 0))
+s3.listen(1)
+threading.Thread(target=stalling, args=(s3, [b'\x20\x02\x00\x00'], 3), daemon=True).start()
+sender = rm.Sender(rm.Mqtt('127.0.0.1', s3.getsockname()[1], 'test', 'ka9q/t/status'), size=5)
+t0 = _t.monotonic()
+for i in range(20):
+    sender.put('ka9q/t/call', str(i))
+check(_t.monotonic() - t0 < 0.5, 'a broker stalling its handshake: putting 20 messages took no time')
+check(sender.q.qsize() <= 5 and sender.dropped >= 15, f'the queue bounded: {sender.q.qsize()} held, {sender.dropped} dropped')
+
+# No broker, then one: the sender connects on its own timer and says online, with no message sent
+s4 = socket.socket()
+s4.bind(('127.0.0.1', 0))
+port4 = s4.getsockname()[1]
+s4.close()     # (nothing listening yet)
+got = []
+
+
+def late_broker(port):
+    _t.sleep(1.5)
+    srv_ = socket.socket()
+    srv_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv_.bind(('127.0.0.1', port))
+    srv_.listen(1)
+    c, _ = srv_.accept()
+    with c:
+        c.recv(4096)
+        c.sendall(b'\x20\x02\x00\x00')
+        got.append(c.recv(4096))
+        _t.sleep(0.5)
+
+
+threading.Thread(target=late_broker, args=(port4,), daemon=True).start()
+rm.Sender(rm.Mqtt('127.0.0.1', port4, 'test', 'ka9q/t/status'))
+for _ in range(80):
+    if got:
+        break
+    _t.sleep(0.1)
+check(got and b'ka9q/t/status' in got[0] and b'online' in got[0], 'a broker up later: connected by the timer, online, no message needed')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
