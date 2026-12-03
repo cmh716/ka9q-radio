@@ -18,12 +18,23 @@ assert len(row) > 4096, len(row)
 open(sys.argv[1], 'w').write('frequency_mhz,transmissions,first,last,commonest,heard,ids,units,emergencies\n' + row)
 PY
 cp "$dir/r.csv" "$dir/before.csv"
+before=$(stat -c %i "$dir/r.csv")
 # (a group nobody sends to: it only loads and, stopped, writes back)
-./tone-survey -o "$dir/r.csv" 239.77.1.4 > /dev/null 2>&1 &
+./tone-survey -o "$dir/r.csv" 239.77.1.4 > "$dir/log" 2>&1 &
 pid=$!
 sleep 2
 kill $pid
-wait $pid || true
+status=0
+wait $pid || status=$?
+if [ $status -ne 0 ]; then
+  echo "FAIL tone-survey exited $status:"; cat "$dir/log"
+  echo 'tone-survey reload test FAILED'; exit 1
+fi
+# (it writes the results aside and renames them over: a new file)
+if [ "$(stat -c %i "$dir/r.csv")" = "$before" ]; then
+  echo 'FAIL the results file was not rewritten'
+  echo 'tone-survey reload test FAILED'; exit 1
+fi
 python3 - "$dir/before.csv" "$dir/r.csv" <<'PY'
 import csv, sys
 b = list(csv.DictReader(open(sys.argv[1])))[0]
