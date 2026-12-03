@@ -669,6 +669,23 @@ bool dv_follow_source(struct dv_follow const *f, int lane, char *buf, size_t len
   return true;
 }
 
+uint64_t dv_follow_activity(struct dv_follow const *f){
+  if(f == NULL)
+    return 0;
+  uint64_t sum = 0;
+  for(int i = 0; i < f->nlanes; i++){
+    struct follow_lane const * const l = &f->lanes[i];
+    // (what it plays: a retune or a new call is a change even before a frame)
+    sum = sum * 1000003u + l->cur.freq + ((uint64_t)l->cur.group << 32) + l->cur.source;
+    if(l->voice == NULL)
+      continue;
+    dv_stats st;
+    dv_get_stats(l->voice,&st);
+    sum += st.syncs + st.frames + st.voice_decoded + st.voice_muted;
+  }
+  return sum;
+}
+
 void dv_follow_print(struct dv_follow const *f){
   if(f == NULL)
     return;

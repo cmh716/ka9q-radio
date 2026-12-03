@@ -35,5 +35,8 @@ bool dv_follow_source(struct dv_follow const *f, int lane, char *buf, size_t len
 bool dv_follow_call(struct dv_follow const *f, int lane, char *dest, size_t dlen, char *src, size_t slen,
 		    double *freq, int *slot, uint64_t *generation, uint64_t *serial);
 void dv_follow_print(struct dv_follow const *f);
+// The voice lanes' activity, for the status lines' cadence: their decoders'
+// counters, and what each is tuned to (any change: a line due)
+uint64_t dv_follow_activity(struct dv_follow const *f);
 
 #endif

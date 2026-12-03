@@ -895,7 +895,10 @@ int demod_dv(void *arg){
       // more than journald keeps
       bool log_now = false;
       if(Verbose > 0){
-	uint64_t const activity = stats.syncs + stats.frames + stats.voice_decoded + stats.tsbks;
+	// (a follower's voice lanes too: a followed call goes on while its
+	// control channel may be quiet)
+	uint64_t const activity = stats.syncs + stats.frames + stats.voice_decoded + stats.tsbks
+	  + dv_follow_activity(events.follow);
 	char shown[sizeof logged_shown];
 	snprintf(shown,sizeof shown,"%d|%d|%s|%s|%s|%s|%d",(int)stats.active_mode,stats.active_slot,
 		 stats.src_call,stats.dst_call,stats.talker_alias,chan->dv.source,fm_playing);
