@@ -450,5 +450,14 @@ while not rq.empty():
     got.append(rq.get()[2].strip())
 check(got == ['{"f" : 6}'], f'a failed reopen: the follower lives on, the new file read after ({got})')
 
+# A followed LTR call's radios, from radiod
+out.clear()
+feed(['ltr 424488-2 LTR unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src -',
+      'ltr 424488 LTR unit MDC 0815 on 424.4875 MHz TG 3002 src - EMERGENCY'], t0=7000)
+check([k for k, _ in out] == ['unit', 'unit', 'emergency'], f"radiod's call units: unit, unit, emergency ({[k for k, _ in out]})")
+u0 = out[0][1]
+check(u0['id'] == 'FleetSync 114-1058' and u0['talkgroup'] == 3001 and u0['frequency'] == 451.55 and u0['system'] == 'LTR'
+      and u0['channel'] == 'ltr 424488-2' and u0['source'] is None, f'its talkgroup, frequency, channel ({u0})')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

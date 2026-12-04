@@ -592,6 +592,14 @@ blocks are logged as above.
 
 ### mode = ltr, ltr-repeaters
 
+(Radios' own IDs in analog calls: on an LTR call, followed or not, and on a
+**mixed** channel's FM, radiod reads the IDs radios send as a data burst
+at key-up or the end: MDC-1200, FleetSync and FleetSync II, DTMF. With
+**-v** each is logged at the call's end, with the call: "ltr 451550 LTR
+unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src -", " EMERGENCY" after
+an MDC emergency; contrib/radio-mqtt publishes them. A digital call's audio
+is its vocoder's, and carries no such bursts.)
+
 LTR Standard is trunked analog FM with no control channel: every repeater
 sends 300 bit/s data under the voice, saying which talkgroup's call it is
 carrying and, for the talkgroups whose home repeater it is, which repeater

@@ -228,6 +228,8 @@ struct channel {
     int call_slot;                // TDMA slot (0 or 1) of the call, -1 if none
     uint32_t call_timestamp;      // RTP timestamp where this call change takes effect in the stream
     bool call_timestamp_valid;    // (decoders: the sender gave one)
+    void *unitid;                 // the radios' own IDs (MDC-1200, FleetSync, DTMF) in an analog call's audio
+                                  // (struct unitid_detect, dv.c), allocated at a channel's first such call
   } dv;
   char preset[32];             // name of last mode preset -- DEPRECATED
   float complex *baseband;     // Output buffer of filter or filter 2 as appropriate

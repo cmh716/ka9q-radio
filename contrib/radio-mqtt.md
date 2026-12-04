@@ -21,7 +21,7 @@ Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
 | `call` | a call starts, and ends | `state` (start, end), `channel`, `system` (P25, NXDN, DMR, LTR), `frequency` (MHz), `talkgroup` (a group call) or `unit` (a private call: the radio called), `source`, `slot`, `time` (its start, Unix seconds), `seconds` (at the end) |
 | `grant` | a trunked control channel grants a call | `channel`, `system`, `talkgroup` or `unit`, `source`, `on` (where), `channel_number` and `slot` (DMR), `encrypted`, `emergency` |
 | `transmission` | tone-survey has judged an audited transmission | `frequency`, `seconds`, `heard` (a tone, a digital mode, voice, carrier, noise) |
-| `unit` | a radio's own ID is heard | `frequency`, `id` (`MDC 2A5C`, `FleetSync 114-1058`, `DTMF 4712`) |
+| `unit` | a radio's own ID is heard: on an audited channel (tone-survey), or on a followed LTR or mixed channel's FM call (radiod, at the call's end, with `channel`, `system`, `talkgroup`, `source`) | `frequency`, `id` (`MDC 2A5C`, `FleetSync 114-1058`, `DTMF 4712`) |
 | `emergency` | an MDC emergency | `frequency`, `id` |
 | `callsign` | a Morse ID is heard | `frequency`, `callsign`, `licensee` (name, city, state: with fcc-uls's database) |
 | `event` | Capacity Plus's rest channel moving and private activity, a control channel found or lost, an LTR repeater naming itself | `channel`, `text` |

@@ -291,6 +291,9 @@ GRANT = re.compile(r'^(.+?) (P25|NXDN|DMR|LTR) grant (TG|unit) (\d+)(?: (?:src|f
 DMR_STATUS = re.compile(r'^(\S+) (\d+) DMR samples=.* slot=(\d) cc=-?\d+ src=(\S+) dst=(\S+(?: \d+)?) ')
 NXDN_STATUS = re.compile(r'^(\S+) (\d+) (NXDN(?:48|96)) samples=.* src=(\S+) dst=(\S+(?: \d+)?) ')
 LTR_STATUS = re.compile(r'^(\S+) (\d+) LTR samples=.* repeater=(\d+) area=(\d+) .*TG=(\S+)')
+# A followed analog call's radios (radiod's dv.c, at the call's end):
+# "ltr 424488 LTR unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src - [EMERGENCY]"
+CALL_UNIT = re.compile(r'^(.+?) (LTR|FM) unit (.+?) on ([\d.]+) MHz TG (\S+) src (\S+)( EMERGENCY)?$')
 NOTE = re.compile(r'^(\S+ \d+) (.*(?:Capacity Plus|control channel|repeater \d+, area).*)$')
 
 
@@ -366,6 +369,12 @@ def radiod_line(line, now, calls, emit):
         calls.seen(('follow', m.group(1)), now, {
             'channel': m.group(1), 'system': m.group(2), 'frequency': float(m.group(3)),
             'talkgroup': int(m.group(4)), 'source': number(m.group(5)), 'slot': None})
+    elif m := CALL_UNIT.match(line):
+        p = {'channel': m.group(1), 'system': m.group(2), 'id': m.group(3), 'frequency': float(m.group(4)),
+             'talkgroup': number(m.group(5)), 'source': number(m.group(6)), 'time': round(now, 1)}
+        emit('unit', p)
+        if m.group(7):
+            emit('emergency', p)
     elif m := GRANT.match(line):
         p = {'channel': m.group(1), 'system': m.group(2),
              ('talkgroup' if m.group(3) == 'TG' else 'unit'): int(m.group(4)),

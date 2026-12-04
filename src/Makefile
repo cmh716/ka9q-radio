@@ -312,6 +312,7 @@ activity: activity.o libstatus.a libradio.a
 	$(CC) $(LDFLAGS) -o $@ $^ -lm -lpthread $(LDLIBS)
 
 tone-survey.o: voice-detect.h cw-detect.h unitid-detect.h
+dv.o: unitid-detect.h
 
 unitid-detect-test: unitid-detect-test.c unitid-detect.h
 	$(CC) $(CFLAGS) -o $@ unitid-detect-test.c -lm

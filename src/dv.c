@@ -18,6 +18,7 @@
 #include "sched.h"
 #include "dv.h"
 #include "dv_follow.h"
+#include "unitid-detect.h"
 
 // Activity is separate from voice ownership: idle/control bursts can identify
 // a protocol while active_mode remains unset. Never collapse ambiguous hits.
@@ -469,6 +470,53 @@ static void track_call(chan_t const *chan,struct dv_call *cur,struct dv_call con
 
 // Make a call (or none) the channel's published call: flush the audio of the
 // previous one onto the network first, then send status
+// The radios' own IDs in an analog call (LTR, FM): MDC-1200, FleetSync,
+// DTMF, as tone-survey reads them, from the audio the channel plays; logged
+// at the call's end ("LTR unit FleetSync 114-1058 on 451.5500 MHz TG 3001
+// src -"), once each.
+// A digital call's audio is its vocoder's: no bursts in it
+static bool unit_call(chan_t const *chan){
+  return strcmp(chan->dv.call_mode,"LTR") == 0 || strcmp(chan->dv.call_mode,"FM") == 0;
+}
+static void unit_feed(chan_t *chan,float const *audio,int n){
+  if(!unit_call(chan))
+    return;
+  struct unitid_detect *u = chan->dv.unitid;
+  if(u == NULL){
+    if((u = malloc(sizeof *u)) == NULL)
+      return;
+    uid_init(u,(float)DV_PCM_SAMPRATE);
+    chan->dv.unitid = u;
+  }
+  for(int i = 0; i < n; i++)
+    uid_sample(u,audio[i]);
+}
+// The call ending: its IDs logged (with -v), the detector cleared for the next
+static void unit_call_end(chan_t *chan){
+  struct unitid_detect *u = chan->dv.unitid;
+  if(u == NULL || u->n == 0)
+    return;
+  char found[256],emergencies[256];
+  uid_result(u,found,sizeof found);
+  uid_emergencies(u,emergencies,sizeof emergencies);
+  if(Verbose > 0){
+    for(char *item = found,*next; *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL)
+	*next = '\0';
+      bool const emergency = strstr(emergencies,item) != NULL;
+      fprintf(stderr,"%s %s unit %s on %.4f MHz TG %s src %s%s\n",chan->name,chan->dv.call_mode,item,
+	      chan->dv.call_freq * 1e-6,
+	      chan->dv.call_dest[0] ? chan->dv.call_dest : "-",chan->dv.call_src[0] ? chan->dv.call_src : "-",
+	      emergency ? " EMERGENCY" : "");
+      if(next == NULL)
+	break;
+      next += 2;
+    }
+  }
+  uid_init(u,(float)DV_PCM_SAMPRATE);
+}
+
 static void publish_call(chan_t *chan,struct dv_call const *call){
   if(call->id == chan->dv.call_id && strcmp(call->dest,chan->dv.call_dest) == 0
      && strcmp(call->src,chan->dv.call_src) == 0){
@@ -486,8 +534,10 @@ static void publish_call(chan_t *chan,struct dv_call const *call){
     }
     return;
   }
-  if(call->id != chan->dv.call_id)
+  if(call->id != chan->dv.call_id){
     send_output(chan,NULL,0,false); // flush: the old call's last packet goes first
+    unit_call_end(chan);            // (the old call's radios, while its IDs are still the channel's)
+  }
   strlcpy(chan->dv.call_dest,call->dest,sizeof chan->dv.call_dest);
   strlcpy(chan->dv.call_src,call->src,sizeof chan->dv.call_src);
   strlcpy(chan->dv.call_mode,call->mode,sizeof chan->dv.call_mode);
@@ -594,6 +644,7 @@ static void lane_frame(struct dv_lane_out *o){
     audio[i] = pcm[i] / 32768.0f;
   q->head = (q->head + 1) % DV_AUDIO_QUEUE_DEPTH;
   q->count--;
+  unit_feed(chan,audio,DV_PCM_SAMPLES);
   if(chan->linear.agc)
     dv_agc_frame(&o->agc,audio,DV_PCM_SAMPLES);
   float power = 0;
@@ -1050,6 +1101,7 @@ int demod_dv(void *arg){
 	audio_queue.count--;
       }
     play:;
+      unit_feed(chan,audio,DV_PCM_SAMPLES);
       if(chan->linear.agc)
 	dv_agc_frame(&agc,audio,DV_PCM_SAMPLES);
       float power = 0;
@@ -1072,6 +1124,14 @@ int demod_dv(void *arg){
   for(int i = 0; i < nlanes - 1; i++){
     struct dv_call const none = { .freq = extra[i].chan->dv.call_freq, .slot = -1 };
     publish_call(extra[i].chan,&none); // its call is over
+    free(extra[i].chan->dv.unitid);
+    extra[i].chan->dv.unitid = NULL;
+  }
+  {
+    struct dv_call const none = { .freq = chan->dv.call_freq, .slot = -1 };
+    publish_call(chan,&none);         // (its call's radios logged)
+    free(chan->dv.unitid);
+    chan->dv.unitid = NULL;
   }
   free(extra);
   // Coming back as a follower with lanes (a restart in the same mode): they
