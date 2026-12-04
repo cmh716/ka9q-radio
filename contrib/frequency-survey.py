@@ -443,7 +443,7 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
         all_spans = [x for sp in every.values() for x in sp]
         window = ((max(x[1] for x in all_spans) - min(x[0] for x in all_spans)).total_seconds()
                   if all_spans else 0)
-    intermod(out, sources, window)
+    intermod(out, sources, window, coverage)
     triage(out)
     return out
 
@@ -460,7 +460,8 @@ def spans_within(span, spans, starts, longest):
     import bisect
     i = bisect.bisect_left(starts, span[0] - longest)
     j = bisect.bisect_right(starts, span[1])
-    return [(max(x[0], span[0]), min(x[1], span[1])) for x in spans[i:j] if x[1] >= span[0] and x[0] <= span[1]]
+    # (a positive overlap: one ending as another begins shares no airtime)
+    return [(max(x[0], span[0]), min(x[1], span[1])) for x in spans[i:j] if x[1] > span[0] and x[0] < span[1]]
 
 
 def all_on(span, a, b):
@@ -470,12 +471,42 @@ def all_on(span, a, b):
     if not pa:
         return False
     for s1, e1 in spans_within(span, *b):
-        if any(s0 <= e1 and s1 <= e0 for s0, e0 in pa):
+        if any(max(s0, s1) < min(e0, e1) for s0, e0 in pa):
             return True
     return False
 
 
-def intermod(rows, sources, window_seconds):
+def airtime_within(spans, windows):
+    """Seconds of spans (sorted) within windows (sorted, not overlapping)"""
+    import bisect
+    starts = [w[0] for w in windows]
+    total = 0.0
+    for s0, e0 in spans:
+        k = max(0, bisect.bisect_right(starts, s0) - 1)
+        while k < len(windows) and windows[k][0] < e0:
+            lo, hi = max(s0, windows[k][0]), min(e0, windows[k][1])
+            if lo < hi:
+                total += (hi - lo).total_seconds()
+            k += 1
+    return total
+
+
+def watched_windows(coverage, freqs):
+    """The stretches of coverage (activity's: (start, end, lo Hz, hi Hz),
+    those from before it began included, as evidence() adds them) in which
+    every one of freqs was in view, merged and sorted"""
+    lo, hi = min(freqs), max(freqs)
+    spans = sorted((a, b) for a, b, l, h in coverage if l <= lo and hi <= h)
+    out = []
+    for a, b in spans:
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def intermod(rows, sources, window_seconds, coverage=None):
     """Unknowns that are third-order intermodulation products (2A - B: a
     strong signal A, doubled, mixing with another, B, in the receiver or a
     nearby nonlinearity; B may be weak, and the product then comes out near
@@ -483,8 +514,10 @@ def intermod(rows, sources, window_seconds):
     A one of the strongest heard (INTERMOD_SOURCES) and B any heard
     regularly; a product when A, B and it are all on at once during most of
     its transmissions (INTERMOD_SHARE), far more often than A's and B's
-    airtime would give by chance (INTERMOD_OVER_CHANCE: their duty cycles
-    over window_seconds, the time watched, the whole log's), and it is well
+    airtime would give by chance (INTERMOD_OVER_CHANCE: their duty cycles,
+    each over the same stretches, those of coverage in which all three
+    frequencies were in view; without coverage, over window_seconds, the
+    whole log's span), and it is well
     below A (INTERMOD_WEAKER_DB). (Measured here: 435.31875 = 2 x 451.9875 -
     468.65625, A at -43 dBFS, B and the product near -105, all on together
     in about two thirds of its transmissions.) sources: {Hz: (sorted spans,
@@ -504,6 +537,20 @@ def intermod(rows, sources, window_seconds):
         airtime = sum((e - s0).total_seconds() for s0, e in spans)
         info[h] = ((spans, [x[0] for x in spans], max((e - s0 for s0, e in spans), default=datetime.timedelta(0))),
                    min(1.0, airtime / window_seconds) if window_seconds > 0 else 0, sources[h][1])
+    windows_cache = {}
+
+    def chance_of(a, b, u):
+        """A's and B's duty cycles multiplied, over the stretches all three were watched"""
+        if not coverage:
+            return info[a][1] * info[b][1]
+        key = (min(a, b, u), max(a, b, u))
+        if key not in windows_cache:
+            w = watched_windows(coverage, (a, b, u))
+            windows_cache[key] = (w, sum((y - x).total_seconds() for x, y in w))
+        w, seconds = windows_cache[key]
+        if seconds <= 0:
+            return 1.0  # (never all in view: no telling it from chance)
+        return min(1.0, airtime_within(info[a][0][0], w) / seconds) * min(1.0, airtime_within(info[b][0][0], w) / seconds)
     keys = sorted(info)
     for r in rows:
         u, spans = r['_hz'], r['_spans']
@@ -520,8 +567,10 @@ def intermod(rows, sources, window_seconds):
                 if float(r['dbfs']) > sa[2] - INTERMOD_WEAKER_DB:
                     continue
                 share = sum(1 for sp in spans if all_on(sp, sa[0], sb[0])) / len(spans)
-                chance = sa[1] * sb[1]
-                if share >= INTERMOD_SHARE and share >= INTERMOD_OVER_CHANCE * chance:
+                if share < INTERMOD_SHARE:
+                    continue
+                chance = chance_of(a, b, u)
+                if share >= INTERMOD_OVER_CHANCE * chance:
                     found.append((a, b, share, chance))
         r['_flags']['intermod_all'] = found
     by_hz = {r['_hz']: r for r in rows}
@@ -537,6 +586,8 @@ def intermod(rows, sources, window_seconds):
         r['_flags']['intermod_mirror'] = bool(mirrors)
         if mirrors:
             r['_flags']['intermod_pair'] = (a, min(r['_hz'], b), max(r['_hz'], b))
+        # (every reciprocal pair, for counting: not only the one in the hint)
+        r['_flags']['intermod_pairs'] = {(c[0], min(r['_hz'], c[1]), max(r['_hz'], c[1])) for c in mirrors}
         what = (f'with {b / 1e6:.5f}, a mirror pair about {a / 1e6:.5f}: one is likely the other\'s intermod product'
                 if mirrors else f'intermod? 2 x {a / 1e6:.5f} - {b / 1e6:.5f}')
         r['hint'] = '; '.join(x for x in (r['hint'], f'{what} (all on together in {100 * share:.0f}% of its '

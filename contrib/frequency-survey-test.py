@@ -845,5 +845,24 @@ check(rx['_flags'].get('intermod_mirror') and ry['_flags'].get('intermod_mirror'
       and rx['_flags']['intermod_pair'] == ry['_flags']['intermod_pair'] == (A, X, Y),
       f"a mirror pair found from every qualifying pair, though Y has another A too ({rx['_flags'].get('intermod_pair')}, {ry['_flags'].get('intermod_pair')})")
 
+# A handing off to B, no shared airtime: not a product
+src5 = {A: (sorted(sp(1000 * k, 5) for k in range(50)), -40), B: (sorted(sp(1000 * k + 5, 5) for k in range(50)), -105)}
+r5 = row(U, us)
+survey.intermod([r5], src5, 50 * 1000)
+check(not r5['_flags'].get('intermod'), 'A ending as B begins (no shared airtime): not a product')
+# The parents' duty cycles over the stretches all three were watched: busy
+# outside the coverage, rare in it, the product still found
+cov = [(T0, T0 + D(seconds=50000), 420e6, 470e6)]       # the first half watched
+inside = [sp(1000 * k, 10) for k in range(50)]          # U, A, B together, inside
+busy_out = [sp(50000 + 100 * k, 90) for k in range(500)]  # A and B on nearly all the time, outside
+src6 = {A: (sorted(inside + busy_out), -40), B: (sorted(inside + busy_out), -105)}
+r6 = row(U, inside)
+survey.intermod([r6], src6, 100000, cov)
+check(r6['_flags'].get('intermod', (0,))[0] == A, 'parents busy outside the coverage: their duty taken where all three were watched, a product')
+narrow = [(T0, T0 + D(seconds=50000), 440e6, 460e6)]     # B (468.66) never in view
+r7 = row(U, inside)
+survey.intermod([r7], src6, 100000, narrow)
+check(not r7['_flags'].get('intermod'), 'never all three in view: no telling it from chance, not a product')
+
 print('Frequency survey tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

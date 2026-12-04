@@ -711,5 +711,11 @@ with contextlib.redirect_stdout(out):
     freqs.radios(s, 457.5)
 check('at least 64 radio IDs' in out.getvalue() and 'keeps 64' in out.getvalue(), f'at the cap: "at least" ({out.getvalue()[:90]})')
 
+# The summary counts every reciprocal pair once, not only those in the hints
+fr = [{'_flags': {'intermod': (1, 2, .9, 0), 'intermod_pairs': {(1, 10, 20), (1, 10, 30)}}},
+      {'_flags': {'intermod': (1, 3, .9, 0), 'intermod_pairs': {(1, 10, 20)}}},
+      {'_flags': {'intermod': (1, 4, .9, 0), 'intermod_pairs': {(1, 10, 30)}}}]
+check(freqs.intermod_summary(fr) == [(1, 3, 2)], f'two distinct pairs among three rows ({freqs.intermod_summary(fr)})')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

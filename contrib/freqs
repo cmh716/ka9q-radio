@@ -1057,9 +1057,8 @@ def intermod_summary(found):
         im = r['_flags'].get('intermod')
         if im:
             count[im[0]] += 1
-        pair = r['_flags'].get('intermod_pair')
-        if pair:
-            pairs[pair[0]].add(pair)
+        for pair in r['_flags'].get('intermod_pairs') or ():
+            pairs[pair[0]].add(pair)  # (every reciprocal pair, each once)
     return [(a, n, len(pairs[a])) for a, n in count.most_common()]
 
 
