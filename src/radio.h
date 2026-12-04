@@ -184,6 +184,7 @@ struct channel {
     int slot;                     // Phase 2: TDMA slot, 0 or 1
     bool follow;                  // control channel: play the calls it grants
     int voice_channels;           // voice-channels: follow this many calls at once (1-8)
+    bool capacity_plus;           // capacity-plus: a DMR Capacity Plus site (a rest channel quiet between statuses)
     int nlanes;                   // the channels the calls after the first play on: voice_channels - 1
     struct channel *lanes[7];     // (open while its demodulator runs; they have no threads of their own)
     struct channel *lane_template; // the section's settings, to make them from

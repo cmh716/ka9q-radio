@@ -596,7 +596,11 @@ private:
       std::snprintf(e.text, sizeof e.text, "Capacity Plus rest channel LSN %d (LCN %d slot %d)", st.rest_lsn,
                     st.rest_lcn, st.rest_slot + 1);
       event_callback_(event_user_, &e);
-      // ...and to a follower: where idle radios, and the system's status, now are
+    }
+    if (st.rest_lsn != 0) {
+      // To a follower, with every status (logged above only when it
+      // changes): where idle radios, and the system's status, are; one that
+      // has drifted off searching is steered back by the next
       dv_event r{};
       r.type = DV_EVENT_REST;
       r.channel = static_cast<uint16_t>(st.rest_lcn);

@@ -631,6 +631,8 @@ int main(void){
   Chan.p25.control[0] = 461350000;
   Chan.p25.control[1] = 463300000;
   Frontend.frequency = 460000000;
+  Frontend.min_IF = -5000000;                    // (both repeaters within it)
+  Frontend.max_IF = 5000000;
   Cc.wacn = 0;
   Cc.last_nac = 14;
   Cc.tsbks = 1;
@@ -665,6 +667,47 @@ int main(void){
   { dv_event e = { .type = DV_EVENT_REST, .channel = 9, .slot = 0 }; dv_follow_event(F,&e); }
   check(Tunes == 0,"Capacity Plus: a rest LCN not in dmr-channels: stays");
   dv_follow_destroy(F);
+
+  // The same announcement again, after a search took it away: steered back
+  Chan.tune.freq = 461350000;
+  Chan.p25.ncontrol = 2;
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  run(2,false);
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Chan.tune.freq == 463300000,"Capacity Plus: to the rest channel named");
+  run(50 * 95,false);                            // nothing heard there: searches back
+  check(Chan.tune.freq == 461350000,"Capacity Plus: silent there: searched back to the other");
+  Cc.tsbks++;                                    // (a status heard here, naming the same rest channel)
+  run(1,false);
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Chan.tune.freq == 463300000,"Capacity Plus: the same announcement again steers it back to the rest channel");
+  dv_follow_destroy(F);
+
+  // A listed rest channel outside the front end's coverage: not tuned to
+  Chan.tune.freq = 461350000;
+  Frontend.max_IF = 2000000;                     // (covers to 462 MHz: 463.3 outside)
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  run(2,false);
+  Tunes = 0;
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Tunes == 0 && Chan.tune.freq == 461350000,"Capacity Plus: a listed rest channel outside the front end's coverage: stays");
+  dv_follow_destroy(F);
+  Frontend.max_IF = 5000000;
+
+  // A cold start (capacity-plus) on a quiet repeater: patient from the start
+  Chan.tune.freq = 463300000;
+  Chan.p25.capacity_plus = true;
+  Cc.tsbks = 0;
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  Tunes = 0;
+  run(50 * 10,false);
+  check(Tunes == 0,"capacity-plus: started on a quiet repeater, not abandoned after 5 s");
+  run(50 * 85,false);
+  check(Tunes == 1 && Chan.tune.freq == 461350000,"capacity-plus: after 90 s, searches");
+  run(50 * 30,false);
+  check(Tunes == 1,"capacity-plus: and gives the next a minute, before any status is heard");
+  dv_follow_destroy(F);
+  Chan.p25.capacity_plus = false;
   Chan.nxdn.nchannels = 0;
   Chan.p25.ncontrol = 0;
 

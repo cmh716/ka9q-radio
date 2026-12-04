@@ -178,6 +178,7 @@ char const *Channel_keys[] = {
   "nxdn-channels",
   "ltr-repeaters",
   "dmr-channels",
+  "capacity-plus",
   "ctcss-notch",
   "analog",
   "dv-gate",
@@ -400,6 +401,9 @@ int loadpreset(chan_t *chan,dictionary const *table,char const *sname){
       cp = config_getstring(table,sname,"ltr-repeaters",NULL);
     if(cp == NULL)
       cp = config_getstring(table,sname,"dmr-channels",NULL); // Connect Plus logical channel numbers
+    // A DMR Capacity Plus site, known from the start (its first status may be
+    // a while coming: the follower searches for its rest channel patiently)
+    chan->p25.capacity_plus = config_getboolean(table,sname,"capacity-plus",chan->p25.capacity_plus);
     if(cp != NULL){
       // The system's channel plan, number:frequency, separated by spaces or commas
       chan->nxdn.nchannels = 0;

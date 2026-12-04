@@ -101,7 +101,8 @@ struct dv_follow {
   int ncontrols;
   bool searching;            // the control channel went: trying the others in turn
   uint64_t tried_at;         // when the current one was tuned
-  bool capplus;              // a Capacity Plus site (its rest channel has been named): quiet between statuses
+  bool capplus;              // a Capacity Plus site (capacity-plus, or its rest channel named): quiet between statuses
+  int rest_noted;            // the rest channel (LCN) last logged as not moved to, 0 if none
 };
 
 static bool is_nxdn(chan_t const *chan){
@@ -127,25 +128,30 @@ static void add_control(struct dv_follow *f, uint64_t hz){
     f->controls[f->ncontrols++] = hz;
 }
 
+// Whether the front end, as it is tuned now, covers hz for this channel
+// (it's never moved for a follower: other channels depend on where it is)
+static bool covered(chan_t const *chan,uint64_t hz){
+  pthread_mutex_lock(&Frontend.status_mutex);
+  double const lo = Frontend.frequency + Frontend.min_IF - chan->filter.min_IF;
+  double const hi = Frontend.frequency + Frontend.max_IF - chan->filter.max_IF;
+  pthread_mutex_unlock(&Frontend.status_mutex);
+  return (double)hz >= lo && (double)hz <= hi;
+}
+
 // Tune the control channel to the next frequency it might be on, among those
-// the front end covers as it is tuned now (never moving it: other channels
-// depend on where it is). Nothing happens if there is no other
+// the front end covers. Nothing happens if there is no other
 static void try_next_control(struct dv_follow *f){
   chan_t * const chan = f->chan;
   uint64_t const here = (uint64_t)llrint(chan->tune.freq);
   if(here == 0)
     return; // the channel is switched off
-  pthread_mutex_lock(&Frontend.status_mutex);
-  double const lo = Frontend.frequency + Frontend.min_IF - chan->filter.min_IF;
-  double const hi = Frontend.frequency + Frontend.max_IF - chan->filter.max_IF;
-  pthread_mutex_unlock(&Frontend.status_mutex);
   int at = -1;
   for(int i = 0; i < f->ncontrols; i++)
     if(f->controls[i] == here)
       at = i;
   for(int n = 1; n <= f->ncontrols; n++){
     uint64_t const hz = f->controls[(at + n) % f->ncontrols];
-    if(hz == here || (double)hz < lo || (double)hz > hi)
+    if(hz == here || !covered(chan,hz))
       continue;
     if(Verbose > 0)
       fprintf(stderr,"%s %s no control channel on %.4f MHz: trying %.4f MHz\n",chan->name,system_name(chan),here * 1e-6,hz * 1e-6);
@@ -191,6 +197,7 @@ struct dv_follow *dv_follow_create(chan_t *chan, int nlanes, chan_t *const *lane
   struct dv_follow *f = calloc(1,sizeof *f);
   if(f == NULL)
     return NULL;
+  f->capplus = is_dmr(chan) && chan->p25.capacity_plus; // (capacity-plus: patient from the start)
   f->chan = chan;
   if(nlanes < 1)
     nlanes = 1;
@@ -312,22 +319,31 @@ void dv_follow_event(struct dv_follow *f, dv_event const *event){
     f->capplus = true;
     uint64_t const hz = nxdn_channel_hz(f->chan,e->channel);
     uint64_t const here = (uint64_t)llrint(f->chan->tune.freq);
+    // (every status's, not only a change: a follower that has drifted off,
+    // searching, is steered back by the next one; its "staying" logged once
+    // a channel)
     if(hz == 0){
-      if(Verbose > 0)
+      if(Verbose > 0 && f->rest_noted != e->channel)
 	fprintf(stderr,"%s DMR Capacity Plus rest channel LCN %u isn't in dmr-channels: staying\n",f->chan->name,(unsigned)e->channel);
+      f->rest_noted = e->channel;
       return;
     }
-    if(hz == here)
+    if(hz == here){
+      f->rest_noted = 0;
       return;
+    }
     bool listed = false;
     for(int i = 0; i < f->ncontrols; i++)
       listed = listed || f->controls[i] == hz;
-    if(!listed){
-      if(Verbose > 0)
-	fprintf(stderr,"%s DMR Capacity Plus rest channel now LCN %u (%.4f MHz), not in control-channels: staying on %.4f MHz\n",
-		f->chan->name,(unsigned)e->channel,hz * 1e-6,here * 1e-6);
+    if(!listed || !covered(f->chan,hz)){
+      if(Verbose > 0 && f->rest_noted != e->channel)
+	fprintf(stderr,"%s DMR Capacity Plus rest channel now LCN %u (%.4f MHz), %s: staying on %.4f MHz\n",
+		f->chan->name,(unsigned)e->channel,hz * 1e-6,!listed ? "not in control-channels" : "outside the front end's coverage",
+		here * 1e-6);
+      f->rest_noted = e->channel;
       return;
     }
+    f->rest_noted = 0;
     if(Verbose > 0)
       fprintf(stderr,"%s DMR Capacity Plus rest channel moved to LCN %u: %.4f MHz\n",f->chan->name,(unsigned)e->channel,hz * 1e-6);
     set_freq(f->chan,(double)hz);
