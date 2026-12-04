@@ -1,0 +1,323 @@
+# Home Assistant package: the receiver's MQTT messages (contrib/radio-mqtt)
+# as sensors, daily counts and alerts. See contrib/home-assistant/README.md.
+#
+# Topics are under ka9q/uhf (radio-mqtt's default prefix, ka9q/<host>):
+# change every "ka9q/uhf" if yours differs. Channel names are radiod's, as
+# in its log and the MQTT messages; a followed system's calls carry its
+# control channel's name ("dmr 424712"), its extra lanes a suffix
+# ("dmr 424712-2"). Change them to your systems'.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+mqtt:
+  binary_sensor:
+    - name: Radio bridge
+      unique_id: radio_bridge_online
+      state_topic: ka9q/uhf/status
+      payload_on: online
+      payload_off: offline
+      device_class: connectivity
+
+template:
+  # Every call, as it starts: one state per call, so a logbook card lists
+  # them with their times
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state }}"
+        payload: start
+    sensor:
+      - name: Radio last call
+        unique_id: radio_last_call
+        icon: mdi:radio-handheld
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }} ({{ j.channel }})
+        attributes:
+          channel: "{{ trigger.payload_json.channel }}"
+          system: "{{ trigger.payload_json.system }}"
+          talkgroup: "{{ trigger.payload_json.get('talkgroup') }}"
+          unit: "{{ trigger.payload_json.get('unit') }}"
+          source: "{{ trigger.payload_json.get('source') }}"
+          frequency: "{{ trigger.payload_json.frequency }}"
+
+  # Per followed system: its calls and how many started today. On DMR,
+  # "slot is none" keeps the followed calls, leaving out the control
+  # channel's own status lines repeating them (which carry their slot).
+  #   dmr 424712   SaiaNet Seneca One (Connect Plus)
+  #   dmr 424412   SaiaNet Grand Island (Connect Plus)
+  #   dmr 461350   Cleveland Hill (Capacity Plus; the follower, which
+  #                starts first: the plain 461.350 channel is another name)
+  #   p25 424362   Niagara County P25
+  #   nxdn 454550  Attica (NXDN Type-C)
+  #   nxdn 424700  Tonawanda (NXDN Type-C)
+
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.channel.split('-')[0] == 'dmr 424712' and value_json.slot is none }}"
+        payload: "True"
+        id: call
+      - trigger: time
+        at: "00:00:00"
+        id: midnight
+    sensor:
+      - name: SaiaNet Seneca One last call
+        unique_id: radio_saianet_seneca_one_last_call
+        icon: mdi:truck
+        state: >-
+          {% if trigger.id == 'midnight' %}{{ this.state }}{% else %}{% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }}{% endif %}
+      - name: SaiaNet Seneca One calls today
+        unique_id: radio_saianet_seneca_one_calls_today
+        icon: mdi:counter
+        state_class: total_increasing
+        state: "{{ 0 if trigger.id == 'midnight' else (this.state | int(0)) + 1 }}"
+
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.channel.split('-')[0] == 'dmr 424412' and value_json.slot is none }}"
+        payload: "True"
+        id: call
+      - trigger: time
+        at: "00:00:00"
+        id: midnight
+    sensor:
+      - name: SaiaNet Grand Island last call
+        unique_id: radio_saianet_grand_island_last_call
+        icon: mdi:truck
+        state: >-
+          {% if trigger.id == 'midnight' %}{{ this.state }}{% else %}{% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }}{% endif %}
+      - name: SaiaNet Grand Island calls today
+        unique_id: radio_saianet_grand_island_calls_today
+        icon: mdi:counter
+        state_class: total_increasing
+        state: "{{ 0 if trigger.id == 'midnight' else (this.state | int(0)) + 1 }}"
+
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.channel.split('-')[0] == 'dmr 461350' and value_json.slot is none }}"
+        payload: "True"
+        id: call
+      - trigger: time
+        at: "00:00:00"
+        id: midnight
+    sensor:
+      - name: Cleveland Hill last call
+        unique_id: radio_cleveland_hill_last_call
+        icon: mdi:school
+        state: >-
+          {% if trigger.id == 'midnight' %}{{ this.state }}{% else %}{% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }}{% endif %}
+      - name: Cleveland Hill calls today
+        unique_id: radio_cleveland_hill_calls_today
+        icon: mdi:counter
+        state_class: total_increasing
+        state: "{{ 0 if trigger.id == 'midnight' else (this.state | int(0)) + 1 }}"
+
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.channel.split('-')[0] == 'p25 424362' }}"
+        payload: "True"
+        id: call
+      - trigger: time
+        at: "00:00:00"
+        id: midnight
+    sensor:
+      - name: Niagara P25 last call
+        unique_id: radio_niagara_p25_last_call
+        icon: mdi:fire-truck
+        state: >-
+          {% if trigger.id == 'midnight' %}{{ this.state }}{% else %}{% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }}{% endif %}
+      - name: Niagara P25 calls today
+        unique_id: radio_niagara_p25_calls_today
+        icon: mdi:counter
+        state_class: total_increasing
+        state: "{{ 0 if trigger.id == 'midnight' else (this.state | int(0)) + 1 }}"
+
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.channel.split('-')[0] == 'nxdn 454550' }}"
+        payload: "True"
+        id: call
+      - trigger: time
+        at: "00:00:00"
+        id: midnight
+    sensor:
+      - name: Attica NXDN last call
+        unique_id: radio_attica_nxdn_last_call
+        icon: mdi:taxi
+        state: >-
+          {% if trigger.id == 'midnight' %}{{ this.state }}{% else %}{% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }}{% endif %}
+      - name: Attica NXDN calls today
+        unique_id: radio_attica_nxdn_calls_today
+        icon: mdi:counter
+        state_class: total_increasing
+        state: "{{ 0 if trigger.id == 'midnight' else (this.state | int(0)) + 1 }}"
+
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.channel.split('-')[0] == 'nxdn 424700' }}"
+        payload: "True"
+        id: call
+      - trigger: time
+        at: "00:00:00"
+        id: midnight
+    sensor:
+      - name: Tonawanda NXDN last call
+        unique_id: radio_tonawanda_nxdn_last_call
+        icon: mdi:taxi
+        state: >-
+          {% if trigger.id == 'midnight' %}{{ this.state }}{% else %}{% set j = trigger.payload_json %}
+          {{- ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('to ' ~ j.get('unit')) }}
+          {{- (' from ' ~ j.source) if j.get('source') else '' }} on {{ j.frequency }}{% endif %}
+      - name: Tonawanda NXDN calls today
+        unique_id: radio_tonawanda_nxdn_calls_today
+        icon: mdi:counter
+        state_class: total_increasing
+        state: "{{ 0 if trigger.id == 'midnight' else (this.state | int(0)) + 1 }}"
+
+  # LTR: its repeaters' calls (each repeater a channel of its own)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+        value_template: "{{ value_json.state == 'start' and value_json.system == 'LTR' }}"
+        payload: "True"
+    sensor:
+      - name: LTR last call
+        unique_id: radio_ltr_last_call
+        icon: mdi:radio-tower
+        state: "TG {{ trigger.payload_json.talkgroup }} on {{ trigger.payload_json.frequency }}"
+
+  # Radios' own IDs (MDC-1200, FleetSync, DTMF): the latest, and every one
+  # seen with its frequency (a new one raises "Radio new unit")
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/unit
+    sensor:
+      - name: Radio last unit ID
+        unique_id: radio_last_unit
+        icon: mdi:card-account-details
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.id }} on {{ j.frequency }}{{ (' TG ' ~ j.talkgroup) if j.get('talkgroup') else '' }}
+      - name: Radio units seen
+        unique_id: radio_units_seen
+        icon: mdi:account-group
+        state: >-
+          {% set seen = this.attributes.get('ids', []) if this.attributes is defined else [] %}
+          {% set id = trigger.payload_json.id ~ ' @ ' ~ trigger.payload_json.frequency %}
+          {{- (seen + ([id] if id not in seen else [])) | length }}
+        attributes:
+          ids: >-
+            {% set seen = this.attributes.get('ids', []) if this.attributes is defined else [] %}
+            {% set id = trigger.payload_json.id ~ ' @ ' ~ trigger.payload_json.frequency %}
+            {{- (seen + ([id] if id not in seen else []))[-300:] }}
+          latest: "{{ trigger.payload_json.id }} @ {{ trigger.payload_json.frequency }}"
+
+  # Morse callsigns heard, with their licensee (fcc-uls's database)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/callsign
+    sensor:
+      - name: Radio last callsign
+        unique_id: radio_last_callsign
+        icon: mdi:morse-code
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.callsign }} on {{ j.frequency }}{{ (': ' ~ j.licensee.name) if j.get('licensee') else '' }}
+
+  # MDC emergencies (rare, and usually a button pressed by mistake)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/emergency
+    sensor:
+      - name: Radio last emergency
+        unique_id: radio_last_emergency
+        icon: mdi:alarm-light
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.id }} on {{ j.frequency }}{{ (' TG ' ~ j.talkgroup) if j.get('talkgroup') else '' }}
+
+# The notify action: notify.notify is every notifier; for one phone, use
+# its own (notify.mobile_app_<phone>)
+automation:
+  - alias: Radio emergency
+    id: radio_emergency
+    triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/emergency
+    actions:
+      - action: notify.notify
+        data:
+          title: Radio emergency
+          message: >-
+            {% set j = trigger.payload_json %}
+            {{- 'Emergency from ' ~ j.id ~ ' on ' ~ j.frequency ~ ' MHz' }}
+            {{- (' (TG ' ~ j.talkgroup ~ ')') if j.get('talkgroup') else '' }}
+
+  - alias: Radio new unit
+    id: radio_new_unit
+    triggers:
+      - trigger: state
+        entity_id: sensor.radio_units_seen
+    conditions:
+      - >-
+        {{ trigger.from_state is not none
+           and trigger.from_state.state not in ['unknown', 'unavailable']
+           and trigger.to_state.state | int(0) > trigger.from_state.state | int(0) }}
+    actions:
+      - action: notify.notify
+        data:
+          title: New radio heard
+          message: "{{ state_attr('sensor.radio_units_seen', 'latest') }}"
+
+  # A talkgroup watch: calls starting on the talkgroups in "watched" (empty:
+  # never; eg [218, 500131]). Pick quiet ones: a busy talkgroup's every
+  # transmission is a call, dozens an hour.
+  - alias: Radio talkgroup watch
+    id: radio_talkgroup_watch
+    mode: queued
+    max: 5
+    variables:
+      watched: []
+    triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/call
+    conditions:
+      - "{{ trigger.payload_json.state == 'start' and trigger.payload_json.get('talkgroup') in watched }}"
+    actions:
+      - action: notify.notify
+        data:
+          title: "TG {{ trigger.payload_json.talkgroup }}"
+          message: >-
+            {% set j = trigger.payload_json %}
+            {{- j.system ~ ' on ' ~ j.frequency ~ ' MHz' }}{{ (', from ' ~ j.source) if j.get('source') else '' }}
+
+  # The bridge offline for 5 minutes (the receiver, radiod or radio-mqtt
+  # down; radio-mqtt's will sets "offline" when its connection drops)
+  - alias: Radio bridge offline
+    id: radio_bridge_offline
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.radio_bridge
+        to: "off"
+        for: "00:05:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: Radio bridge offline
+          message: radio-mqtt has been offline for 5 minutes.

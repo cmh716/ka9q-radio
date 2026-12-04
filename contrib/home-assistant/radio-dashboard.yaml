@@ -1,0 +1,81 @@
+# A Home Assistant dashboard view of the receiver: radio-package.yaml's
+# entities. See README.md for where to paste it.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+title: Radio
+path: radio
+icon: mdi:radio-tower
+cards:
+  - type: entities
+    title: Receiver
+    entities:
+      - entity: binary_sensor.radio_bridge
+        name: radio-mqtt
+      - entity: sensor.radio_last_emergency
+        name: Last emergency
+      - entity: sensor.radio_units_seen
+        name: Radio IDs seen
+      - entity: sensor.radio_last_unit_id
+        name: Last radio ID
+      - entity: sensor.radio_last_callsign
+        name: Last Morse ID
+
+  - type: glance
+    title: Calls today
+    columns: 3
+    entities:
+      - entity: sensor.saianet_seneca_one_calls_today
+        name: Seneca One
+      - entity: sensor.saianet_grand_island_calls_today
+        name: Grand Island
+      - entity: sensor.cleveland_hill_calls_today
+        name: Cleveland Hill
+      - entity: sensor.niagara_p25_calls_today
+        name: Niagara P25
+      - entity: sensor.attica_nxdn_calls_today
+        name: Attica
+      - entity: sensor.tonawanda_nxdn_calls_today
+        name: Tonawanda
+
+  - type: history-graph
+    title: Calls through the day
+    hours_to_show: 48
+    entities:
+      - entity: sensor.saianet_seneca_one_calls_today
+        name: Seneca One
+      - entity: sensor.saianet_grand_island_calls_today
+        name: Grand Island
+      - entity: sensor.niagara_p25_calls_today
+        name: Niagara P25
+      - entity: sensor.attica_nxdn_calls_today
+        name: Attica
+      - entity: sensor.tonawanda_nxdn_calls_today
+        name: Tonawanda
+
+  - type: logbook
+    title: Recent calls
+    hours_to_show: 1
+    entities:
+      - sensor.radio_last_call
+
+  - type: logbook
+    title: By system
+    hours_to_show: 12
+    entities:
+      - sensor.saianet_grand_island_last_call
+      - sensor.cleveland_hill_last_call
+      - sensor.ltr_last_call
+
+  - type: logbook
+    title: Radio IDs, callsigns and emergencies
+    hours_to_show: 72
+    entities:
+      - sensor.radio_last_unit_id
+      - sensor.radio_last_callsign
+      - sensor.radio_last_emergency
+
+  # Your rtl_433 sensors: see README.md
+  # - type: entities
+  #   title: rtl_433
+  #   entities:
+  #     - sensor.acurite_tower_a_16275_temperature

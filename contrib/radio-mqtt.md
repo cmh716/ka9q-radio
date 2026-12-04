@@ -91,7 +91,9 @@ come through whole only if journald keeps them all: see
 ## Home Assistant
 
 The MQTT integration pointed at the broker; then automations triggered by
-the topics. An MDC emergency to your phone:
+the topics. contrib/home-assistant has a package of sensors, daily call
+counts and alerts made from them, and a dashboard view (its README.md).
+By hand, an MDC emergency to your phone:
 
 ```yaml
 - alias: Radio emergency
