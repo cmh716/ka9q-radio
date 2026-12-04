@@ -604,8 +604,9 @@ one on the repeater the channel is already on: its audio reaches the
 detector only from then), so a burst sent the instant the radio keys up
 can be partly or wholly missed; one sent at the end of the transmission is
 caught. A channel that doesn't follow (mode = ltr without follow = yes)
-hears its repeater's calls from their first sample, key-up bursts and
-all.)
+keeps the last 0.4 s of audio while the call identifies itself, so it
+catches a key-up burst when the call is recognised within that time (not
+when its first signalling words are missed).)
 
 LTR Standard is trunked analog FM with no control channel: every repeater
 sends 300 bit/s data under the voice, saying which talkgroup's call it is
