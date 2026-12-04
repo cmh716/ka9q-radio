@@ -25,7 +25,13 @@ output, splatter (mostly heard while a configured channel within 100 kHz
 was on, 15 dB or more stronger: that channel named), and one event on
 several frequencies (starting in the same second as others in 80% of its
 seconds, all of them together: spurious emissions, or products of strong
-signals in the receiver).
+signals in the receiver). And intermodulation: 2A - B within 2.5 kHz of it, A
+one of the 40 strongest signals heard (wide ones too: a strong local
+transmitter is logged megahertz wide), B any heard regularly, both on in 60%
+or more of its transmissions, five times their chance, and it 10 dB or more
+below A: left out as A's and B's product, unless it and B are a mirror
+pair about A (both unknowns, each the other's product), which is only
+noted (one of the two is likely a real station).
 Each is something to look up (RadioReference's FCC search) or a list to
 download.
 
@@ -283,6 +289,10 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
     names = {}
     levels = collections.defaultdict(list)  # configured channels' transmissions: (start, end, dBFS, channel)
     by_second = collections.defaultdict(set)  # every channel starting a transmission in each second
+    # Every channel's transmissions with their levels, wide ones too (a strong
+    # local transmitter is logged megahertz wide, its skirts: not an unknown,
+    # but just the kind of signal an intermodulation product comes from)
+    every = collections.defaultdict(list)
     with open(activity_path, newline='') as f:
         for r in csv.DictReader(f):
             try:
@@ -293,6 +303,7 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
                 dbfs = float(r['dbfs'])
             except (KeyError, ValueError, TypeError):
                 continue
+            every[ch].append((start, start + datetime.timedelta(seconds=secs), dbfs))
             if too_wide(r):
                 continue
             if (r.get('known') or '').strip():
@@ -323,7 +334,7 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
             if k >= 0 and tuned[k][0] <= t[0] <= tuned[k][1] and abs(ch - tuned[k][2]) <= 12500:
                 at_centre += 1
         flags = {'data': False, 'input': False, 'splatter': False, 'devices': False, 'event': None,
-                 'centre': at_centre > len(tx) / 2, 'known_peer': None}
+                 'centre': at_centre > len(tx) / 2, 'known_peer': None, 'intermod': None}
         p = pattern(starts)
         if p:
             hints.append(p)
@@ -421,8 +432,94 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
     span = (last_heard - first_heard).total_seconds() if out else 0
     for r in out:
         r['_monitored'] = monitored_seconds(r['_hz'], coverage) if coverage is not None else span
+    # Intermodulation products of the strongest channels, listed or not
+    sources = {c: (sorted((x[0], x[1]) for x in sp), statistics.median(x[2] for x in sp))
+               for c, sp in every.items() if len(sp) >= 10}
+    intermod(out, sources, span)
     triage(out)
     return out
+
+
+INTERMOD_TOL_HZ = 2500      # 2A - B this close to an unknown: a candidate product
+INTERMOD_SOURCES = 40       # the strongest channels heard (median level): the candidates for the doubled parent
+INTERMOD_SHARE = 0.6        # both parents on during this share of its transmissions, or more...
+INTERMOD_OVER_CHANCE = 5    # ...this many times what their airtime would give by chance
+INTERMOD_WEAKER_DB = 10     # and the product this much weaker than the doubled parent
+
+
+def covered_by(span, spans, starts, longest):
+    """Whether span (start, end) overlaps one of spans (sorted, starts their starts)"""
+    import bisect
+    i = bisect.bisect_left(starts, span[0] - longest)
+    j = bisect.bisect_right(starts, span[1])
+    return any(x[1] >= span[0] for x in spans[i:j])
+
+
+def intermod(rows, sources, log_seconds):
+    """Unknowns that are third-order intermodulation products (2A - B: a
+    strong signal A, doubled, mixing with another, B, in the receiver or a
+    nearby nonlinearity; B may be weak, and the product then comes out near
+    B's level): a candidate when 2A - B lands within INTERMOD_TOL_HZ of it,
+    A one of the strongest heard (INTERMOD_SOURCES) and B any heard
+    regularly; a product when both are on the air during most of its
+    transmissions (INTERMOD_SHARE), far more often than their airtime would
+    give by chance (INTERMOD_OVER_CHANCE), and it is well below A
+    (INTERMOD_WEAKER_DB). (Measured here: 435.31875 = 2 x 451.9875 -
+    468.65625, A at -43 dBFS, B and the product near -105, both on in 67%
+    of its transmissions, 1.6% by chance.) sources: {Hz: (sorted spans,
+    median dBFS)}. Each row found gets _flags['intermod'] = (A, B, share,
+    chance) and a hint"""
+    import bisect
+    strong = sorted(sources, key=lambda h: -sources[h][1])[:INTERMOD_SOURCES]
+    info = {}
+    for h in sources:
+        spans = sources[h][0]
+        airtime = sum((e - s0).total_seconds() for s0, e in spans)
+        info[h] = (spans, [x[0] for x in spans], max((e - s0 for s0, e in spans), default=datetime.timedelta(0)),
+                   min(1.0, airtime / log_seconds) if log_seconds > 0 else 0, sources[h][1])
+    keys = sorted(info)
+    for r in rows:
+        u, spans = r['_hz'], r['_spans']
+        if not spans:
+            continue
+        best = None
+        for a in strong:
+            if a == u:
+                continue
+            want = 2 * a - u                       # the B that makes 2A - B = U
+            k = bisect.bisect_left(keys, want - INTERMOD_TOL_HZ)
+            for b in keys[k:bisect.bisect_right(keys, want + INTERMOD_TOL_HZ)]:
+                if b in (a, u):
+                    continue
+                sa, sb = info[a], info[b]
+                if float(r['dbfs']) > sa[4] - INTERMOD_WEAKER_DB:
+                    continue
+                both = sum(1 for sp in spans
+                           if covered_by(sp, sa[0], sa[1], sa[2]) and covered_by(sp, sb[0], sb[1], sb[2]))
+                share = both / len(spans)
+                chance = sa[3] * sb[3]
+                if share >= INTERMOD_SHARE and share >= INTERMOD_OVER_CHANCE * chance \
+                        and (best is None or share > best[2]):
+                    best = (a, b, share, chance)
+        if best is not None:
+            r['_flags']['intermod'] = best
+    # A mirror pair (U = 2A - B and B = 2A - U, both unknowns, both flagged
+    # with the same A): the two come together, so timing can't say which is
+    # the station and which its product. Neither is ruled out; both say so.
+    # Otherwise (B listed, configured, or not itself a product) U is the product
+    by_hz = {r['_hz']: r for r in rows}
+    for r in rows:
+        im = r['_flags'].get('intermod')
+        if im is None:
+            continue
+        a, b, share, chance = im
+        other = by_hz.get(b)
+        mutual = other is not None and (other['_flags'].get('intermod') or (None,))[0] == a
+        r['_flags']['intermod_mirror'] = mutual
+        what = (f'with {b / 1e6:.5f}, a mirror pair about {a / 1e6:.5f}: one is likely the other\'s intermod product'
+                if mutual else f'intermod? 2 x {a / 1e6:.5f} - {b / 1e6:.5f}')
+        r['hint'] = '; '.join(x for x in (r['hint'], f'{what} (both on in {100 * share:.0f}% of its transmissions, '
+                                          f'{100 * chance:.1f}% by chance)') if x)
 
 
 def overlap(a, b):
@@ -456,6 +553,9 @@ def triage(rows):
             why = "the receiver's centre frequency (its DC spur)"
         elif fl['splatter']:
             why = 'splatter'
+        elif fl.get('intermod') and not fl.get('intermod_mirror'):
+            a, b = fl['intermod'][:2]
+            why = f'intermod of {a / 1e6:.5f} and {b / 1e6:.5f} (2A - B)'
         elif fl['devices']:
             why = '433.92 MHz devices'
         elif fl['input']:

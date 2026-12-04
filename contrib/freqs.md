@@ -287,6 +287,26 @@ frequency and department:
 python3 -c "import csv,collections; c=collections.Counter((r['frequency_mhz'],r['department']) for r in csv.DictReader(open('$HOME/pages/pages.csv'))); [print(*k,n) for k,n in sorted(c.items())]"
 ```
 
+### Intermodulation: frequencies that aren't there
+
+A strong signal nearby (a repeater down the road, a hotspot) mixes with
+others in the receiver and makes signals of its own: 2A - B, where A is the
+strong one. freqs review finds them among the frequencies in no list: one
+heard only while A and B are both on, far more often than chance, and well
+below A, is left out ("intermod of 451.98750 and 468.65625"); two unknowns
+that are mirror images about A, always together, are only noted (one of
+them is likely real). The review names the sources:
+
+```
+83 unknowns look like intermodulation products of 451.98750 (2A - B; 16 mirror
+pairs about it, one of each likely real): a notch there, or more distance from
+it, would clear them.
+```
+
+That is the signal to filter: a notch (cavity or band-reject filter) at its
+frequency in the antenna line, a different antenna position, or less gain
+in front of the receiver, then a week's new evidence to see them go.
+
 ### Housekeeping
 
 - `catalog/backups/` gets a copy of the catalog before every change. Delete old

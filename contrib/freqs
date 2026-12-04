@@ -1048,11 +1048,28 @@ def unknown_list(s, coverage):
     return survey.unknowns(lists, str(s['activity']), coverage, tuned)
 
 
+def intermod_summary(found):
+    """The strong signals whose intermodulation products are among the
+    unknowns, most first: [(Hz, products, mirror pairs)]"""
+    count = collections.Counter()
+    mirrors = collections.Counter()
+    for r in found:
+        im = r['_flags'].get('intermod')
+        if im:
+            count[im[0]] += 1
+            mirrors[im[0]] += bool(r['_flags'].get('intermod_mirror'))
+    return [(a, n, mirrors[a] // 2) for a, n in count.most_common()]
+
+
 def unknown_summary(found, proposed):
     """The busiest frequencies no list has (those not proposed already): to
     look up, or a list to download"""
     worth = sorted((r for r in found if r['rank'] != '' and f"{float(r['frequency_mhz']):.4f}" not in proposed),
                    key=lambda r: r['rank'])
+    for a, n, pairs in intermod_summary(found)[:3]:
+        print(f'{n} unknowns look like intermodulation products of {a / 1e6:.5f} (2A - B'
+              + (f'; {pairs} mirror pairs about it, one of each likely real' if pairs else '')
+              + '): a notch there, or more distance from it, would clear them.')
     if not worth:
         return
     print(f'{len(worth)} busy frequencies match no list. The busiest (look them up, or download their system\'s list):')

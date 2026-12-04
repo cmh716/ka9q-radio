@@ -752,5 +752,60 @@ check(row['Tone check'] == 'carrier or noise only', 'carriers and noise only: sa
 row = {'RX MHz': '460.000000', 'RX Squelch Type': 'Carrier', 'Survey': survey.ACTIVE}
 survey.tone_check(row, {460000000: ('carrier', 'carrier x30; voice x12')})
 check(row['Tone check'] == 'confirmed', 'listed untoned, someone heard talking untoned: confirmed (carriers aside)')
+# Intermodulation: a strong signal A (451.9875, logged megahertz wide)
+# doubled, mixing with B: 2A - B. A product with a listed B is ruled out; a
+# mirror pair of two unknowns is noted, neither ruled out
+import random as _r
+_r.seed(5)
+logim = os.path.join(d, 'activity-im.csv')
+listim = os.path.join(d, 'list-im.csv')
+with open(listim, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(['Frequency Output', 'Description', 'Mode'])
+    w.writerow(['468.65625', 'Meter', 'FMN'])
+T0 = datetime.datetime(2026, 11, 24, 0, 0, 0)
+rows_im = []
+def tx(t, secs, mhz, dbfs, width=12.5):
+    s0 = T0 + datetime.timedelta(seconds=t)
+    e0 = s0 + datetime.timedelta(seconds=secs)
+    rows_im.append([s0.strftime('%Y-%m-%d %H:%M:%SZ'), e0.strftime('%Y-%m-%d %H:%M:%SZ'), f'{mhz:.4f}', f'{mhz:.5f}',
+                    width, secs, dbfs + 110, dbfs, '', 'narrow'])
+a_on = []
+t = 0
+while t < 2 * 86400:                     # A: on half the time, 300 s at a stretch
+    tx(t, 300, 451.9875, -40, 6000)
+    a_on.append((t, t + 300))
+    t += 600 + _r.randint(-60, 60)
+def a_is_on(t):
+    return any(s0 <= t and t + 10 <= e0 for s0, e0 in a_on)
+for k in range(400):                     # B, listed: 10 s, irregular
+    t = _r.randint(0, 2 * 86400 - 20)
+    tx(t, 10, 468.65625, -105)
+    if a_is_on(t):
+        tx(t, 10, 435.31875, -103)       # its product with A, only while both are on
+for k in range(300):                     # a mirror pair about A, both unknowns, together while A is on
+    t = _r.randint(0, 2 * 86400 - 20)
+    if a_is_on(t):
+        tx(t, 8, 446.675, -108)
+        tx(t, 8, 457.300, -108)
+for k in range(200):                     # an unrelated unknown, irregular
+    tx(_r.randint(0, 2 * 86400 - 20), 9, 462.0375, -95)
+rows_im.sort()
+with open(logim, 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(['start', 'end', 'frequency_mhz', 'channel_mhz', 'width_khz', 'seconds', 'db_over_floor', 'dbfs', 'known', 'mode_guess'])
+    w.writerows(rows_im)
+found_im = {r['frequency_mhz']: r for r in survey.unknowns([listim], logim)}
+u = found_im.get('435.31875')
+check(u is not None and u['skip'] == 'intermod of 451.98750 and 468.65625 (2A - B)',
+      f"a product of A and a listed B: ruled out as intermod ({u and u['skip']})")
+x, y = found_im.get('446.67500'), found_im.get('457.30000')
+check(x is not None and y is not None and 'mirror pair about 451.98750' in x['hint'] and 'mirror pair about 451.98750' in y['hint']
+      and not x['skip'].startswith('intermod') and not y['skip'].startswith('intermod'),
+      f"a mirror pair of unknowns: noted, neither ruled out ({x and x['skip']!r}, {y and y['skip']!r})")
+z = found_im.get('462.03750')
+check(z is not None and not z['_flags'].get('intermod') and 'intermod' not in z['hint'], 'an unrelated unknown: not flagged')
+check('468.65625' not in found_im, '(B is listed: not an unknown)')
+
 print('Frequency survey tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
