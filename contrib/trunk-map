@@ -214,8 +214,9 @@ DMR_STATUS = re.compile(r'^DMR samples=.* slot=(\d) cc=-?\d+ src=(\S+) dst=(TG \
 NXDN_STATUS = re.compile(r'^NXDN(?:48|96) samples=.* src=(\S+) dst=(TG \d+|\d+|-)')
 LTR_STATUS = re.compile(r'^LTR samples=.* repeater=(\d+) area=(\d+) .*TG=(\S+)')
 # A follower moving its control channel to another of the site's (dv_follow.c)
-RETUNE = re.compile(r'no control channel on [\d.]+ MHz: trying ([\d.]+) MHz|control channel found on ([\d.]+) MHz')
-WANTED = ('start_demod', ' grant ', ' samples=', ' repeater ', 'control channel')
+RETUNE = re.compile(r'no control channel on [\d.]+ MHz: trying ([\d.]+) MHz|control channel found on ([\d.]+) MHz'
+                    r'|Capacity Plus rest channel moved to LCN \d+: ([\d.]+) MHz')
+WANTED = ('start_demod', ' grant ', ' samples=', ' repeater ', 'control channel', ' rest channel moved ')
 
 
 def timestamp(text, year):
@@ -299,7 +300,7 @@ class Evidence:
         if (r := RETUNE.search(body)):
             # The stream is on another frequency from now on: its grants are
             # that one's (the message names it: the old one needn't be known)
-            hz = round(float(r.group(1) or r.group(2)) * 1e6)
+            hz = round(float(r.group(1) or r.group(2) or r.group(3)) * 1e6)
             self.ssrc_freq[int(m.group(2))] = self.nearest(hz)
             return
         freq = self.stream_freq(int(m.group(2)))

@@ -103,6 +103,8 @@ struct dv_follow {
   uint64_t tried_at;         // when the current one was tuned
   bool capplus;              // a Capacity Plus site (capacity-plus, or its rest channel named): quiet between statuses
   int rest_noted;            // the rest channel (LCN) last logged as not moved to, 0 if none
+  uint64_t rest_move;        // a rest channel to move to once this block is counted (Hz), 0 if none
+  unsigned rest_move_lcn;
 };
 
 static bool is_nxdn(chan_t const *chan){
@@ -344,11 +346,10 @@ void dv_follow_event(struct dv_follow *f, dv_event const *event){
       return;
     }
     f->rest_noted = 0;
-    if(Verbose > 0)
-      fprintf(stderr,"%s DMR Capacity Plus rest channel moved to LCN %u: %.4f MHz\n",f->chan->name,(unsigned)e->channel,hz * 1e-6);
-    set_freq(f->chan,(double)hz);
-    f->searching = false;
-    f->tried_at = f->now; // (its silence counted from here)
+    // (moved after this block is counted, in dv_follow_block(): the status
+    // that named it was heard here, and mustn't count as heard there)
+    f->rest_move = hz;
+    f->rest_move_lcn = e->channel;
     return;
   }
   if(e->type != DV_EVENT_GRANT && e->type != DV_EVENT_UPDATE)
@@ -599,6 +600,18 @@ void dv_follow_block(struct dv_follow *f, dv_stats const *cc, int count){
   } else if(f->searching ? f->now - f->tried_at > (f->capplus ? FOLLOW_CAPPLUS_DWELL : FOLLOW_CC_DWELL)
 	    : f->now - (f->cc_seen > f->tried_at ? f->cc_seen : f->tried_at) > (f->capplus ? FOLLOW_CAPPLUS_SEARCH : FOLLOW_CC_SEARCH))
     try_next_control(f);
+  if(f->rest_move != 0){
+    // A Capacity Plus rest channel named elsewhere: moved to now, with this
+    // block's statuses counted as the old frequency's. Not yet heard there:
+    // searching (shown "CC search") until a status comes from it, given the
+    // patient dwell, after which the others are tried in turn
+    if(Verbose > 0)
+      fprintf(stderr,"%s DMR Capacity Plus rest channel moved to LCN %u: %.4f MHz\n",f->chan->name,f->rest_move_lcn,f->rest_move * 1e-6);
+    set_freq(f->chan,(double)f->rest_move);
+    f->rest_move = 0;
+    f->searching = true;
+    f->tried_at = f->now;
+  }
   for(int i = 0; i < f->nlanes; i++)
     lane_block(f,&f->lanes[i],cc);
   // Free lanes take the best calls no lane has, in turn
@@ -714,7 +727,7 @@ bool dv_follow_source(struct dv_follow const *f, int lane, char *buf, size_t len
     return false;
   else if(is_ltr(f->chan) && f->cc_ever)
     snprintf(buf,len,"LTR R%u",f->cc_nac); // an idle repeater says so only every ten seconds
-  else if(f->cc_ever && f->now - f->cc_seen <= (f->capplus ? FOLLOW_CAPPLUS_SEARCH : FOLLOW_CC_LOST))
+  else if(!f->searching && f->cc_ever && f->now - f->cc_seen <= (f->capplus ? FOLLOW_CAPPLUS_SEARCH : FOLLOW_CC_LOST))
     snprintf(buf,len,is_nxdn(f->chan) ? "CC R%u" : is_dmr(f->chan) ? "CC CC%u" : "CC N%03X",f->cc_nac);
   else if(f->searching)
     snprintf(buf,len,"CC search");

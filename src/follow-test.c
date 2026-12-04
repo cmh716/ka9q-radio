@@ -650,9 +650,16 @@ int main(void){
   F->lanes[0].voice->st.call_serial++;
   run(200,false);
   { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Tunes == 0,"Capacity Plus: a rest move waits for the block to be counted");
+  Cc.tsbks++;                                    // (the block's status, heard here, counted as here's)
+  run(1,false);
   check(Tunes == 1 && Chan.tune.freq == 463300000,"Capacity Plus: the rest channel moved to a listed control channel: followed there");
-  run(50 * 95,false);                            // over 90 s with nothing heard there
-  check(Tunes == 2 && Chan.tune.freq == 461350000,"Capacity Plus: silent 90 s: searches (and back to the other)");
+  check(dv_follow_source(F,0,text,sizeof text) && strcmp(text,"CC search") == 0,
+	"Capacity Plus: not yet heard there: \"CC search\", not found (the old frequency's status not counted for it)");
+  run(50 * 55,false);
+  check(Tunes == 1,"Capacity Plus: the rest channel moved to is given a minute to be heard");
+  run(50 * 10,false);                            // a minute and more, nothing heard there
+  check(Tunes == 2 && Chan.tune.freq == 461350000,"Capacity Plus: not heard there in a minute: searches (back to the other)");
   run(50 * 30,false);
   check(Tunes == 2,"Capacity Plus: each candidate given a minute, not 2 s");
   dv_follow_destroy(F);
@@ -674,12 +681,14 @@ int main(void){
   F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
   run(2,false);
   { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  run(1,false);
   check(Chan.tune.freq == 463300000,"Capacity Plus: to the rest channel named");
   run(50 * 95,false);                            // nothing heard there: searches back
   check(Chan.tune.freq == 461350000,"Capacity Plus: silent there: searched back to the other");
   Cc.tsbks++;                                    // (a status heard here, naming the same rest channel)
   run(1,false);
   { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  run(1,false);
   check(Chan.tune.freq == 463300000,"Capacity Plus: the same announcement again steers it back to the rest channel");
   dv_follow_destroy(F);
 

@@ -341,6 +341,18 @@ check(ev.ssrc_freq[424712] == A and r['verdicts'][3].get('freq') == B, 'a contro
 site = tm.Site('Test', 'dmr', [CC], [B, C], {})  # the new control channel not this site's
 ev, r = run(lines, site=site)
 check(not ev.grants and ev.other_sites == 3, 'a control channel retuned off the site: its grants no longer counted')
+# A Capacity Plus follower moved by a rest-channel announcement: its grants the new frequency's
+site = tm.Site('Test', 'dmr', [CC, A], [B, C], {})
+lines = list(STARTS) + [line(50, 'dmr 424712 DMR Capacity Plus rest channel moved to LCN 2: 424.4250 MHz')]
+for k in range(3):
+    t = 100 + 60 * k
+    lines.append(dmr_grant(t, 100 + k, 10 + k, 3, 1))
+    lines += call(t + 1, 424625, 1, 100 + k, str(10 + k))
+ev, r = run(lines, site=site)
+check(ev.ssrc_freq[424712] == A and r['verdicts'][3].get('freq') == B, 'a rest-channel move: the stream on its new frequency, its grants the site\'s')
+site = tm.Site('Test', 'dmr', [CC], [B, C], {})
+ev, r = run(lines, site=site)
+check(not ev.grants and ev.other_sites == 3, 'moved by a rest announcement off the site\'s control channels: its grants no longer counted')
 # The log starting after start_demod, the stream's SSRC near none of the site's: the retune names the frequency
 site = tm.Site('Test', 'dmr', [A], [B, C], {})
 lines = [line(50, 'dmr 999999 DMR no control channel on 999.9990 MHz: trying 424.4250 MHz')]
