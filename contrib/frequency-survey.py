@@ -453,6 +453,7 @@ INTERMOD_SOURCES = 40       # the strongest channels heard (median level): the c
 INTERMOD_SHARE = 0.6        # both parents on during this share of its transmissions, or more...
 INTERMOD_OVER_CHANCE = 5    # ...this many times what their airtime would give by chance
 INTERMOD_WEAKER_DB = 10     # and the product this much weaker than the doubled parent
+INTERMOD_MIN_EVIDENCE = 5   # its transmissions while all three were watched, to judge by
 
 
 def spans_within(span, spans, starts, longest):
@@ -539,17 +540,32 @@ def intermod(rows, sources, window_seconds, coverage=None):
                    min(1.0, airtime / window_seconds) if window_seconds > 0 else 0, sources[h][1])
     windows_cache = {}
 
-    def chance_of(a, b, u):
-        """A's and B's duty cycles multiplied, over the stretches all three were watched"""
+    def windows_of(a, b, u):
+        """The stretches all three were watched, their length (None: no coverage, the whole log)"""
         if not coverage:
-            return info[a][1] * info[b][1]
+            return None, window_seconds
         key = (min(a, b, u), max(a, b, u))
         if key not in windows_cache:
             w = watched_windows(coverage, (a, b, u))
-            windows_cache[key] = (w, sum((y - x).total_seconds() for x, y in w))
-        w, seconds = windows_cache[key]
+            windows_cache[key] = (w, [x[0] for x in w], sum((y - x).total_seconds() for x, y in w))
+        w, starts, seconds = windows_cache[key]
+        return (w, starts), seconds
+
+    def inside(span, ws):
+        """Whether a transmission lies within the stretches (it starting in one)"""
+        if ws is None:
+            return True
+        w, starts = ws
+        k = bisect.bisect_right(starts, span[0]) - 1
+        return k >= 0 and w[k][0] <= span[0] <= w[k][1]
+
+    def chance_of(a, b, ws, seconds):
+        """A's and B's duty cycles multiplied, over the same stretches"""
+        if ws is None:
+            return info[a][1] * info[b][1]
         if seconds <= 0:
             return 1.0  # (never all in view: no telling it from chance)
+        w = ws[0]
         return min(1.0, airtime_within(info[a][0][0], w) / seconds) * min(1.0, airtime_within(info[b][0][0], w) / seconds)
     keys = sorted(info)
     for r in rows:
@@ -566,10 +582,16 @@ def intermod(rows, sources, window_seconds, coverage=None):
                 sa, sb = info[a], info[b]
                 if float(r['dbfs']) > sa[2] - INTERMOD_WEAKER_DB:
                     continue
-                share = sum(1 for sp in spans if all_on(sp, sa[0], sb[0])) / len(spans)
+                # (its transmissions counted, and the hits, only within the
+                # stretches all three were watched: as the chance is)
+                ws, seconds = windows_of(a, b, u)
+                eligible = [sp for sp in spans if inside(sp, ws)]
+                if len(eligible) < INTERMOD_MIN_EVIDENCE:
+                    continue
+                share = sum(1 for sp in eligible if all_on(sp, sa[0], sb[0])) / len(eligible)
                 if share < INTERMOD_SHARE:
                     continue
-                chance = chance_of(a, b, u)
+                chance = chance_of(a, b, ws, seconds)
                 if share >= INTERMOD_OVER_CHANCE * chance:
                     found.append((a, b, share, chance))
         r['_flags']['intermod_all'] = found

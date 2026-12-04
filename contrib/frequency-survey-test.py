@@ -864,5 +864,15 @@ r7 = row(U, inside)
 survey.intermod([r7], src6, 100000, narrow)
 check(not r7['_flags'].get('intermod'), 'never all three in view: no telling it from chance, not a product')
 
+# The share over the same stretches as the chance: transmissions while
+# only it was in view don't dilute it
+cov8 = [(T0, T0 + D(seconds=50000), 420e6, 470e6), (T0 + D(seconds=50000), T0 + D(seconds=100000), 430e6, 440e6)]
+in_view = [sp(1000 * k, 10) for k in range(40)]          # with A and B, all in view
+alone = [sp(50030 + 1000 * k, 10) for k in range(40)]    # only U (435.3) in view then
+src8 = {A: (sorted(sp(1000 * k, 10) for k in range(40)), -40), B: (sorted(sp(1000 * k, 10) for k in range(40)), -105)}
+r8 = row(U, in_view + alone)
+survey.intermod([r8], src8, 100000, cov8)
+check(r8['_flags'].get('intermod', (0, 0, 0))[2] == 1.0, f"its transmissions while only it was watched: not counted (share {r8['_flags'].get('intermod')})")
+
 print('Frequency survey tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

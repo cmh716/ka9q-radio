@@ -712,10 +712,17 @@ with contextlib.redirect_stdout(out):
 check('at least 64 radio IDs' in out.getvalue() and 'keeps 64' in out.getvalue(), f'at the cap: "at least" ({out.getvalue()[:90]})')
 
 # The summary counts every reciprocal pair once, not only those in the hints
-fr = [{'_flags': {'intermod': (1, 2, .9, 0), 'intermod_pairs': {(1, 10, 20), (1, 10, 30)}}},
-      {'_flags': {'intermod': (1, 3, .9, 0), 'intermod_pairs': {(1, 10, 20)}}},
-      {'_flags': {'intermod': (1, 4, .9, 0), 'intermod_pairs': {(1, 10, 30)}}}]
+fr = [{'_hz': 10, '_flags': {'intermod_all': [(1, 20, .9, 0), (1, 30, .9, 0)], 'intermod_pairs': {(1, 10, 20), (1, 10, 30)}}},
+      {'_hz': 20, '_flags': {'intermod_all': [(1, 10, .9, 0)], 'intermod_pairs': {(1, 10, 20)}}},
+      {'_hz': 30, '_flags': {'intermod_all': [(1, 10, .9, 0)], 'intermod_pairs': {(1, 10, 30)}}}]
 check(freqs.intermod_summary(fr) == [(1, 3, 2)], f'two distinct pairs among three rows ({freqs.intermod_summary(fr)})')
+# A source whose pairs' members both favour another: still in the summary, its unknowns counted with them
+fr2 = [{'_hz': 40, '_flags': {'intermod': (2, 50, .95, 0), 'intermod_all': [(2, 50, .95, 0), (1, 50, .7, 0)],
+                              'intermod_pairs': {(2, 40, 50), (1, 40, 50)}}},
+       {'_hz': 50, '_flags': {'intermod': (2, 40, .95, 0), 'intermod_all': [(2, 40, .95, 0), (1, 40, .7, 0)],
+                              'intermod_pairs': {(2, 40, 50), (1, 40, 50)}}}]
+summ = dict((a, (n, p)) for a, n, p in freqs.intermod_summary(fr2))
+check(summ.get(1) == (2, 1) and summ.get(2) == (2, 1), f'a source both rows passed over: still counted, 2 unknowns, 1 pair ({summ})')
 
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

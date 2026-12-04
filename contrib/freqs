@@ -1050,16 +1050,17 @@ def unknown_list(s, coverage):
 
 def intermod_summary(found):
     """The strong signals whose intermodulation products are among the
-    unknowns, most first: [(Hz, products, distinct mirror pairs)]"""
-    count = collections.Counter()
+    unknowns, most first: [(Hz, distinct unknowns, distinct mirror pairs)],
+    both from the same associations, every qualifying one"""
+    products = collections.defaultdict(set)
     pairs = collections.defaultdict(set)
     for r in found:
-        im = r['_flags'].get('intermod')
-        if im:
-            count[im[0]] += 1
+        for c in r['_flags'].get('intermod_all') or ():
+            products[c[0]].add(r.get('_hz', id(r)))
         for pair in r['_flags'].get('intermod_pairs') or ():
             pairs[pair[0]].add(pair)  # (every reciprocal pair, each once)
-    return [(a, n, len(pairs[a])) for a, n in count.most_common()]
+            products[pair[0]].update(pair[1:])
+    return sorted(((a, len(products[a]), len(pairs[a])) for a in products), key=lambda x: (-x[1], x[0]))
 
 
 def unknown_summary(found, proposed):
