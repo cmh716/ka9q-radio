@@ -807,5 +807,43 @@ z = found_im.get('462.03750')
 check(z is not None and not z['_flags'].get('intermod') and 'intermod' not in z['hint'], 'an unrelated unknown: not flagged')
 check('468.65625' not in found_im, '(B is listed: not an unknown)')
 
+# intermod() directly: a shared interval; one window; mirrors from every qualifying pair
+D = datetime.timedelta
+def sp(t, secs):
+    return (T0 + D(seconds=t), T0 + D(seconds=t + secs))
+def row(hz, spans, dbfs=-105):
+    return {'_hz': hz, '_spans': sorted(spans), 'dbfs': str(dbfs), 'hint': '', '_flags': {}}
+A, B, U = 451987500, 468656250, 435318750
+# A at each transmission's start, B at its end, never together: not a product
+us = [sp(1000 * k, 10) for k in range(50)]
+src = {A: (sorted(sp(1000 * k, 2) for k in range(50)), -40), B: (sorted(sp(1000 * k + 8, 2) for k in range(50)), -105)}
+r1 = row(U, us)
+survey.intermod([r1], src, 50 * 1000)
+check(not r1['_flags'].get('intermod'), 'A at its start and B at its end, never together: not a product')
+# ...together for a moment in each: a product
+src2 = {A: (sorted(sp(1000 * k, 6) for k in range(50)), -40), B: (sorted(sp(1000 * k + 4, 4) for k in range(50)), -105)}
+r2 = row(U, us)
+survey.intermod([r2], src2, 50 * 1000)
+check(r2['_flags'].get('intermod', (0,))[0] == A, 'A, B and it all on at once: a product')
+# The window the caller gives (the time watched) decides the chance, not the unknowns' own span
+r3a, r3b = row(U, us), row(U, us)
+busy = {A: (sorted(sp(1000 * k, 600) for k in range(50)), -40), B: (sorted(sp(1000 * k, 600) for k in range(50)), -105)}
+survey.intermod([r3a], busy, 50 * 1000)
+survey.intermod([r3b, row(440000000, [sp(-5000000, 5)])], busy, 50 * 1000)
+check(bool(r3a['_flags'].get('intermod')) == bool(r3b['_flags'].get('intermod')),
+      'an unrelated unknown elsewhere in time: the same verdict (the window is the caller\'s)')
+# A mirror pair found though one side's best match has another A
+A2 = 452500000
+X, Y = 446675000, 457300000                                  # 2A - X = Y
+Z = 2 * A2 - Y                                               # Y also a product of A2 and Z
+xs = [sp(1000 * k, 10) for k in range(50)]
+src4 = {A: (sorted(sp(1000 * k, 600) for k in range(50)), -40), A2: (sorted(sp(1000 * k, 600) for k in range(50)), -35),
+        X: (sorted(xs), -108), Y: (sorted(xs), -108), Z: (sorted(xs), -108)}
+rx, ry = row(X, xs, -108), row(Y, xs, -108)
+survey.intermod([rx, ry], src4, 50 * 1000 * 20)
+check(rx['_flags'].get('intermod_mirror') and ry['_flags'].get('intermod_mirror')
+      and rx['_flags']['intermod_pair'] == ry['_flags']['intermod_pair'] == (A, X, Y),
+      f"a mirror pair found from every qualifying pair, though Y has another A too ({rx['_flags'].get('intermod_pair')}, {ry['_flags'].get('intermod_pair')})")
+
 print('Frequency survey tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

@@ -435,7 +435,15 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
     # Intermodulation products of the strongest channels, listed or not
     sources = {c: (sorted((x[0], x[1]) for x in sp), statistics.median(x[2] for x in sp))
                for c, sp in every.items() if len(sp) >= 10}
-    intermod(out, sources, span)
+    # (the parents' duty cycles over the time watched: the coverage's, else
+    # the whole log's span, the same for every unknown)
+    if coverage:
+        window = merged_seconds((a, b) for a, b, _, _ in coverage)
+    else:
+        all_spans = [x for sp in every.values() for x in sp]
+        window = ((max(x[1] for x in all_spans) - min(x[0] for x in all_spans)).total_seconds()
+                  if all_spans else 0)
+    intermod(out, sources, window)
     triage(out)
     return out
 
@@ -447,43 +455,60 @@ INTERMOD_OVER_CHANCE = 5    # ...this many times what their airtime would give b
 INTERMOD_WEAKER_DB = 10     # and the product this much weaker than the doubled parent
 
 
-def covered_by(span, spans, starts, longest):
-    """Whether span (start, end) overlaps one of spans (sorted, starts their starts)"""
+def spans_within(span, spans, starts, longest):
+    """The parts of spans (sorted, starts their starts) within span (start, end)"""
     import bisect
     i = bisect.bisect_left(starts, span[0] - longest)
     j = bisect.bisect_right(starts, span[1])
-    return any(x[1] >= span[0] for x in spans[i:j])
+    return [(max(x[0], span[0]), min(x[1], span[1])) for x in spans[i:j] if x[1] >= span[0] and x[0] <= span[1]]
 
 
-def intermod(rows, sources, log_seconds):
+def all_on(span, a, b):
+    """Whether A and B (each (spans, starts, longest)) were both on at one
+    moment within span: a shared interval, not A at its start and B at its end"""
+    pa = spans_within(span, *a)
+    if not pa:
+        return False
+    for s1, e1 in spans_within(span, *b):
+        if any(s0 <= e1 and s1 <= e0 for s0, e0 in pa):
+            return True
+    return False
+
+
+def intermod(rows, sources, window_seconds):
     """Unknowns that are third-order intermodulation products (2A - B: a
     strong signal A, doubled, mixing with another, B, in the receiver or a
     nearby nonlinearity; B may be weak, and the product then comes out near
     B's level): a candidate when 2A - B lands within INTERMOD_TOL_HZ of it,
     A one of the strongest heard (INTERMOD_SOURCES) and B any heard
-    regularly; a product when both are on the air during most of its
-    transmissions (INTERMOD_SHARE), far more often than their airtime would
-    give by chance (INTERMOD_OVER_CHANCE), and it is well below A
-    (INTERMOD_WEAKER_DB). (Measured here: 435.31875 = 2 x 451.9875 -
-    468.65625, A at -43 dBFS, B and the product near -105, both on in 67%
-    of its transmissions, 1.6% by chance.) sources: {Hz: (sorted spans,
-    median dBFS)}. Each row found gets _flags['intermod'] = (A, B, share,
-    chance) and a hint"""
+    regularly; a product when A, B and it are all on at once during most of
+    its transmissions (INTERMOD_SHARE), far more often than A's and B's
+    airtime would give by chance (INTERMOD_OVER_CHANCE: their duty cycles
+    over window_seconds, the time watched, the whole log's), and it is well
+    below A (INTERMOD_WEAKER_DB). (Measured here: 435.31875 = 2 x 451.9875 -
+    468.65625, A at -43 dBFS, B and the product near -105, all on together
+    in about two thirds of its transmissions.) sources: {Hz: (sorted spans,
+    median dBFS)}.
+
+    Every qualifying pair is kept (_flags['intermod_all']); a mirror pair
+    (U = 2A - B and B = 2A - U, both unknowns, each qualifying with the
+    other about the same A) can't be told apart by timing, so neither is
+    ruled out: _flags['intermod_mirror'] and ['intermod_pair'] (A, the two).
+    _flags['intermod'] is the best (A, B, share, chance), a mirror one if
+    any, and a hint"""
     import bisect
     strong = sorted(sources, key=lambda h: -sources[h][1])[:INTERMOD_SOURCES]
     info = {}
     for h in sources:
         spans = sources[h][0]
         airtime = sum((e - s0).total_seconds() for s0, e in spans)
-        info[h] = (spans, [x[0] for x in spans], max((e - s0 for s0, e in spans), default=datetime.timedelta(0)),
-                   min(1.0, airtime / log_seconds) if log_seconds > 0 else 0, sources[h][1])
+        info[h] = ((spans, [x[0] for x in spans], max((e - s0 for s0, e in spans), default=datetime.timedelta(0))),
+                   min(1.0, airtime / window_seconds) if window_seconds > 0 else 0, sources[h][1])
     keys = sorted(info)
     for r in rows:
         u, spans = r['_hz'], r['_spans']
-        if not spans:
-            continue
-        best = None
-        for a in strong:
+        found = []
+        for a in strong if spans else ():
             if a == u:
                 continue
             want = 2 * a - u                       # the B that makes 2A - B = U
@@ -492,34 +517,30 @@ def intermod(rows, sources, log_seconds):
                 if b in (a, u):
                     continue
                 sa, sb = info[a], info[b]
-                if float(r['dbfs']) > sa[4] - INTERMOD_WEAKER_DB:
+                if float(r['dbfs']) > sa[2] - INTERMOD_WEAKER_DB:
                     continue
-                both = sum(1 for sp in spans
-                           if covered_by(sp, sa[0], sa[1], sa[2]) and covered_by(sp, sb[0], sb[1], sb[2]))
-                share = both / len(spans)
-                chance = sa[3] * sb[3]
-                if share >= INTERMOD_SHARE and share >= INTERMOD_OVER_CHANCE * chance \
-                        and (best is None or share > best[2]):
-                    best = (a, b, share, chance)
-        if best is not None:
-            r['_flags']['intermod'] = best
-    # A mirror pair (U = 2A - B and B = 2A - U, both unknowns, both flagged
-    # with the same A): the two come together, so timing can't say which is
-    # the station and which its product. Neither is ruled out; both say so.
-    # Otherwise (B listed, configured, or not itself a product) U is the product
+                share = sum(1 for sp in spans if all_on(sp, sa[0], sb[0])) / len(spans)
+                chance = sa[1] * sb[1]
+                if share >= INTERMOD_SHARE and share >= INTERMOD_OVER_CHANCE * chance:
+                    found.append((a, b, share, chance))
+        r['_flags']['intermod_all'] = found
     by_hz = {r['_hz']: r for r in rows}
     for r in rows:
-        im = r['_flags'].get('intermod')
-        if im is None:
+        found = r['_flags'].get('intermod_all') or []
+        if not found:
             continue
-        a, b, share, chance = im
-        other = by_hz.get(b)
-        mutual = other is not None and (other['_flags'].get('intermod') or (None,))[0] == a
-        r['_flags']['intermod_mirror'] = mutual
+        mirrors = [c for c in found if c[1] in by_hz
+                   and any(o[0] == c[0] and o[1] == r['_hz'] for o in by_hz[c[1]]['_flags'].get('intermod_all') or [])]
+        best = max(mirrors or found, key=lambda c: c[2])
+        a, b, share, chance = best
+        r['_flags']['intermod'] = best
+        r['_flags']['intermod_mirror'] = bool(mirrors)
+        if mirrors:
+            r['_flags']['intermod_pair'] = (a, min(r['_hz'], b), max(r['_hz'], b))
         what = (f'with {b / 1e6:.5f}, a mirror pair about {a / 1e6:.5f}: one is likely the other\'s intermod product'
-                if mutual else f'intermod? 2 x {a / 1e6:.5f} - {b / 1e6:.5f}')
-        r['hint'] = '; '.join(x for x in (r['hint'], f'{what} (both on in {100 * share:.0f}% of its transmissions, '
-                                          f'{100 * chance:.1f}% by chance)') if x)
+                if mirrors else f'intermod? 2 x {a / 1e6:.5f} - {b / 1e6:.5f}')
+        r['hint'] = '; '.join(x for x in (r['hint'], f'{what} (all on together in {100 * share:.0f}% of its '
+                                          f'transmissions, {100 * chance:.1f}% by chance)') if x)
 
 
 def overlap(a, b):
