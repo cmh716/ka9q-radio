@@ -261,12 +261,14 @@ def input_output(hz):
     return None
 
 
-def unknowns(paths, activity_path, coverage=None, tuned=()):
+def unknowns(paths, activity_path, coverage=None, tuned=(), since=None):
     """coverage: activity's stretches (each frequency's monitored time);
     tuned: the stretches it recorded itself (start, end, centre Hz): the
     receiver's centre while each was heard"""
     """The log's channels no list has (within MATCH_HZ) and no radiod
-    channel was on (its known column): per 6.25 kHz channel, busiest first"""
+    channel was on (its known column): per 6.25 kHz channel, busiest first.
+    since: only the log from then (an aware datetime; the caller clips the
+    coverage to match)"""
     listed = {}
     for path in paths:
         _, rows = read_candidates(path)
@@ -302,6 +304,8 @@ def unknowns(paths, activity_path, coverage=None, tuned=()):
                 over = float(r['db_over_floor'])
                 dbfs = float(r['dbfs'])
             except (KeyError, ValueError, TypeError):
+                continue
+            if since is not None and start < since:
                 continue
             every[ch].append((start, start + datetime.timedelta(seconds=secs), dbfs))
             if too_wide(r):

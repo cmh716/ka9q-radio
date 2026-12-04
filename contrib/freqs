@@ -7,6 +7,7 @@
   freqs status          what's running, how much evidence there is, what's waiting
   freqs rotate          the activity log cut to its last 3 days (the rest archived): weekly
   freqs radios [MHz]    the radios heard on each channel (MDC-1200, FleetSync, DTMF), by fleet
+  freqs intermod [--since TIME]  intermodulation products among the unknowns, by source
 
 The evidence: activity's log (every transmission the receiver hears) and
 tone-survey's results (the tone or digital mode of each), both running all
@@ -1038,14 +1039,17 @@ def review(s, quiet=False):
     return rows
 
 
-def unknown_list(s, coverage):
-    """The unknowns report's rows: busy frequencies no list has, triaged"""
+def unknown_list(s, coverage, since=None):
+    """The unknowns report's rows: busy frequencies no list has, triaged
+    (since: only the log, and the coverage, from then)"""
     lists = [str(s['catalog'] / 'master.csv')]
     for folder in (s['downloads'], s['sites']):
         if folder.is_dir():
             lists += sorted(str(p) for p in folder.glob('*.csv') if p.is_file())
+    if since is not None and coverage:
+        coverage = [(max(a, since), b, lo, hi) for a, b, lo, hi in coverage if b > since]
     tuned = [(a, b, round((lo + hi) / 2)) for a, b, lo, hi in (coverage or [])]
-    return survey.unknowns(lists, str(s['activity']), coverage, tuned)
+    return survey.unknowns(lists, str(s['activity']), coverage, tuned, since)
 
 
 def intermod_summary(found):
@@ -1357,6 +1361,52 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
             print(f'{p}: older than {keep_weeks} weeks, deleted')
 
 
+# --- intermodulation, on its own ---
+
+def parse_since(text):
+    """'2026-12-04 16:35' (local time), '2026-12-04 21:35Z' (UTC), or a
+    number of hours ago ('48h'): an aware datetime"""
+    text = text.strip()
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)h', text)
+    if m:
+        return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(m.group(1)))
+    utc = text.endswith('Z')
+    t = datetime.datetime.fromisoformat(text.rstrip('Z').replace('T', ' '))
+    return t.replace(tzinfo=datetime.timezone.utc) if utc else t.astimezone()
+
+
+def intermod_report(s, since=None, top=10):
+    """The intermodulation summary alone, with each source's busiest
+    products: before and after a change at the receiver (gain, a filter, the
+    antenna), with --since the moment of the change"""
+    logged, transmissions, coverage = survey.evidence(str(s['activity']))
+    if since is not None and coverage is None and logged:
+        coverage = None  # (no coverage file: the log's own span, from since)
+    found = unknown_list(s, coverage, since)
+    watched = coverage if coverage else None
+    if watched and since is not None:
+        watched = [(max(a, since), b, lo, hi) for a, b, lo, hi in watched if b > since]
+    days = (survey.merged_seconds((a, b) for a, b, _, _ in watched) / 86400) if watched else days_watched(None, logged)
+    print(f"{days:.1f} days watched{' since ' + since.strftime('%Y-%m-%d %H:%M %Z') if since else ''}; "
+          f"{len(found)} frequencies in no list heard.")
+    summary = intermod_summary(found)
+    if not summary:
+        print('No intermodulation products found among them.')
+        return summary
+    for a, n, pairs in summary[:5]:
+        print(f'{a / 1e6:.5f}: {n} unknowns look like its intermodulation products (2A - B)'
+              + (f', {pairs} of them mirror pairs' if pairs else ''))
+        rows = sorted((r for r in found if any(c[0] == a for c in r['_flags'].get('intermod_all') or ())),
+                      key=lambda r: -r['transmissions'])
+        for r in rows[:top]:
+            c = max((c for c in r['_flags']['intermod_all'] if c[0] == a), key=lambda c: c[2])
+            print(f"  {r['frequency_mhz']}  heard {r['transmissions']:>5} times, {r['dbfs']} dBFS: "
+                  f"2 x {a / 1e6:.5f} - {c[1] / 1e6:.5f}, all on together {100 * c[2]:.0f}%")
+        if len(rows) > top:
+            print(f'  ... and {len(rows) - top} more')
+    return summary
+
+
 # --- the radios heard on each channel ---
 
 MDC_GAP = 0x100     # MDC IDs this close or closer (as the hex numbers they are): grouped
@@ -1506,6 +1556,9 @@ def main(argv=None):
     c = sub.add_parser('config', help='what the radiod config would change; --write writes it')
     c.add_argument('--write', action='store_true')
     sub.add_parser('status', help="what's running, how much evidence, what's waiting")
+    im = sub.add_parser('intermod', help='the intermodulation products among the unknowns, by source (to compare before and after a change)')
+    im.add_argument('--since', help="only the log from then: '2026-12-04 16:35' (local), '...Z' (UTC), or '48h' ago")
+    im.add_argument('--top', type=int, default=10, help='products listed per source (default 10)')
     rd = sub.add_parser('radios', help='the radios heard on each channel (MDC-1200, FleetSync, DTMF), grouped into fleets')
     rd.add_argument('mhz', nargs='?', type=float, help='only this frequency')
     rd.add_argument('--min', type=int, default=1, help='only channels with radios heard this often (default 1)')
@@ -1521,6 +1574,8 @@ def main(argv=None):
             apply(s)
         elif args.command == 'config':
             config(s, args.write)
+        elif args.command == 'intermod':
+            intermod_report(s, parse_since(args.since) if args.since else None, args.top)
         elif args.command == 'radios':
             radios(s, args.mhz, args.min)
         elif args.command == 'rotate':

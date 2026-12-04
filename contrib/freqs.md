@@ -307,6 +307,20 @@ That is the signal to filter: a notch (cavity or band-reject filter) at its
 frequency in the antenna line, a different antenna position, or less gain
 in front of the receiver, then a week's new evidence to see them go.
 
+`freqs intermod` prints that summary alone, each source with its busiest
+products, for comparing before and after a change. `--since` takes only the
+log from the moment of the change (`'2026-12-04 16:48'` local time, `...Z`
+UTC, or `48h` ago), so the old log needn't be cut:
+
+```sh
+freqs intermod                              # the whole log: the baseline
+freqs intermod --since '2026-12-04 16:48'   # since the change
+```
+
+Compare like with like: the counts grow with the time watched (printed on
+its first line), so a few days after against a few days before. It takes as
+long as a review (minutes, on a week's log).
+
 ### Housekeeping
 
 - `catalog/backups/` gets a copy of the catalog before every change. Delete old

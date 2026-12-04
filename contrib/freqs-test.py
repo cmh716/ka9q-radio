@@ -724,5 +724,21 @@ fr2 = [{'_hz': 40, '_flags': {'intermod': (2, 50, .95, 0), 'intermod_all': [(2, 
 summ = dict((a, (n, p)) for a, n, p in freqs.intermod_summary(fr2))
 check(summ.get(1) == (2, 1) and summ.get(2) == (2, 1), f'a source both rows passed over: still counted, 2 unknowns, 1 pair ({summ})')
 
+# freqs intermod: --since's forms; the report runs, and --since leaves out what came before
+t_utc = freqs.parse_since('2026-11-25 12:00Z')
+check(t_utc == datetime.datetime(2026, 11, 25, 12, 0, tzinfo=datetime.timezone.utc), 'since: UTC with Z')
+check(freqs.parse_since('2026-11-25 12:00').tzinfo is not None, 'since: local time, made aware')
+ago = freqs.parse_since('48h')
+check(abs((datetime.datetime.now(datetime.timezone.utc) - ago).total_seconds() - 48 * 3600) < 5, 'since: 48h ago')
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.intermod_report(s)
+check('days watched' in out.getvalue(), f'the report runs ({out.getvalue()[:80]!r})')
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.intermod_report(s, freqs.parse_since('2030-01-01 00:00Z'))
+check('since 2030-01-01' in out.getvalue() and '0 frequencies in no list heard' in out.getvalue(),
+      f'--since after the log: nothing from before counted ({out.getvalue()[:120]!r})')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
