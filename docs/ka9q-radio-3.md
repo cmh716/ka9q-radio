@@ -598,7 +598,11 @@ at key-up or the end: MDC-1200, FleetSync and FleetSync II, DTMF. With
 **-v** each is logged at the call's end, with the call: "ltr 451550 LTR
 unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src -", " EMERGENCY" after
 an MDC emergency; contrib/radio-mqtt publishes them. A digital call's audio
-is its vocoder's, and carries no such bursts.)
+is its vocoder's, and carries no such bursts. Only with -v (the log is
+where they go). A followed call is joined once its grant is read, so a
+burst sent the instant the radio keys up can be partly or wholly missed;
+one sent at the end of the transmission, or on a call on the channel's own
+repeater, is caught.)
 
 LTR Standard is trunked analog FM with no control channel: every repeater
 sends 300 bit/s data under the voice, saying which talkgroup's call it is

@@ -479,8 +479,8 @@ static bool unit_call(chan_t const *chan){
   return strcmp(chan->dv.call_mode,"LTR") == 0 || strcmp(chan->dv.call_mode,"FM") == 0;
 }
 static void unit_feed(chan_t *chan,float const *audio,int n){
-  if(!unit_call(chan))
-    return;
+  if(Verbose == 0 || !unit_call(chan))
+    return; // (logged only with -v: without it, nothing would read the result)
   struct unitid_detect *u = chan->dv.unitid;
   if(u == NULL){
     if((u = malloc(sizeof *u)) == NULL)
