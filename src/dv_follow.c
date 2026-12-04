@@ -319,6 +319,7 @@ void dv_follow_event(struct dv_follow *f, dv_event const *event){
     // (control-channels, or where it has been heard): a rest channel left
     // out of control-channels, eg one too weak here, is not chased
     f->capplus = true;
+    f->rest_move = 0; // (a newer announcement replaces any move still pending from this block)
     uint64_t const hz = nxdn_channel_hz(f->chan,e->channel);
     uint64_t const here = (uint64_t)llrint(f->chan->tune.freq);
     // (every status's, not only a change: a follower that has drifted off,

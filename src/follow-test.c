@@ -692,6 +692,21 @@ int main(void){
   check(Chan.tune.freq == 463300000,"Capacity Plus: the same announcement again steers it back to the rest channel");
   dv_follow_destroy(F);
 
+  // Two announcements in one block: the later one decides
+  Chan.tune.freq = 461350000;
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  run(2,false);
+  Tunes = 0;
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 2, .slot = 0 }; dv_follow_event(F,&e); }
+  run(1,false);
+  check(Tunes == 0 && Chan.tune.freq == 461350000,"Capacity Plus: moved to B, then back here, in one block: stays");
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 9, .slot = 0 }; dv_follow_event(F,&e); }
+  run(1,false);
+  check(Tunes == 0,"Capacity Plus: moved to B, then to an LCN it can't use, in one block: stays");
+  dv_follow_destroy(F);
+
   // A listed rest channel outside the front end's coverage: not tuned to
   Chan.tune.freq = 461350000;
   Frontend.max_IF = 2000000;                     // (covers to 462 MHz: 463.3 outside)
