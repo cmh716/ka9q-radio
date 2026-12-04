@@ -68,7 +68,9 @@ for DMR, D-STAR and YSF.
    source.
 10. [ ] **Watchlist alerts**: notify, log or record when a talkgroup,
     callsign, radio ID or tone is heard. Two-tone paging (3) is one
-    trigger: design them together.
+    trigger: design them together. Mostly met by radio-mqtt (13) and Home
+    Assistant automations on its messages (contrib/radio-mqtt.md,
+    contrib/home-assistant/): what's left is the paging trigger.
 11. [ ] **POCSAG/FLEX paging** (hospitals, some fire departments): for VHF
     (152-159 MHz) and 929 MHz. Not on this UHF window: the Part 22 paging
     channels 454.025-454.650 are in DMR (SaiaNet), NXDN and analog use here
@@ -105,11 +107,16 @@ for DMR, D-STAR and YSF.
     telemetry; SatNOGS. After TinyGS.
 18. [ ] **Band openings (tropo)**: from activity's log, a sudden flood of new
     weak carriers at night (Ontario across the lake): an alert.
-19. [ ] **Intermodulation finder**: check the unknowns' same-second groups
-    against sums and differences of the strong local signals (the Alden
-    school repeater 451.9875, the hotspot, the meter transmitter at
-    468.65625: 435.31875 = 2 x 451.9875 - 468.65625), to show what a notch
-    would clean up.
+19. [x] **Intermodulation finder** (frequency-survey's unknowns triage,
+    freqs intermod, freqs.md): 2A - B products, all three on at once over
+    the stretches all were watched, mirror pairs noted. 2026-12-04: 451.9875
+    (Alden CSD, -43 dBFS) the source of ~75 unknowns, 462.6625 (FRS/GMRS 5)
+    ~20; none of the 50 catalog channels approved from unknowns is one.
+    Gain test running from 2026-12-04 16:48 UTC (lna_gain 1, vga_gain 10,
+    AGC off; baseline 73 products in 6.9 days): `freqs intermod --since
+    '2026-12-04 16:48:51Z'` after a few days. Early sign: 435.31875 barely
+    weaker, so the products form after the LNA (or outside): a notch at
+    451.9875 the likely fix.
 20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
     (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
 21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus. The biggest gap; a project on the scale
@@ -138,6 +145,18 @@ for DMR, D-STAR and YSF.
     continuation fragments (skipped), the neighbour (0x3B)
     and private-call (0x3D) blocks. (The casinos aren't Capacity Plus:
     NXDN Type-C, 55-business-trunked.conf.)
+    SaiaNet sites (2026-12-04, a survey of RadioReference's lists, which
+    are incomplete): Seneca One, followed (40-saianet.conf), cc 1, LCN 4 =
+    424.7125 (its control channel's other slot; trunk-map). Grand Island
+    (026), cc 6, control 424.4125, LCNs 3 424.600, 4 424.6375, 5 424.4375,
+    6 424.8875 (trunk-map, 4 h; no others granted): followed from
+    2026-12-04 22:00 (41-saianet-gi.conf), not yet seen live in business
+    hours. Buffalo State (028), cc 8, voice on 424.325, no control channel
+    among its listed three. 428.725: SaiaNet talkgroups and radio IDs,
+    location polling, cc 10, in no list and no license here; probably
+    Perrysburg (003), whose listed 461.350 also carries cc 10 (its control,
+    451.700, not heard here). Seneca Nation's voice repeaters still
+    unknown.
 22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with
     transcripts), pages, rtl_433 devices, alerts.
 23. [x] **rtl_433** (contrib/rtl433-feed, rtl433.md): its decoders on a radiod
@@ -228,6 +247,15 @@ for DMR, D-STAR and YSF.
       audible difference).
 
 ## Housekeeping
+
+- [ ] Deferred minor fixes (Codex findings set aside as not worth a round
+      of their own; to do the next time that code is touched):
+  - frequency-survey.py intermod(): a transmission crossing the edge of
+    the shared coverage counts its whole length; count only the part
+    inside (Codex on 3374bc1e).
+  - freqs parse_since(): an absolute --since out of datetime's range
+    (0001-01-01T00:00:00+01:00) overflows in astimezone(): report it as
+    an invalid cutoff (Codex on 3af2b13e).
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
