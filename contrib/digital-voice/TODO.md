@@ -129,8 +129,13 @@ for DMR, D-STAR and YSF.
     cc 14: rest LSN 3 or 4, LCN 2, itself; TG 100/101, radios 4004, 6001,
     6005, 6008) and Seneca Nation (453.2875, cc 8: rest LSN 3, LCN 2;
     its other listed frequencies silent: the voice repeaters elsewhere,
-    trunk-map to find). Not yet live: following a moving rest channel
-    (control-channels), continuation fragments (skipped), the neighbour (0x3B)
+    trunk-map to find). Following confirmed live 2026-12-04 on Cleveland
+    Hill (capacity-plus = yes, control-channels = "461m35"): a TG 100
+    grant from the rest channel's status followed onto 461.350 slot 1,
+    204 voice frames, the talker (2004) from the voice; the rest channel's
+    moves to the weak 463.300 logged and not chased. Not yet live: moving
+    with the rest channel (both repeaters in control-channels),
+    continuation fragments (skipped), the neighbour (0x3B)
     and private-call (0x3D) blocks. (The casinos aren't Capacity Plus:
     NXDN Type-C, 55-business-trunked.conf.)
 22. [ ] **One web dashboard**: the waterfall, activity, recent calls (with
