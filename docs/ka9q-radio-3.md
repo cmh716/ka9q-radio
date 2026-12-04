@@ -569,16 +569,22 @@ channel, a logical slot, when it moves ("Capacity Plus rest channel LSN 3
 ("Capacity Plus private voice or data to radio 6005 LCN 2 slot 2"; slots
 1-8 only). A status too long for one block continues in the next; those
 continuations aren't read. Following is
-set up as for Connect Plus, with every repeater in **control-channels**
-(the follower moves to whichever is the rest channel when the one it's on
-goes quiet) and in **dmr-channels**:
+set up as for Connect Plus, with the repeaters in **dmr-channels** and those
+that may carry the rest channel in **control-channels**. When a status names
+a new rest channel (any repeater's status names it), the follower moves
+there, if it's one of control-channels; one left out (too weak here, say)
+isn't chased ("rest channel now LCN 1 (463.3000 MHz), not in
+control-channels: staying"). An idle rest channel keys up for its status
+only now and then, so a Capacity Plus control channel is taken as gone
+only after 90 s of silence (not 5), and each other one is given a minute
+to speak while searching:
 
     [Cleveland-Hill]
     mode = dmr
     follow = yes
     voice-channels = 2
     freq = "461m35"
-    control-channels = "461m35 463m3"
+    control-channels = "461m35 463m3"   # or "461m35" alone, if 463.3 is too weak here
     dmr-channels = "1:463m3 2:461m35"
     data = clevehill.local
 

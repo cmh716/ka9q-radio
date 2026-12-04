@@ -596,6 +596,12 @@ private:
       std::snprintf(e.text, sizeof e.text, "Capacity Plus rest channel LSN %d (LCN %d slot %d)", st.rest_lsn,
                     st.rest_lcn, st.rest_slot + 1);
       event_callback_(event_user_, &e);
+      // ...and to a follower: where idle radios, and the system's status, now are
+      dv_event r{};
+      r.type = DV_EVENT_REST;
+      r.channel = static_cast<uint16_t>(st.rest_lcn);
+      r.slot = st.rest_slot;
+      event_callback_(event_user_, &r);
     }
     for (int k = 0; k < st.ncalls; k++) {
       capplus_call const& c = st.calls[k];

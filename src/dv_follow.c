@@ -36,6 +36,12 @@ extern int Overlap; // fast convolution overlap factor (radio.c)
 #define FOLLOW_CC_SEARCH (DV_IQ_SAMPRATE_RADIOD * 5)   // gone this long: look for it on the site's other control channels
 #define FOLLOW_CC_DWELL (DV_IQ_SAMPRATE_RADIOD * 2)    // give each this long to produce a control message
 #define FOLLOW_CONTROLS 32
+// A DMR Capacity Plus rest channel sends its status only now and then while
+// the system is idle (a short key-up, silence between): its silences are
+// waited out far longer before it's taken as gone, and each candidate given
+// longer to speak
+#define FOLLOW_CAPPLUS_SEARCH (DV_IQ_SAMPRATE_RADIOD * 90)
+#define FOLLOW_CAPPLUS_DWELL (DV_IQ_SAMPRATE_RADIOD * 60)
 
 struct follow_grant {
   bool valid;
@@ -95,6 +101,7 @@ struct dv_follow {
   int ncontrols;
   bool searching;            // the control channel went: trying the others in turn
   uint64_t tried_at;         // when the current one was tuned
+  bool capplus;              // a Capacity Plus site (its rest channel has been named): quiet between statuses
 };
 
 static bool is_nxdn(chan_t const *chan){
@@ -295,6 +302,37 @@ void dv_follow_event(struct dv_follow *f, dv_event const *event){
   }
   if(e->type == DV_EVENT_CONTROL){
     add_control(f,e->freq_hz);
+    return;
+  }
+  if(e->type == DV_EVENT_REST){
+    // Capacity Plus: the rest channel named (any repeater's status names it).
+    // Moved to, if it's one of the control channels this follower may use
+    // (control-channels, or where it has been heard): a rest channel left
+    // out of control-channels, eg one too weak here, is not chased
+    f->capplus = true;
+    uint64_t const hz = nxdn_channel_hz(f->chan,e->channel);
+    uint64_t const here = (uint64_t)llrint(f->chan->tune.freq);
+    if(hz == 0){
+      if(Verbose > 0)
+	fprintf(stderr,"%s DMR Capacity Plus rest channel LCN %u isn't in dmr-channels: staying\n",f->chan->name,(unsigned)e->channel);
+      return;
+    }
+    if(hz == here)
+      return;
+    bool listed = false;
+    for(int i = 0; i < f->ncontrols; i++)
+      listed = listed || f->controls[i] == hz;
+    if(!listed){
+      if(Verbose > 0)
+	fprintf(stderr,"%s DMR Capacity Plus rest channel now LCN %u (%.4f MHz), not in control-channels: staying on %.4f MHz\n",
+		f->chan->name,(unsigned)e->channel,hz * 1e-6,here * 1e-6);
+      return;
+    }
+    if(Verbose > 0)
+      fprintf(stderr,"%s DMR Capacity Plus rest channel moved to LCN %u: %.4f MHz\n",f->chan->name,(unsigned)e->channel,hz * 1e-6);
+    set_freq(f->chan,(double)hz);
+    f->searching = false;
+    f->tried_at = f->now; // (its silence counted from here)
     return;
   }
   if(e->type != DV_EVENT_GRANT && e->type != DV_EVENT_UPDATE)
@@ -542,8 +580,8 @@ void dv_follow_block(struct dv_follow *f, dv_stats const *cc, int count){
       fprintf(stderr,"%s %s control channel found on %.4f MHz\n",f->chan->name,system_name(f->chan),f->chan->tune.freq * 1e-6);
     f->searching = false;
     add_control(f,(uint64_t)llrint(f->chan->tune.freq)); // somewhere to come back to
-  } else if(f->searching ? f->now - f->tried_at > FOLLOW_CC_DWELL
-	    : f->now - (f->cc_seen > f->tried_at ? f->cc_seen : f->tried_at) > FOLLOW_CC_SEARCH)
+  } else if(f->searching ? f->now - f->tried_at > (f->capplus ? FOLLOW_CAPPLUS_DWELL : FOLLOW_CC_DWELL)
+	    : f->now - (f->cc_seen > f->tried_at ? f->cc_seen : f->tried_at) > (f->capplus ? FOLLOW_CAPPLUS_SEARCH : FOLLOW_CC_SEARCH))
     try_next_control(f);
   for(int i = 0; i < f->nlanes; i++)
     lane_block(f,&f->lanes[i],cc);
@@ -660,7 +698,7 @@ bool dv_follow_source(struct dv_follow const *f, int lane, char *buf, size_t len
     return false;
   else if(is_ltr(f->chan) && f->cc_ever)
     snprintf(buf,len,"LTR R%u",f->cc_nac); // an idle repeater says so only every ten seconds
-  else if(f->cc_ever && f->now - f->cc_seen <= FOLLOW_CC_LOST)
+  else if(f->cc_ever && f->now - f->cc_seen <= (f->capplus ? FOLLOW_CAPPLUS_SEARCH : FOLLOW_CC_LOST))
     snprintf(buf,len,is_nxdn(f->chan) ? "CC R%u" : is_dmr(f->chan) ? "CC CC%u" : "CC N%03X",f->cc_nac);
   else if(f->searching)
     snprintf(buf,len,"CC search");

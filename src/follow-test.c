@@ -617,6 +617,57 @@ int main(void){
   dv_follow_destroy(F);
   Chan.p25.ntalkgroups = 0;
 
+  // DMR Capacity Plus: no control channel, a rest channel that moves and
+  // that is quiet between its statuses
+  Chan.demod_type = DMR_DEMOD;
+  Chan.p25.ntalkgroups = 0;
+  Chan.tune.freq = 461350000;
+  Chan.nxdn.nchannels = 2;
+  Chan.nxdn.channels[0].number = 1;
+  Chan.nxdn.channels[0].freq = 463300000;
+  Chan.nxdn.channels[1].number = 2;
+  Chan.nxdn.channels[1].freq = 461350000;
+  Chan.p25.ncontrol = 2;                         // control-channels = "461m35 463m3"
+  Chan.p25.control[0] = 461350000;
+  Chan.p25.control[1] = 463300000;
+  Frontend.frequency = 460000000;
+  Cc.wacn = 0;
+  Cc.last_nac = 14;
+  Cc.tsbks = 1;
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  run(2,false);
+  Tunes = 0;
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 2, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Tunes == 0 && Chan.tune.freq == 461350000,"Capacity Plus: the rest channel named where it is: stays");
+  run(50 * 60,false);                            // a minute with no status
+  check(Tunes == 0 && Chan.tune.freq == 461350000,"Capacity Plus: a minute's silence between statuses waited out (not 5 s)");
+  check(dv_follow_source(F,0,text,sizeof text) && strcmp(text,"CC CC14") == 0,"Capacity Plus: and still shown as found, \"CC CC14\"");
+  { dv_event e = { .type = DV_EVENT_GRANT, .channel = 2, .slot = 0, .group = 101 }; dv_follow_event(F,&e); }
+  run(2,false);
+  check(following() == 461350000 && F->lanes[0].cur.slot == 0,"Capacity Plus: a group call on the rest channel's repeater followed (no source)");
+  F->lanes[0].voice->st.call_serial++;
+  run(200,false);
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Tunes == 1 && Chan.tune.freq == 463300000,"Capacity Plus: the rest channel moved to a listed control channel: followed there");
+  run(50 * 95,false);                            // over 90 s with nothing heard there
+  check(Tunes == 2 && Chan.tune.freq == 461350000,"Capacity Plus: silent 90 s: searches (and back to the other)");
+  run(50 * 30,false);
+  check(Tunes == 2,"Capacity Plus: each candidate given a minute, not 2 s");
+  dv_follow_destroy(F);
+  // Its rest channel's frequency left out of control-channels (too weak here): not chased
+  Chan.tune.freq = 461350000;
+  Chan.p25.ncontrol = 1;                         // control-channels = "461m35"
+  F = dv_follow_create(&Chan,1,NULL,NULL,NULL);
+  run(2,false);
+  Tunes = 0;
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 1, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Tunes == 0 && Chan.tune.freq == 461350000,"Capacity Plus: a rest channel not in control-channels isn't chased");
+  { dv_event e = { .type = DV_EVENT_REST, .channel = 9, .slot = 0 }; dv_follow_event(F,&e); }
+  check(Tunes == 0,"Capacity Plus: a rest LCN not in dmr-channels: stays");
+  dv_follow_destroy(F);
+  Chan.nxdn.nchannels = 0;
+  Chan.p25.ncontrol = 0;
+
   printf(Failures ? "follower tests FAILED\n" : "Follower tests passed\n");
   return Failures ? 1 : 0;
 }

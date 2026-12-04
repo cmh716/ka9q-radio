@@ -126,6 +126,7 @@ typedef enum {
   DV_EVENT_UPDATE = 2,  // a call already granted is still going (fields as GRANT; text empty)
   DV_EVENT_CONTROL = 3, // the site named another of its control channels (freq_hz), once each
   DV_EVENT_NOTE = 4,    // logged only (text): a DMR control block, for working out a system
+  DV_EVENT_REST = 5,    // DMR Capacity Plus: the rest channel is now logical channel `channel` (slot: its timeslot)
 } dv_event_type;
 
 typedef struct {
