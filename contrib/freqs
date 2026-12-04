@@ -1369,10 +1369,20 @@ def parse_since(text):
     text = text.strip()
     m = re.fullmatch(r'(\d+(?:\.\d+)?)h', text)
     if m:
-        return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(m.group(1)))
+        try:
+            return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(m.group(1)))
+        except OverflowError:
+            raise ValueError(f'--since {text}: too long ago') from None
     utc = text.endswith('Z')
     t = datetime.datetime.fromisoformat(text.rstrip('Z').replace('T', ' '))
     return t.replace(tzinfo=datetime.timezone.utc) if utc else t.astimezone()
+
+
+def nonnegative(text):
+    n = int(text)
+    if n < 0:
+        raise argparse.ArgumentTypeError(f'{text}: not 0 or more')
+    return n
 
 
 def intermod_report(s, since=None, top=10):
@@ -1380,13 +1390,14 @@ def intermod_report(s, since=None, top=10):
     products: before and after a change at the receiver (gain, a filter, the
     antenna), with --since the moment of the change"""
     logged, transmissions, coverage = survey.evidence(str(s['activity']))
-    if since is not None and coverage is None and logged:
-        coverage = None  # (no coverage file: the log's own span, from since)
     found = unknown_list(s, coverage, since)
-    watched = coverage if coverage else None
-    if watched and since is not None:
-        watched = [(max(a, since), b, lo, hi) for a, b, lo, hi in watched if b > since]
-    days = (survey.merged_seconds((a, b) for a, b, _, _ in watched) / 86400) if watched else days_watched(None, logged)
+    # The time watched, from the same cut: the coverage clipped to it (none
+    # left: none watched), or, without coverage, the log's rows from then
+    if coverage:
+        watched = coverage if since is None else [(max(a, since), b, lo, hi) for a, b, lo, hi in coverage if b > since]
+        days = survey.merged_seconds((a, b) for a, b, _, _ in watched) / 86400
+    else:
+        days = days_watched(None, [t for t in logged if since is None or t[1] >= since])
     print(f"{days:.1f} days watched{' since ' + since.strftime('%Y-%m-%d %H:%M %Z') if since else ''}; "
           f"{len(found)} frequencies in no list heard.")
     summary = intermod_summary(found)
@@ -1403,7 +1414,7 @@ def intermod_report(s, since=None, top=10):
             print(f"  {r['frequency_mhz']}  heard {r['transmissions']:>5} times, {r['dbfs']} dBFS: "
                   f"2 x {a / 1e6:.5f} - {c[1] / 1e6:.5f}, all on together {100 * c[2]:.0f}%")
         if len(rows) > top:
-            print(f'  ... and {len(rows) - top} more')
+            print(f'  ... and {len(rows) - top} more' if top else f'  ({len(rows)} products)')
     return summary
 
 
@@ -1558,7 +1569,7 @@ def main(argv=None):
     sub.add_parser('status', help="what's running, how much evidence, what's waiting")
     im = sub.add_parser('intermod', help='the intermodulation products among the unknowns, by source (to compare before and after a change)')
     im.add_argument('--since', help="only the log from then: '2026-12-04 16:35' (local), '...Z' (UTC), or '48h' ago")
-    im.add_argument('--top', type=int, default=10, help='products listed per source (default 10)')
+    im.add_argument('--top', type=nonnegative, default=10, help='products listed per source (default 10; 0: the totals only)')
     rd = sub.add_parser('radios', help='the radios heard on each channel (MDC-1200, FleetSync, DTMF), grouped into fleets')
     rd.add_argument('mhz', nargs='?', type=float, help='only this frequency')
     rd.add_argument('--min', type=int, default=1, help='only channels with radios heard this often (default 1)')

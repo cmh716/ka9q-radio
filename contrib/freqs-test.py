@@ -740,5 +740,18 @@ with contextlib.redirect_stdout(out):
 check('since 2030-01-01' in out.getvalue() and '0 frequencies in no list heard' in out.getvalue(),
       f'--since after the log: nothing from before counted ({out.getvalue()[:120]!r})')
 
+check('0.0 days watched since 2030-01-01' in out.getvalue(), f'--since after the log: 0 days watched, not the whole log ({out.getvalue()[:60]!r})')
+try:
+    freqs.parse_since('999999999999h')
+    check(False, 'an out-of-range --since refused')
+except ValueError:
+    pass
+try:
+    freqs.nonnegative('-1')
+    check(False, 'a negative --top refused')
+except argparse.ArgumentTypeError:
+    pass
+check(freqs.nonnegative('0') == 0, '--top 0: the totals only')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
