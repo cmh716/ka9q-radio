@@ -256,20 +256,6 @@ for DMR, D-STAR and YSF.
   - freqs parse_since(): an absolute --since out of datetime's range
     (0001-01-01T00:00:00+01:00) overflows in astimezone(): report it as
     an invalid cutoff (Codex on 3af2b13e).
-  - radiod's start-up and src/avahi.c's forks (avahi-publish-service and
-    -address, for each section advertised, while other section threads
-    run). Observed: log lines at start that come out twice or spliced
-    into another ("tart_demod"), about 1 start in 15 in ssrc-test.sh,
-    none with advertise = no (which it now uses); in the journal, a
-    garbled line radio-mqtt or trunk-map could misread, at start only.
-    Suspected: stdio's buffer copied by the fork while another thread
-    had a line part written; or the child's own writes to the shared
-    stderr (it prints the command line before exec) interleaving with
-    the parent's. Worse: after a multithreaded fork the service child
-    calls asprintf() and fprintf(), not safe there, and if exec fails
-    both children return -1 into radiod's start-up instead of _exit().
-    Fix: posix_spawnp() for both publishers, the arguments made and
-    errors logged in the parent (Codex on e5397a72).
   - upstream/software_imbe_decoder.cc's output clamps, at 910 (decode(),
     P25 IMBE) and 962 (decode_tap(), the AMBE synthesis D-STAR and YSF
     use): abs((int)sample) converts the float to int only to test it,
