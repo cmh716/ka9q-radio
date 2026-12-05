@@ -1,10 +1,13 @@
 #!/bin/sh
 # ssrc-test: a section's "ssrc =" gives its channel that SSRC, and its name,
 # every start, though sections start in parallel and a follower's voice lanes
-# come later: a follower and a plain channel on one frequency (the plain one
-# fixed), and a channel whose frequency in kHz is that fixed SSRC; and the
-# misuses reported. radiod started on silence from the iq_file front end,
-# several times. Run from src/ after make radiod iq_file.so.
+# come later. A follower and a plain channel on one frequency (the plain one
+# fixed), a channel whose frequency in kHz is a fixed SSRC, sections that
+# can't use the SSRC they give (global, hardware, two frequencies) not taking
+# it from one that can, a follower fixed at the top SSRC (its lanes wrap to
+# 1), and the misuses reported with their channels numbered from their
+# frequencies (away from the lanes' numbers, so exactly theirs). radiod started on silence from the iq_file front end, five
+# times. Run from src/ after make radiod iq_file.so.
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 # (radiod prints frequencies in $LANG's locale: none of its separators here)
@@ -20,6 +23,8 @@ hardware = playback
 status = 239.77.1.10
 data = 239.77.1.11
 ttl = 0
+# (not a receiver section: mustn't take [plain]'s)
+ssrc = 461352
 
 [playback]
 device = iq_file
@@ -28,6 +33,12 @@ file = $dir/zeros.c64
 samprate = 48k
 frequency = 461m35
 loop = yes
+ssrc = 461352
+
+[two-freqs]
+mode = fm
+freq = "461m34 461m345"
+ssrc = 461351
 
 [follower]
 mode = dmr
@@ -51,51 +62,67 @@ mode = fm
 freq = "461m36"
 ssrc = 461351
 
-[two-freqs]
-mode = fm
-freq = "461m34 461m345"
-ssrc = 900000
+[top]
+mode = dmr
+follow = yes
+voice-channels = 3
+freq = "461m37"
+control-channels = "461m37"
+dmr-channels = "1:461m37"
+ssrc = 4294967294
 
 [not-a-number]
 mode = fm
-freq = "461m355"
+freq = "461m39"
 ssrc = -5
 
 [again]
 mode = fm
-freq = "461m358"
+freq = "461m40"
 ssrc = 461352
 EOF
 fail=0
 for run in 1 2 3 4 5; do
   ./radiod -v "$dir/radiod.conf" > "$dir/log" 2>&1 &
   pid=$!
-  # (until every channel has started and the follower opened its lanes)
+  # (until every channel has started and both followers opened their lanes)
   for t in $(seq 1 100); do
-    grep -q 'voice lane 3' "$dir/log" && break
+    [ "$(grep -c 'voice lane 3' "$dir/log")" -ge 2 ] && break
     sleep 0.1
   done
   sleep 0.5
   kill $pid 2>/dev/null || true
   wait $pid 2>/dev/null || true
   pid=
-  # Each section's channel: its SSRC from the start_demod lines (output group
-  # per section is shared here, so by frequency and mode)
-  ssrc_of() { grep -E "start_demod: ssrc [0-9]+, .*demod $1 .*freq $2\.000 Hz" "$dir/log" | sed -E 's/.*ssrc ([0-9]+),.*/\1/' | tr '\n' ' '; }
-  got="plain/follower=$(ssrc_of dmr 461350000) far=$(ssrc_of fm 461360000) neighbour=$(ssrc_of fm 461352000)"
-  lanes=$(grep -E 'voice lane [0-9] on ssrc' "$dir/log" | sed -E 's/.*ssrc //' | tr '\n' ' ')
+  # A frequency's channels' SSRCs (by mode and frequency: the sections share
+  # an output group here), sorted
+  ssrcs() { grep -E "start_demod: ssrc [0-9]+, .*demod $1 .*freq $2\.000 Hz" "$dir/log" | sed -E 's/.*ssrc ([0-9]+),.*/\1/' | sort -n | tr '\n' ' '; }
+  lanes() { grep -E "^dmr $1: voice lane [0-9] on ssrc" "$dir/log" | sed -E 's/.*ssrc //' | tr '\n' ' '; }
+  reserved=' 461351 461352 4294967294 '
   ok=yes
-  case " $(ssrc_of dmr 461350000)" in *" 461352 "*) ;; *) ok=no ;; esac  # plain: its fixed SSRC
-  case " $(ssrc_of dmr 461350000)" in *" 461350 "*) ;; *) ok=no ;; esac  # the follower: its frequency's
-  [ "$(ssrc_of fm 461360000)" = "461351 " ] || ok=no                     # fixed, not near its frequency
-  case "$(ssrc_of fm 461352000)" in 461352*|461351*|461350*|"") ok=no ;; esac # passes the fixed and taken ones
-  case " $lanes " in *" 461352 "*|*" 461351 "*) ok=no ;; esac              # lanes pass over fixed SSRCs
-  [ -n "$lanes" ] || ok=no
-  [ "$(ssrc_of fm 461358000)" != "461352 " ] || ok=no                     # [again]: not [plain]'s
-  echo "run $run: $got lanes=$lanes $ok"
-  [ $ok = yes ] || { fail=1; cat "$dir/log"; }
+  why=
+  expect() { [ "$2" = "$3" ] || { ok=no; why="$why $1=[$2] wanted [$3];"; }; }
+  expect follower+plain "$(ssrcs dmr 461350000)" "461350 461352 "    # plain fixed; the follower its frequency's
+  expect fixed-far "$(ssrcs fm 461360000)" "461351 "                 # fixed, not near its frequency
+  expect top "$(ssrcs dmr 461370000)" "4294967294 "
+  expect top-lanes "$(lanes 4294967294)" "1 2 "                      # past the top: from 1
+  expect two-freqs "$(ssrcs fm 461340000)$(ssrcs fm 461345000)" "461340 461345 " # numbered from their frequencies
+  expect not-a-number "$(ssrcs fm 461390000)" "461390 "
+  expect again "$(ssrcs fm 461400000)" "461400 "                     # not [plain]'s
+  # [neighbour]: from 461352 up, past the fixed and taken ones (which one
+  # depends on the race with the lanes: why ssrc = exists)
+  n=$(ssrcs fm 461352000)
+  case " $n" in " ") ok=no; why="$why neighbour did not start;" ;; esac
+  for x in $n; do case "$reserved 461350 " in *" $x "*) ok=no; why="$why neighbour on $x;" ;; esac; done
+  # The follower's two lanes: distinct, none fixed or another channel's
+  l=$(lanes 461350)
+  set -- $l
+  if [ $# -ne 2 ] || [ "$1" = "$2" ]; then ok=no; why="$why lanes [$l];"; fi
+  for x in $l; do case "$reserved 461350 $n " in *" $x "*) ok=no; why="$why lane on $x;" ;; esac; done
+  echo "run $run: follower+plain=$(ssrcs dmr 461350000)lanes=$l neighbour=$n top lanes=$(lanes 4294967294)$ok"
+  [ $ok = yes ] || { echo "  $why"; fail=1; cat "$dir/log"; }
 done
-# The misuses: reported, and the channels numbered from their frequencies
+# The misuses: reported
 for msg in '\[two-freqs\] ssrc = is for a section of one frequency (it has 2)' \
            "\[not-a-number\] ssrc -5 isn't an SSRC" \
            '\[again\] ssrc 461352 is \[plain\].s (earlier in the config)' ; do

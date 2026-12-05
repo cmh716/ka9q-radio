@@ -160,6 +160,7 @@ static char const *Fixed_owners[MAX_FIXED_SSRCS]; // its section (the first in t
 static int Nfixed_ssrcs;
 static char const *ssrc_owner(uint32_t ssrc);
 static bool parse_ssrc(char const *text,uint32_t *ssrc);
+static int listed_frequencies(char const *sname);
 bool ssrc_fixed(uint32_t ssrc);
 
 
@@ -489,12 +490,17 @@ int loadconfig(char const *file){
   // Process individual demodulator sections in parallel for speed
   int const nsect = iniparser_getnsec(Configtable);
   // Their fixed SSRCs first, held for them (see Fixed_ssrcs)
+  // (Only a receiver section that will use it: one started below, of one
+  // frequency. Any other's would take it from a later section that can)
   for(int sect = 0; sect < nsect; sect++){
     char const * const sname = iniparser_getsecname(Configtable,sect);
     char const * const text = config_getstring(Configtable,sname,"ssrc",NULL);
     uint32_t ssrc;
-    if(text == NULL || config_getboolean(Configtable,sname,"disable",false) || !parse_ssrc(text,&ssrc))
-      continue; // (a bad one is reported by its section)
+    if(text == NULL || strcasecmp(sname,GLOBAL) == 0 || strcasecmp(sname,hardware) == 0
+       || config_getstring(Configtable,sname,"device",NULL) != NULL
+       || config_getboolean(Configtable,sname,"disable",false)
+       || listed_frequencies(sname) != 1 || !parse_ssrc(text,&ssrc))
+      continue; // (a section misusing it is told so when it starts)
     if(ssrc_fixed(ssrc))
       continue; // the first section's (the others are told so)
     if(Nfixed_ssrcs < MAX_FIXED_SSRCS){
@@ -882,14 +888,14 @@ static void *process_section(void *arg){
     char const *owner = NULL;
     if(!parse_ssrc(ssrc_text,&fixed_ssrc))
       fprintf(stderr,"[%s] ssrc %s isn't an SSRC (1 to 4294967294): numbered from the frequency\n",sname,ssrc_text);
-    else if((owner = ssrc_owner(fixed_ssrc)) == NULL || strcmp(owner,sname) != 0){
+    else if(valid != 1){
+      fprintf(stderr,"[%s] ssrc = is for a section of one frequency (it has %d): numbered from the frequency\n",sname,valid);
+      fixed_ssrc = 0;
+    } else if((owner = ssrc_owner(fixed_ssrc)) == NULL || strcmp(owner,sname) != 0){
       if(owner != NULL)
 	fprintf(stderr,"[%s] ssrc %u is [%s]'s (earlier in the config): numbered from the frequency\n",sname,fixed_ssrc,owner);
-      else
+      else // (one frequency listed, but more after a raster, say; or over the limit)
 	fprintf(stderr,"[%s] ssrc %u not held for it: numbered from the frequency\n",sname,fixed_ssrc);
-      fixed_ssrc = 0;
-    } else if(valid != 1){
-      fprintf(stderr,"[%s] ssrc = is for a section of one frequency (it has %d): numbered from the frequency\n",sname,valid);
       fixed_ssrc = 0;
     }
   }
@@ -1005,6 +1011,8 @@ int open_follow_lanes(chan_t *chan){
     int const k = chan->p25.nlanes;
     chan_t *lane = NULL;
     for(int tries = 0; tries < 100; tries++,ssrc++){
+      if(ssrc == 0xffffffffu)
+	ssrc = 1; // (0xffffffff is "none", and 0 isn't used: past the top, from 1)
       if(ssrc_fixed(ssrc))
 	continue; // a section's own (Fixed_ssrcs)
       lane = lookup_or_create_chan(ssrc,template); // locks it
@@ -1055,6 +1063,47 @@ static bool parse_ssrc(char const *text,uint32_t *ssrc){
     return false;
   *ssrc = (uint32_t)v;
   return true;
+}
+// How many frequencies a section lists: its freq = and freq0-9 = (a raster
+// counts as many). For holding a fixed SSRC before the sections start; the
+// section itself counts what's left after except =
+static int listed_frequencies(char const *sname){
+  int n = 0;
+  for(int i = -1; i < 10; i++){
+    char key[10];
+    if(i == -1)
+      snprintf(key,sizeof key,"raster");
+    else
+      snprintf(key,sizeof key,"raster%d",i);
+    if(config_getstring(Configtable,sname,key,NULL) != NULL)
+      return 2;
+    if(i == -1)
+      snprintf(key,sizeof key,"freq");
+    else
+      snprintf(key,sizeof key,"freq%d",i);
+    char const * const list = config_getstring(Configtable,sname,key,NULL);
+    if(list == NULL)
+      continue;
+    for(char const *cp = list; *cp != '\0';){
+      while(*cp == ' ' || *cp == '\t')
+	cp++;
+      if(*cp == '\0')
+	break;
+      n++;
+      while(*cp != '\0' && *cp != ' ' && *cp != '\t')
+	cp++;
+    }
+  }
+  return n;
+}
+// Whether a channel has this SSRC now
+bool chan_exists(uint32_t ssrc){
+  bool found = false;
+  pthread_mutex_lock(&Channel_list_mutex);
+  for(int i = 0; i < Nchannels && !found; i++)
+    found = Channel_list[i].state != CHANNEL_IDLE && Channel_list[i].output.rtp.ssrc == ssrc;
+  pthread_mutex_unlock(&Channel_list_mutex);
+  return found;
 }
 // Whether a section holds this SSRC (Fixed_ssrcs: set before any section
 // starts, read only after)

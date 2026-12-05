@@ -421,6 +421,8 @@ extern float N0_alpha; // smoothing for noise estimator
 // Channel configuration, initialization & manipulation
 int loadconfig(char const *file);
 chan_t *lookup_or_create_chan(uint32_t ssrc,chan_t const *chan);
+bool ssrc_fixed(uint32_t ssrc);   // a section's "ssrc =" (radio.c)
+bool chan_exists(uint32_t ssrc);
 void set_defaults(chan_t *);
 int loadpreset(chan_t *chan,dictionary const *table,char const *preset);
 int start_demod(chan_t * restrict chan);

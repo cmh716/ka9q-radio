@@ -66,7 +66,15 @@ void *radio_status(void *arg){
       break;
     default:
       {
-	// find or create specific chan instance
+	// find or create specific chan instance. Not a new one on a section's
+	// fixed SSRC: commands go to its channel, and when that didn't start,
+	// the SSRC stays its section's (the sections have all started by now:
+	// this thread starts after them)
+	if(ssrc_fixed(ssrc) && !chan_exists(ssrc)){
+	  if(Verbose)
+	    fprintf(stderr,"ssrc %u is a section's fixed SSRC, its channel not running: no channel made for a command\n",ssrc);
+	  break;
+	}
 	chan_t * const chan = lookup_or_create_chan(ssrc,&Template);
 	if(chan == NULL && errno == EBUSY)
 	  break; // being made or closed this instant: the command is dropped (a poll is repeated)
