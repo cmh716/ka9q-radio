@@ -1941,7 +1941,8 @@ def watched_new(s, new_keys, tally):
         if system not in names:
             names[system] = talkgroup_names(s['talkgroups'], system)
         v = tally[(ch, target, src)]
-        p = {'system': system, 'section': section, 'channel': ch, 'frequency': round(hz / 1e6, 5) if hz else None,
+        p = {'event': hashlib.sha1(f'{ch}|{target}|{src}'.encode()).hexdigest()[:16],  # (the same if announced again)
+             'system': system, 'section': section, 'channel': ch, 'frequency': round(hz / 1e6, 5) if hz else None,
              'talkgroup': tg, 'source': src, 'first': datetime.datetime.fromtimestamp(
                  v[3], datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
         if tg is None:
@@ -1987,8 +1988,6 @@ def talkers_update(s, quiet=False, rebuild=False, announce=False):
         if known and not rebuild:
             st['announce'] = (st.get('announce') or []) + watched_new(s, set(tally) - known, tally)
         pending = st.get('announce') or []
-        if announce:
-            st['announce'] = []
         st['updated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
         raw = {k: v for k, v in st.items() if k != 'tally'}
         raw['tally'] = [[ch, target, src] + v for (ch, target, src), v in sorted(tally.items())]
@@ -2011,11 +2010,16 @@ def talkers_update(s, quiet=False, rebuild=False, announce=False):
         old = path.with_name(path.name + '.state')
         if old.exists():
             old.unlink()  # (the store has taken it in)
-        if announce:
-            # (one line each, for radio-mqtt: following this service's journal,
-            # it publishes them as newtalker messages)
+        if announce and pending:
+            # One line each, for radio-mqtt (following this service's journal,
+            # it publishes them as newtalker messages): printed only once the
+            # tally holding them is saved, still pending, and cleared from it
+            # only after. A stop between: printed again next time (each has
+            # its event ID, the same both times), never lost
             for p in pending:
                 print('new talker: ' + json.dumps(p, separators=(',', ':')), flush=True)
+            raw['announce'] = []
+            catalog.write_together({store_path(s): json.dumps(raw) + '\n'})
         if not quiet:
             print(f'{len(events)} calls, grants and radios added ({store_path(s)}, {path})', file=sys.stderr)
         return tally

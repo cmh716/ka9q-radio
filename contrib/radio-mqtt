@@ -468,7 +468,10 @@ def talkers_line(line, now, emit):
             p = json.loads(m.group(1))
         except ValueError:
             return
-        if isinstance(p, dict):
+        # (the fields the alert is made of, each there: else nothing)
+        if (isinstance(p, dict) and all(isinstance(p.get(k), str) and p[k] for k in ('system', 'channel', 'source', 'first'))
+                and (isinstance(p.get('talkgroup'), int) or isinstance(p.get('unit'), str))):
+            p.setdefault('section', '')
             p['time'] = round(now, 1)
             emit('newtalker', p)
 
@@ -575,7 +578,7 @@ def follow_file(path, source, q, poll=0.5):
         at = f.tell()
         line = f.readline()
         if line.endswith(b'\n'):
-            q.put((source, time.time(), line.decode(errors='replace')))
+            q.put((source, time.time(), line.decode(errors='replace'), None))
             continue
         f.seek(at)                       # (nothing, or half a line: again later)
         try:
@@ -597,12 +600,41 @@ def follow_file(path, source, q, poll=0.5):
 
 # --- the journal ---
 
-def follow(argv, source, q):
-    """journalctl -f's lines (JSON), as (source, time, message), into q"""
+def read_cursor(path):
+    try:
+        return path.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def save_cursor(path, cursor):
+    """A source's journal cursor, kept (written aside and renamed)"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_text(cursor + '\n')
+        tmp.replace(path)
+    except OSError as e:
+        print(f'radio-mqtt: {path}: {e}', file=sys.stderr, flush=True)
+
+
+def follow(argv, source, q, cursor_file=None):
+    """journalctl -f's lines (JSON), as (source, time, message, cursor), into
+    q. With cursor_file (an alert's source: its lines mustn't be lost while
+    the bridge is down): from just after the cursor kept there (the main
+    loop keeps each line's once it's handed on), not from now; one
+    journalctl can't seek to: from now"""
     while True:
+        args = list(argv)
+        cursor = read_cursor(cursor_file) if cursor_file is not None else None
+        if cursor and '-n' in args:
+            i = args.index('-n')
+            args[i:i + 2] = ['--after-cursor', cursor]
         try:
-            p = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors='replace')
+            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+            got = False
             for raw in p.stdout:
+                got = True
                 try:
                     j = json.loads(raw)
                 except ValueError:
@@ -611,8 +643,16 @@ def follow(argv, source, q):
                 if isinstance(msg, list):  # (bytes, when not UTF-8)
                     msg = bytes(msg).decode(errors='replace')
                 if msg:
-                    q.put((source, int(j.get('__REALTIME_TIMESTAMP', 0)) / 1e6 or time.time(), msg))
+                    q.put((source, int(j.get('__REALTIME_TIMESTAMP', 0)) / 1e6 or time.time(), msg,
+                           j.get('__CURSOR') if cursor_file is not None else None))
             p.wait()
+            err = p.stderr.read()
+            if cursor and not got and 'cursor' in err.lower():
+                print(f'radio-mqtt: {source}: {err.strip()}: from now', file=sys.stderr, flush=True)
+                try:
+                    cursor_file.unlink()
+                except OSError:
+                    pass
         except OSError as e:
             print(f'radio-mqtt: {argv[0]}: {e}', file=sys.stderr, flush=True)
         time.sleep(5)  # (journalctl gone: again)
@@ -624,6 +664,8 @@ def main(argv=None):
     ap.add_argument('--prefix', help='topics under this (default ka9q/<this host>)')
     ap.add_argument('--radiod', default='radiod@fobos-uhf', help="radiod's systemd unit (system)")
     ap.add_argument('--tone-survey', default='freqs-tone-survey', help="tone-survey's systemd unit (user); '' for none")
+    ap.add_argument('--state', default='~/.local/state/radio-mqtt',
+                    help="where the alert sources' journal cursors are kept, so a restart misses none")
     ap.add_argument('--talkers', default='freqs-talkers',
                     help="freqs-talkers' systemd unit (user): new radios on watched talkgroups; '' for none")
     ap.add_argument('--uls', default='~/.local/share/fcc-uls/uls.db', help="fcc-uls's database: callsigns' licensees")
@@ -656,13 +698,20 @@ def main(argv=None):
     rtl433_base = (a.rtl433_prefix or f'rtl_433/{socket.gethostname().split(".")[0]}').rstrip('/')
 
     q = queue.Queue(maxsize=10000)  # (full: journalctl waits, its pipe holds the rest)
+    # (the alerts' sources resume from their cursors after a restart: voice
+    # samples, from tone-survey's journal on their own, and new talkers; the
+    # rest is live only)
+    state = Path(os.path.expanduser(a.state))
+    cursors = {'samples': state / 'samples.cursor', 'talkers': state / 'talkers.cursor'}
     sources = [(['journalctl', '-f', '-n', '0', '-o', 'json', '-u', a.radiod], 'radiod')]
     if a.tone_survey:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey], 'tone-survey'))
+        sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey,
+                         '-g', ' voice sample [0-9]+ of '], 'samples'))
     if a.talkers:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.talkers], 'talkers'))
     for cmd, name in sources:
-        threading.Thread(target=follow, args=(cmd, name, q), daemon=True).start()
+        threading.Thread(target=follow, args=(cmd, name, q, cursors.get(name)), daemon=True).start()
     rtl433 = Path(os.path.expanduser(a.rtl433)) if a.rtl433 else None
     if rtl433 is not None:
         # (whether it's there yet or not: it waits for the file, eg the bridge
@@ -671,7 +720,7 @@ def main(argv=None):
     calls = Calls(emit)
     while True:
         try:
-            source, t, msg = q.get(timeout=1)
+            source, t, msg, cursor = q.get(timeout=1)
             if source == 'radiod':
                 radiod_line(msg, t, calls, emit)
             elif source == 'rtl433':
@@ -679,8 +728,12 @@ def main(argv=None):
                     emit_raw(topic, text)
             elif source == 'talkers':
                 talkers_line(msg, t, emit)
-            else:
+            elif source == 'samples':
                 tone_line(msg, t, emit, db)
+            elif not TS_SAMPLE.match(msg):  # (samples: their own source's)
+                tone_line(msg, t, emit, db)
+            if cursor:
+                save_cursor(cursors[source], cursor)
         except queue.Empty:
             pass
         calls.sweep(time.time())

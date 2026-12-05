@@ -1149,5 +1149,28 @@ check(again == [], 'watch: announced once')
 rebuilt = run([grant(400.0, 511401, 5)], rebuild=True, announce=True)
 check(rebuilt == [], f'watch: a rebuild announces nothing ({rebuilt})')
 
+# A stop after the checkpoint (here talkers.csv failing to be written): the
+# alerts still pending, printed by the next run, under the same event IDs
+real_write = freqs.catalog.write_together
+def csv_fails(files):
+    if any(str(k).endswith('.csv') for k in files):
+        raise OSError('No space left on device')
+    real_write(files)
+freqs.catalog.write_together = csv_fails
+try:
+    run([grant(500.0, 511401, 6)], announce=True)
+    check(False, 'watch: the failing write reported')
+except OSError:
+    pass
+finally:
+    freqs.catalog.write_together = real_write
+check([p['source'] for p in freqs.read_store(sw).get('announce', [])] == ['6'], 'watch: a stop after the checkpoint: the alert still pending')
+retried = run([], announce=True)
+check([p['source'] for p in retried] == ['6'] and len(retried[0].get('event', '')) == 16,
+      f'watch: ...announced by the next run, with its event ID ({retried})')
+check(not freqs.read_store(sw).get('announce'), 'watch: ...and then cleared')
+ev1 = freqs.watched_new(sw, {('dmr 424712', 'TG 511401', '6')}, freqs.read_store(sw)['tally'])
+check(ev1 and ev1[0]['event'] == retried[0]['event'], 'watch: the event ID the same each time')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

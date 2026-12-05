@@ -7,6 +7,7 @@ import importlib.util
 import socket
 import sqlite3
 import sys
+import os
 import threading
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -476,9 +477,47 @@ rm.talkers_line('new talker: {"system":"saianet","section":"SaiaNet","channel":"
 check(len(got) == 1 and got[0][0] == 'newtalker' and got[0][1]['talkgroup'] == 511401 and got[0][1]['name'] == 'Lancaster PD'
       and got[0][1]['time'] == 7000.0, f'a new talker: published as it came, with the time ({got})')
 got = []
-for bad in ('new talker: {not json', 'new talker: [1, 2]', '12 calls, grants and radios added (x)'):
+for bad in ('new talker: {not json', 'new talker: [1, 2]', '12 calls, grants and radios added (x)', 'new talker: {}',
+            'new talker: {"system":"saianet","channel":"dmr 424712","source":"1","first":"x"}'):  # (no talkgroup nor unit)
     rm.talkers_line(bad, 7000.0, lambda k, p: got.append((k, p)))
 check(got == [], 'other freqs-talkers lines, and broken ones: nothing published')
+
+# The alert sources resume from their journal cursors: journalctl stood in
+# for on the PATH
+import tempfile, queue as qmod
+fdir = Path(tempfile.mkdtemp())
+(fdir / 'journalctl').write_text("""#!/bin/sh
+echo "$@" >> "$FAKE_JLOG"
+case "$*" in
+  *"--after-cursor bad"*) echo "Failed to seek to cursor: Invalid argument" >&2; exit 1 ;;
+  *"--after-cursor c2"*) echo '{"MESSAGE":"new talker: {}","__REALTIME_TIMESTAMP":"3000000","__CURSOR":"c3"}' ;;
+  *) echo '{"MESSAGE":"one","__REALTIME_TIMESTAMP":"1000000","__CURSOR":"c1"}'
+     echo '{"MESSAGE":"two","__REALTIME_TIMESTAMP":"2000000","__CURSOR":"c2"}' ;;
+esac
+sleep 6
+""")
+(fdir / 'journalctl').chmod(0o755)
+os.environ['PATH'] = f"{fdir}:{os.environ['PATH']}"
+os.environ['FAKE_JLOG'] = str(fdir / 'args')
+cf = fdir / 'state' / 'talkers.cursor'
+def items(cursor_file, n):
+    q = qmod.Queue()
+    threading.Thread(target=rm.follow, args=(['journalctl', '--user', '-f', '-n', '0', '-o', 'json'], 'talkers', q, cursor_file),
+                     daemon=True).start()
+    return [q.get(timeout=15) for _ in range(n)]  # (a failed journalctl: retried after 5 s)
+got = items(cf, 2)
+check([(g[2], g[3]) for g in got] == [('one', 'c1'), ('two', 'c2')], f'an alert source: each line with its cursor ({got})')
+rm.save_cursor(cf, 'c2')
+args0 = (fdir / 'args').read_text()
+got = items(cf, 1)
+args = (fdir / 'args').read_text()[len(args0):]
+check(got[0][2] == 'new talker: {}' and '--after-cursor c2' in args and '-n 0' not in args,
+      f'...after a restart, from just after its cursor ({args.strip()})')
+rm.save_cursor(cf, 'bad')
+got = items(cf, 1)
+check(got[0][2] == 'one' and rm.read_cursor(cf) is None, 'a cursor journalctl can\'t seek to: dropped, from now')
+got = items(None, 1)
+check(got[0][3] is None, 'a live source: no cursor kept')
 
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
