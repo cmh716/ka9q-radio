@@ -112,8 +112,9 @@ fail=0
 for run in 1 2 3 4 5; do
   ./radiod -v "$dir/radiod.conf" > "$dir/log" 2>&1 &
   pid=$!
-  # (until every channel has started and both followers opened their lanes)
-  for t in $(seq 1 100); do
+  # (until every channel has started and both followers opened their lanes:
+  # under a second usually, but a busy machine has taken over 10)
+  for t in $(seq 1 600); do
     [ "$(grep -c 'voice lane 3' "$dir/log")" -ge 2 ] && break
     sleep 0.1
   done

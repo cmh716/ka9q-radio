@@ -239,7 +239,13 @@ static void *proc_sig_gen(void *arg){
   long const output_size = lrint(1.5 * Blocktime * frontend->samprate); // allow extra for catchup
 
   if(sdr->modulation != CW && sdr->source != NULL){
+#if !defined(__linux__)
+    pthread_mutex_lock(&Spawn_mutex); // (no pipe2: avahi.c's pipes not yet close-on-exec)
+#endif
     is->source = popen(sdr->source,"r");
+#if !defined(__linux__)
+    pthread_mutex_unlock(&Spawn_mutex);
+#endif
     if(is->source == NULL)
       perror("popen");
   }

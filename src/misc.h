@@ -32,6 +32,11 @@
 #endif
 #define ASSERT_ZEROED(ptr, size) assert(memcmp(ptr, &(typeof(*(ptr))){0}, size) == 0)
 
+// Held while a descriptor exists that a child must not inherit but isn't
+// yet close-on-exec (where pipe2() is missing: avahi.c), and around starting
+// a child that would inherit it (sig_gen's popen()). Unused on Linux
+extern pthread_mutex_t Spawn_mutex;
+
 static inline void ASSERT_UNLOCKED(pthread_mutex_t *mutex){
 #ifndef NDEBUG
   int rc = pthread_mutex_trylock(mutex);

@@ -14,7 +14,7 @@
 #include <stdbool.h>
 #include <ctype.h>
 #include <spawn.h>
-#include <stdatomic.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/wait.h>
@@ -74,62 +74,71 @@ int avahi_start(char const *service_name,char const *service_type,int const serv
 
 // A publisher's output, logged a whole line at a time with its name (its
 // stdout and stderr were radiod's, and its writes spliced into radiod's
-// lines); at its end (it exited: the pipe closed) it's reaped, that pid only
-// (sig_gen's popen() child is pclose()'s to wait for). The thread starts
-// before the publisher does, reading its pipe: the pid comes later, set
-// before the parent closes its write end, which until then holds the pipe
-// open (so the end isn't seen before the pid is there); none (-1): it never
-// started
+// lines); at its end it's reaped, that pid only (sig_gen's popen() child is
+// pclose()'s to wait for). The thread starts after the spawn, the pid given:
+// nothing passes between them later
 struct publisher {
-  _Atomic pid_t pid;
+  pid_t pid;
   int fd;
   char name[32];
 };
+static void log_line(struct publisher const *p,char const *line,size_t n){
+  fprintf(stderr,"%s: %.*s\n",p->name,(int)n,line); // (one call: one line)
+}
 static void *publisher_output(void *arg){
   struct publisher * const p = arg;
   pthread_setname("avahi-out");
-  FILE * const f = fdopen(p->fd,"r");
-  if(f != NULL){
-    char line[512];
-    while(fgets(line,sizeof line,f) != NULL){
-      size_t const n = strcspn(line,"\n");
-      line[n] = '\0';
-      fprintf(stderr,"%s: %s\n",p->name,line); // (one call: one line)
+  char buf[512];
+  size_t have = 0;
+  while(true){
+    ssize_t const n = read(p->fd,buf + have,sizeof buf - have);
+    if(n < 0 && errno == EINTR)
+      continue; // (interrupted: not the end)
+    if(n <= 0)
+      break; // its end (or a read error: then it's waited for all the same)
+    have += (size_t)n;
+    char *start = buf;
+    char *nl;
+    while((nl = memchr(start,'\n',have - (size_t)(start - buf))) != NULL){
+      log_line(p,start,(size_t)(nl - start));
+      start = nl + 1;
     }
-    fclose(f);
-  } else {
-    char buf[512];
-    while(read(p->fd,buf,sizeof buf) > 0)
-      ; // (unlogged, but to its end: then it's reaped)
-    close(p->fd);
+    have -= (size_t)(start - buf);
+    memmove(buf,start,have);
+    if(have == sizeof buf){ // a line longer than the buffer: as it comes
+      log_line(p,buf,have);
+      have = 0;
+    }
   }
-  pid_t const pid = atomic_load(&p->pid);
-  if(pid > 0)
-    while(waitpid(pid,NULL,0) < 0 && errno == EINTR)
-      ;
+  if(have > 0)
+    log_line(p,buf,have); // (its last line, unterminated)
+  close(p->fd);
+  while(waitpid(p->pid,NULL,0) < 0 && errno == EINTR)
+    ;
   free(p);
   return NULL;
 }
 
 // A pipe whose ends a later child won't inherit. Linux: pipe2() makes both
-// close-on-exec at once. Elsewhere (macOS has no pipe2) a moment passes
-// before the flag is set, but the publishers are spawned with
-// POSIX_SPAWN_CLOEXEC_DEFAULT there (run()): only what its file actions give
-// a child is inherited, so another publisher spawned meanwhile gets nothing
-// of this one's
+// close-on-exec at once. Elsewhere (macOS has no pipe2) pipe() and then the
+// flag, under Spawn_mutex, which sig_gen's popen() takes too; and the
+// publishers are spawned with POSIX_SPAWN_CLOEXEC_DEFAULT on Apple (run())
 static int cloexec_pipe(int fds[2]){
 #if defined(__linux__)
   return pipe2(fds,O_CLOEXEC);
 #else
-  if(pipe(fds) != 0)
-    return -1;
-  for(int i = 0; i < 2; i++)
-    if(fcntl(fds[i],F_SETFD,FD_CLOEXEC) != 0){
-      close(fds[0]);
-      close(fds[1]);
-      return -1;
-    }
-  return 0;
+  pthread_mutex_lock(&Spawn_mutex);
+  int r = pipe(fds);
+  if(r == 0)
+    for(int i = 0; i < 2; i++)
+      if(fcntl(fds[i],F_SETFD,FD_CLOEXEC) != 0){
+	close(fds[0]);
+	close(fds[1]);
+	r = -1;
+	break;
+      }
+  pthread_mutex_unlock(&Spawn_mutex);
+  return r;
 #endif
 }
 
@@ -138,10 +147,11 @@ static int cloexec_pipe(int fds[2]){
 // writing to the shared stderr, a copy of another thread's part-written log
 // line coming out twice or spliced), and on a failed exec went back into
 // radiod's start-up as a second radiod. A spawned child runs nothing of ours.
-// Everything it needs is made first: its output pipe, the spawn's file
-// actions, and the thread that logs its output and reaps it. If any of
-// those can't be had it isn't started (advertising is a convenience: better
-// none than a publisher writing into radiod's lines or left unreaped)
+// What it needs is made first, checked: its output pipe, the spawn's file
+// actions and attributes, the reader's memory; without any of them it isn't
+// started (advertising is a convenience: better none than a publisher
+// writing into radiod's lines). If the reader's thread then can't start,
+// the publisher is stopped and reaped here: none is left unreaped
 static void run(char *const argv[]){
   flockfile(stderr); // (one line: other threads are logging too)
   fprintf(stderr,"%s",argv[0]);
@@ -155,7 +165,6 @@ static void run(char *const argv[]){
     fprintf(stderr,"can't run %s: %s\n",argv[0],strerror(errno));
     return;
   }
-  atomic_init(&p->pid,-1);
   snprintf(p->name,sizeof p->name,"%s",argv[0]);
   int fds[2];
   if(cloexec_pipe(fds) != 0){
@@ -164,50 +173,50 @@ static void run(char *const argv[]){
     return;
   }
   p->fd = fds[0];
-  // Its stdout and stderr the pipe (dup2 in the child clears close-on-exec there)
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attr;
+  bool have_actions = false, have_attr = false;
   int r = posix_spawn_file_actions_init(&actions);
+  if(r == 0){
+    have_actions = true;
+    r = posix_spawnattr_init(&attr);
+  }
+  if(r == 0){
+    have_attr = true;
+    // Its stdout and stderr the pipe (dup2 in the child clears close-on-exec there)
+    if((r = posix_spawn_file_actions_adddup2(&actions,fds[1],STDOUT_FILENO)) == 0)
+      r = posix_spawn_file_actions_adddup2(&actions,fds[1],STDERR_FILENO);
+#if defined(__APPLE__)
+    if(r == 0)
+      r = posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
+  }
+  pid_t child = -1;
+  if(r == 0)
+    r = posix_spawnp(&child,argv[0],&actions,&attr,argv,environ);
+  if(have_attr)
+    posix_spawnattr_destroy(&attr);
+  if(have_actions)
+    posix_spawn_file_actions_destroy(&actions);
+  close(fds[1]); // (the child has its own; the reader sees the end when it exits)
   if(r != 0){
     fprintf(stderr,"can't run %s: %s\n",argv[0],strerror(r));
     close(fds[0]);
-    close(fds[1]);
     free(p);
     return;
   }
-  if((r = posix_spawnattr_init(&attr)) != 0){
-    fprintf(stderr,"can't run %s: %s\n",argv[0],strerror(r));
-    posix_spawn_file_actions_destroy(&actions);
-    close(fds[0]);
-    close(fds[1]);
-    free(p);
-    return;
-  }
-  if((r = posix_spawn_file_actions_adddup2(&actions,fds[1],STDOUT_FILENO)) == 0
-     && (r = posix_spawn_file_actions_adddup2(&actions,fds[1],STDERR_FILENO)) == 0){
-#if defined(__APPLE__)
-    r = posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
-#endif
-  }
+  p->pid = child;
   pthread_t thread;
-  if(r == 0 && (r = pthread_create(&thread,NULL,publisher_output,p)) == 0){
+  if((r = pthread_create(&thread,NULL,publisher_output,p)) == 0){
     pthread_detach(thread);
-    // From here the thread owns p and the read end
-    pid_t child;
-    int const s = posix_spawnp(&child,argv[0],&actions,&attr,argv,environ);
-    if(s == 0)
-      atomic_store(&p->pid,child);
-    else
-      fprintf(stderr,"can't run %s: %s\n",argv[0],strerror(s));
-    close(fds[1]); // (after the pid: the thread sees the end only then)
-  } else {
-    fprintf(stderr,"can't run %s: %s\n",argv[0],strerror(r));
-    close(fds[0]);
-    close(fds[1]);
-    free(p);
+    return; // (the thread owns p and the read end)
   }
-  posix_spawnattr_destroy(&attr);
-  posix_spawn_file_actions_destroy(&actions);
+  fprintf(stderr,"%s: no thread for its output (%s): stopped\n",argv[0],strerror(r));
+  close(fds[0]);
+  kill(child,SIGTERM);
+  while(waitpid(child,NULL,0) < 0 && errno == EINTR)
+    ;
+  free(p);
 }
 
 // Publish service in static avahi directory

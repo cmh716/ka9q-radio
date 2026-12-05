@@ -173,5 +173,5 @@ float approx_magf(float complex x){
   return Alpha * max(absr,absi) + Beta * min(absr,absi);
 }
 
-
-
+// See misc.h
+pthread_mutex_t Spawn_mutex = PTHREAD_MUTEX_INITIALIZER;
