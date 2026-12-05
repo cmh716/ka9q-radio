@@ -250,7 +250,13 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - (none now: the last batch done 2026-12-05)
+  - contrib/home-assistant "Radio new talker" (Codex on 4fe1f481): two
+    copies of one alert arriving within one notification's time both
+    notify (each copy's repeat judged on arrival, before the first is
+    recorded). Unlikely: a copy comes only from a later freqs-talkers run
+    or a radio-mqtt restart, minutes apart. Fix: check the notified list
+    again in the queued action, just before notify.notify (a condition
+    step); test two copies arriving during the first's notification.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
