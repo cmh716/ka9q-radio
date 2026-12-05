@@ -747,8 +747,11 @@ try:
 except ValueError:
     pass
 check(freqs.parse_since('2026-12-05T03:00:00+02:00') == freqs.parse_since('2026-12-05 01:00Z'), 'since: an offset honoured')
+check(freqs.parse_since('2026-12-05') == datetime.datetime(2026, 12, 5).astimezone(), 'since: a date alone, local midnight')
+check(freqs.parse_since('2026-12-05T00:00Z') == datetime.datetime(2026, 12, 5, tzinfo=datetime.timezone.utc), 'since: midnight UTC as a time')
 for bad in ('0001-01-01T00:00:00+01:00', '9999-12-31T23:30-01:00', '0001-01-01 00:00', 'garbage',
-            '2026-12-05T01:00:00ZZ', '2026-12-05T01:00:00+02:00Z'):  # (a malformed suffix: not taken for UTC)
+            '2026-12-05T01:00:00ZZ', '2026-12-05T01:00:00+02:00Z',  # (a malformed suffix: not taken for UTC)
+            '2026-12-05Z', '2026-12-05+02:00', '2026-12-05-05:00'):     # (a date alone with a zone: not local)
     try:
         freqs.parse_since(bad)
         check(False, f'--since {bad}: refused')

@@ -1379,6 +1379,11 @@ def parse_since(text):
     # then fail to parse, not taken for UTC. With an offset, made UTC;
     # without, local. A time at the calendar's ends overflows converted:
     # refused as a bad --since, not a traceback)
+    if re.fullmatch(r'\d{4}-?\d{2}-?\d{2}[Z+-].*', text):
+        # (a date alone with a zone: Python reads "+02:00" there as the
+        # time, 02:00 local, and "Z" made "+00:00" as midnight local)
+        raise ValueError(f'--since {text}: a date with a time zone but no time; '
+                         f'give one ({text[:10]}T00:00{text[10:]})')
     iso = text[:-1] + '+00:00' if text.endswith('Z') else text
     try:
         t = datetime.datetime.fromisoformat(iso)
