@@ -28,10 +28,21 @@
 #include "op25_hamming.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdint.h>
 #include <unistd.h>
+
+// An output sample clipped to 16-bit range, in float (ka9q-radio: upstream
+// tested abs((int)sample), undefined when the float is beyond int's range or
+// NaN, as on garbage frames; the sanitizer caught abs(INT_MIN))
+static float clip_sample(float sample)
+{
+	if(std::isnan(sample))
+		return 0;
+	return std::min(std::max(sample, -32767.0f), 32767.0f);
+}
 #include <fcntl.h>
 #include <math.h>
 #include <string.h>
@@ -907,10 +918,7 @@ software_imbe_decoder::decode_fullrate(uint32_t u0, uint32_t u1, uint32_t u2, ui
 			// in the synth_unvoiced procedure.  The final tweak is done by raising the
 			// voiced samples:
 			float sample = suv[en] + sv[en] * 4; //balance v/uv loudness
-			if(abs((int)sample) > 32767) {
-				sample = (sample < 0) ? -32767 : 32767; // * sgn(sample)
-			}
-			samples->push_back(sample);
+			samples->push_back(clip_sample(sample));
 		}
 	} else { // muted
 		audio_samples *samples = audio();
@@ -959,10 +967,7 @@ software_imbe_decoder::decode_tap(int _L, int _K, float _w0, const int * _v, con
 		// in the synth_unvoiced procedure.  The final tweak is done by raising the
 		// voiced samples:
 		float sample = suv[en] + sv[en] * 4; //balance v/uv loudness
-		if(abs((int)sample) > 32767) {
-			sample = (sample < 0) ? -32767 : 32767; // * sgn(sample)
-		}
-		samples->push_back(sample);
+		samples->push_back(clip_sample(sample));
     }
 	OldL = L;
 	Oldw0 = w0;

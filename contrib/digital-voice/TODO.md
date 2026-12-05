@@ -250,14 +250,7 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - upstream/software_imbe_decoder.cc's output clamps, at 910 (decode(),
-    P25 IMBE) and 962 (decode_tap(), the AMBE synthesis D-STAR and YSF
-    use): abs((int)sample) converts the float to int only to test it,
-    undefined when it's out of int's range or NaN (garbage frames); the
-    sanitizer run reports "negation of -2147483648". The samples are
-    float (audio_samples): drop the cast, NaN to 0, clamp to +-32767.0f,
-    keep the float. Upstream code: worth sending upstream too (Codex on
-    529f2eee).
+  - (none now: the last batch done 2026-12-05)
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
