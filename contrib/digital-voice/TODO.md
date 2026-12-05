@@ -256,19 +256,28 @@ for DMR, D-STAR and YSF.
   - freqs parse_since(): an absolute --since out of datetime's range
     (0001-01-01T00:00:00+01:00) overflows in astimezone(): report it as
     an invalid cutoff (Codex on 3af2b13e).
-  - radiod's log at start: src/avahi.c forks (avahi-publish-service, for
-    each section advertised) while other section threads are writing to
-    stderr; a log line part written when it forks is copied, and comes
-    out twice, or spliced into another line ("tart_demod"). About 1 start
-    in 15 in ssrc-test.sh (which now runs without avahi); in the journal,
-    a garbled line radio-mqtt or trunk-map could misread, at start only.
-    Fix: flush stderr under a lock around the fork, or spawn with
-    posix_spawn (no copied stdio buffers).
-  - upstream/software_imbe_decoder.cc:962 (P25 IMBE output clamp):
-    abs((int)sample) converts the float to int before clamping, undefined
-    when it's out of int's range or NaN (on garbage frames); the sanitizer
-    run reports "negation of -2147483648". Clamp in float (and NaN to 0)
-    before converting. Upstream code: worth sending upstream too.
+  - radiod's start-up and src/avahi.c's forks (avahi-publish-service and
+    -address, for each section advertised, while other section threads
+    run). Observed: log lines at start that come out twice or spliced
+    into another ("tart_demod"), about 1 start in 15 in ssrc-test.sh,
+    none with advertise = no (which it now uses); in the journal, a
+    garbled line radio-mqtt or trunk-map could misread, at start only.
+    Suspected: stdio's buffer copied by the fork while another thread
+    had a line part written; or the child's own writes to the shared
+    stderr (it prints the command line before exec) interleaving with
+    the parent's. Worse: after a multithreaded fork the service child
+    calls asprintf() and fprintf(), not safe there, and if exec fails
+    both children return -1 into radiod's start-up instead of _exit().
+    Fix: posix_spawnp() for both publishers, the arguments made and
+    errors logged in the parent (Codex on e5397a72).
+  - upstream/software_imbe_decoder.cc's output clamps, at 910 (decode(),
+    P25 IMBE) and 962 (decode_tap(), the AMBE synthesis D-STAR and YSF
+    use): abs((int)sample) converts the float to int only to test it,
+    undefined when it's out of int's range or NaN (garbage frames); the
+    sanitizer run reports "negation of -2147483648". The samples are
+    float (audio_samples): drop the cast, NaN to 0, clamp to +-32767.0f,
+    keep the float. Upstream code: worth sending upstream too (Codex on
+    529f2eee).
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
