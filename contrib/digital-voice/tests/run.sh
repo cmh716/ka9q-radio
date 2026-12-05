@@ -94,6 +94,9 @@ c++ $FLAGS -std=c++17 -I$TOP -I$TOP/upstream dmr-polarity-test.cpp \
   $LIB -lcodec2 -lm -o out/dmr-polarity-test
 out/dmr-polarity-test
 out/dmr-idle-test
+c++ $FLAGS -std=c++17 -DEZPWD_NO_EXCEPTS -I$TOP -I$TOP/upstream dmr-state-test.cpp \
+  $LIB -lcodec2 -lm -o out/dmr-state-test
+out/dmr-state-test
 c++ $FLAGS -std=c++17 -I$TOP dmr-alias-test.cpp -o out/dmr-alias-test
 out/dmr-alias-test
 c++ $FLAGS -std=c++17 -I$TOP dmr-data-test.cpp -o out/dmr-data-test

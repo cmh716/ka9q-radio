@@ -83,6 +83,24 @@ polarity transitions in DMR and automatic mode. After acquisition there must be
 no false vocoder output. An optional cf32 48 kHz input argument checks a captured
 inverted CC10 idle interval (at least 50 bursts, no voice after acquisition).
 
+`dmr-state-test` checks what the DMR receiver keeps per call, through the
+public API. It builds a repeater's transmissions from the standard (ETSI TS
+102 361-1), using only the vendored FEC primitives: CACH, voice LC headers
+(BPTC, Reed-Solomon), PI headers, terminators, and superframes with their EMBs,
+embedded LCs and valid AMBE voice, on both timeslots, FM modulated. It checks:
+- a call's IDs from its header, or from the embedded LC on a late join;
+- encryption from the LC's privacy bit, or from a PI header whose CRC checks;
+  not from a PI header that fails, nor from the EMB's PI bit (the pre-emption
+  and power control indicator);
+- a followed call muted until its IDs are known;
+- encryption kept through a 0.3 s fade, and the call ended by a 1.5 s one;
+- a followed talkgroup's slot given to another call with the terminator
+  missed: that call not played;
+- the other timeslot's call not played.
+
+The decoder from before 5ea0f04c fails the PI and EMB checks, and disabling
+the muting or the talkgroup check in dmr_rx.cpp fails theirs.
+
 Automatic-mode tests also verify recent sync/frame protocol masks independently
 of voice ownership: a data-only DMR receiver and a competing sync-only NXDN
 receiver must be distinguished, activity expires after one second of IQ, and
