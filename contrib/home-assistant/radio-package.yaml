@@ -268,10 +268,10 @@ template:
           {{- j.source }} on {{ ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('unit ' ~ j.get('unit')) }}
           {{- (' ' ~ j.name) if j.get('name') else '' }} ({{ j.section or j.system }})
 
-  # Every newtalker message, as it comes: whether its event was announced
+  # Every newtalker message, as it comes: whether its event was notified
   # already (freqs stopped between announcing it and recording that it
-  # did, so it came again), from the event IDs before it; the state a
-  # count, so each message is a change "Radio new talker" acts on
+  # did, so it came again); the state a count, so each message is a change
+  # "Radio new talker" acts on
   - triggers:
       - trigger: mqtt
         topic: ka9q/uhf/newtalker
@@ -283,13 +283,26 @@ template:
         attributes:
           alert: "{{ trigger.payload_json }}"
           repeat: >-
-            {% set seen = this.attributes.get('events', []) if this.attributes is defined else [] %}
             {% set e = trigger.payload_json.get('event', '') %}
-            {{- e != '' and e in seen }}
+            {{- e != '' and e in (state_attr('sensor.radio_new_talker_notified', 'events') or []) }}
+
+  # The events notified: recorded only once a notification has gone (the
+  # automation's event after it), so one dropped (its queue full) isn't
+  # taken for notified, and a replay of it notifies. The last 2000 kept:
+  # a replay of more than that, all at once, would notify the oldest again
+  - triggers:
+      - trigger: event
+        event_type: radio_new_talker_notified
+    sensor:
+      - name: Radio new talker notified
+        unique_id: radio_new_talker_notified
+        icon: mdi:account-check
+        state: "{{ trigger.event.data.get('event', '') }}"
+        attributes:
           events: >-
             {% set seen = this.attributes.get('events', []) if this.attributes is defined else [] %}
-            {% set e = trigger.payload_json.get('event', '') %}
-            {{- (seen + ([e] if e != '' and e not in seen else []))[-200:] }}
+            {% set e = trigger.event.data.get('event', '') %}
+            {{- (seen + ([e] if e != '' and e not in seen else []))[-2000:] }}
 
   # MDC emergencies (rare, and usually a button pressed by mistake)
   - triggers:
@@ -359,7 +372,7 @@ automation:
   - alias: Radio new talker
     id: radio_new_talker
     mode: queued
-    max: 20
+    max: 50
     triggers:
       - trigger: state
         entity_id: sensor.radio_new_talker_alerts
@@ -379,6 +392,10 @@ automation:
           message: >-
             {{- 'Radio ' ~ j.source ~ ' on ' ~ (j.section or j.system) ~ ', ' ~ j.channel }}
             {{- (', ' ~ j.frequency ~ ' MHz') if j.get('frequency') else '' }}{{ ', first heard ' ~ j.first }}
+      # (notified: recorded, so a replay of it isn't notified again)
+      - event: radio_new_talker_notified
+        event_data:
+          event: "{{ j.get('event', '') }}"
 
   # A talkgroup watch: calls starting on the talkgroups in "watched" (empty:
   # never; eg [218, 500131]). Pick quiet ones: a busy talkgroup's every

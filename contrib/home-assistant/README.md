@@ -45,7 +45,8 @@ What it makes:
 | `sensor.radio_units_seen` | distinct IDs (with their frequency) seen; the latest 300 in its `ids` attribute |
 | `sensor.radio_last_voice_sample` | voice samples kept (tone-survey `-S`), the file in its `path` attribute |
 | `sensor.radio_last_new_talker` | radios new on watched trunked talkgroups |
-| `sensor.radio_new_talker_alerts` | a count of newtalker messages; the latest in its `alert` attribute, `repeat` true if its event was announced before (the "Radio new talker" automation skips those) |
+| `sensor.radio_new_talker_alerts` | a count of newtalker messages; the latest in its `alert` attribute, `repeat` true if its event was notified before (the "Radio new talker" automation skips those) |
+| `sensor.radio_new_talker_notified` | the events notified, recorded once the notification has gone (the last 2000) |
 | `sensor.radio_last_callsign` | Morse IDs, with the licensee from fcc-uls |
 | `sensor.radio_last_emergency` | MDC emergencies |
 
