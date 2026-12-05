@@ -248,14 +248,22 @@ for DMR, D-STAR and YSF.
 
 ## Housekeeping
 
-- [ ] Deferred minor fixes (Codex findings set aside as not worth a round
-      of their own; to do the next time that code is touched):
+- [ ] Deferred minor fixes (set aside as not worth a round of their own;
+      to do the next time that code is touched):
   - frequency-survey.py intermod(): a transmission crossing the edge of
     the shared coverage counts its whole length; count only the part
     inside (Codex on 3374bc1e).
   - freqs parse_since(): an absolute --since out of datetime's range
     (0001-01-01T00:00:00+01:00) overflows in astimezone(): report it as
     an invalid cutoff (Codex on 3af2b13e).
+  - radiod's log at start: src/avahi.c forks (avahi-publish-service, for
+    each section advertised) while other section threads are writing to
+    stderr; a log line part written when it forks is copied, and comes
+    out twice, or spliced into another line ("tart_demod"). About 1 start
+    in 15 in ssrc-test.sh (which now runs without avahi); in the journal,
+    a garbled line radio-mqtt or trunk-map could misread, at start only.
+    Fix: flush stderr under a lock around the fork, or spawn with
+    posix_spawn (no copied stdio buffers).
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
