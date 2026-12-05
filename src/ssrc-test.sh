@@ -51,6 +51,9 @@ ssrc = 461380
 mode = fm
 freq = "461m38"
 ssrc = 461380
+# (an invalid DCS code: complained of once, at its start, not again when
+# its SSRC is held)
+dcs = 999
 
 # (two listed, one excepted: one channel, which gets its SSRC)
 [two-minus-one]
@@ -155,5 +158,7 @@ for msg in '\[two-freqs\] ssrc = is for a section of one frequency (it has 2)' \
            '\[again\] ssrc 461352 is \[plain\].s (earlier in the config)' ; do
   if grep -q "$msg" "$dir/log"; then echo "ok   reported: $msg"; else echo "FAIL not reported: $msg"; fail=1; fi
 done
+n=$(grep -c "\[later-valid\] Invalid DCS code '999'" "$dir/log" || true)
+if [ "$n" = 1 ]; then echo "ok   an invalid DCS code complained of once"; else echo "FAIL an invalid DCS code complained of $n times"; fail=1; fi
 if [ $fail -ne 0 ]; then echo 'ssrc test FAILED'; exit 1; fi
 echo 'ssrc test passed'

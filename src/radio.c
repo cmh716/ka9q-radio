@@ -742,10 +742,12 @@ static size_t section_frequencies(char const *sname,struct ftab *freq_table,bool
       start = stop;
       stop = tmp;
     }
-    float tone = get_tone(sname,i);
-    int dcs_code;
-    bool dcs_inverted;
-    get_dcs(sname,i,&dcs_code,&dcs_inverted);
+    // (quiet: only which frequencies; the tone and DCS helpers complain)
+    float const tone = quiet ? 0 : get_tone(sname,i);
+    int dcs_code = 0;
+    bool dcs_inverted = false;
+    if(!quiet)
+      get_dcs(sname,i,&dcs_code,&dcs_inverted);
     // Must use doubles for radio frequencies!
     for(double f = start; f < stop && nchan < Nchannels; f += step){
       freq_table[nchan].valid = true;
@@ -788,10 +790,11 @@ static size_t section_frequencies(char const *sname,struct ftab *freq_table,bool
 	  fprintf(stderr,"[%s] can't parse frequency %s\n",sname,tok);
 	continue;
       }
-      float const tone = get_tone(sname,i);
-      int dcs_code;
-      bool dcs_inverted;
-      get_dcs(sname,i,&dcs_code,&dcs_inverted);
+      float const tone = quiet ? 0 : get_tone(sname,i);
+      int dcs_code = 0;
+      bool dcs_inverted = false;
+      if(!quiet)
+	get_dcs(sname,i,&dcs_code,&dcs_inverted);
       if(nchan < Nchannels){
 	freq_table[nchan].f = f;
 	freq_table[nchan].tone = tone;
