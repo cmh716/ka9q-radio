@@ -186,7 +186,10 @@ emergency is counted in the next column too, `emergencies` (`MDC 0815 x1`).
 On digital channels and trunked systems the talker's radio ID comes with
 each call. radiod logs it, but its journal keeps only a few days. So
 `freqs radios --update` reads the journal on from where it last stopped,
-and adds what it finds to a running tally, `~/talkers.csv`. For each channel,
+and adds what it finds to a running tally. The tally and where the reading
+stopped are kept together in `~/talkers.json`, written in one step, so they
+can't get out of step. `~/talkers.csv` is written from it after each update,
+for reading. For each channel,
 destination (a talkgroup, or a radio for a private call) and talker, the
 tally keeps the calls heard and their seconds, the grants seen, and when the
 talker was first and last heard. The journal's lines are read with
@@ -195,13 +198,20 @@ counts it.
 
 The tally comes from three kinds of line:
 
-- **Followed calls:** the follower's voice lines name the talker. The
-  control channel's own status line repeats a followed DMR call; it's
-  counted once.
+- **Followed calls:** the follower's voice lines name the talker. A followed
+  call also shows on status lines (its control channel's, or a lane's). A
+  status-line call is dropped only if a followed call has the same
+  destination and talker at the same time; any other is counted, such as
+  a call on the control channel's other slot that wasn't followed.
 - **Grants:** the control channel names the talker of every call it grants,
   including those no lane was free to follow. A grant repeated within
-  5 seconds counts once.
-- **Digital channels' calls,** conventional DMR and NXDN, and LTR's radio IDs.
+  5 seconds (the same channel assignment) counts once.
+- **Digital channels' calls,** conventional DMR and NXDN, ended by their idle
+  status lines as radio-mqtt ends them; and LTR's radio IDs.
+
+A call still going when an update ends carries on into the next update, and
+counts once. Recent grants carry over too, so a repeated grant split across
+two updates also counts once.
 
 `freqs radios` brings the tally up to date, then lists it after the analog
 radios. Each channel is named by its config section, and its talkgroups by
@@ -229,10 +239,12 @@ systemctl --user enable --now freqs-talkers.timer
 ```
 
 The first update reads all the journal there is, which takes a while
-(20 minutes for two days); after that, each takes seconds. Settings, in
-`~/Frequencies/freqs.conf`'s `[freqs]`: `talkers` (the tally,
-`~/talkers.csv`; its cursor beside it, `.state`), `radiod_unit`
-(`radiod@fobos-uhf`), `talkgroups` (`/var/lib/ka9q-radio/talkgroups.d`).
+(20 minutes for two days); after that, each takes seconds. If the
+saved journal position can't be used, the update reads on from the time of
+the last line it read instead. Settings, in `~/Frequencies/freqs.conf`'s
+`[freqs]`: `talkers` (`~/talkers.csv`; the store is beside it,
+`talkers.json`), `radiod_unit` (`radiod@fobos-uhf`), `talkgroups`
+(`/var/lib/ka9q-radio/talkgroups.d`).
 
 ### Who is it? Morse IDs and the FCC's licenses
 

@@ -10,6 +10,7 @@ import io
 import os
 import sys
 import tempfile
+import re
 import collections
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -779,57 +780,133 @@ check(freqs.nonnegative('0') == 0, '--top 0: the totals only')
 # freqs radios: the trunked and digital talkers, from radiod's journal lines
 V = 'syncs=10 frames=10 voice=9 muted=0 errors=0.0% offset=+1.0 Hz'
 S = 'samples=1 symbols=1 syncs=1 bursts=1 voice=1 muted=0'
-lines = [
-    (100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src - {V}'),          # followed, the talker a second in
-    (100.0, f'dmr 424712 DMR {S} slot=2 cc=1 src=5001042 dst=TG 500123 errors=0.0% offset=+1.0 Hz'),  # its control channel's repeat
-    (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
-    (101.0, f'dmr 424712 DMR {S} slot=2 cc=1 src=5001042 dst=TG 500123 errors=0.0% offset=+1.0 Hz'),
-    (102.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
-    (150.0, f'p25 424362 P25 voice 423.9625 MHz TG 218 src - {V}'),               # never a talker: not counted
-    (200.0, f'dmr 451988 DMR {S} slot=1 cc=3 src=77 dst=TG 9 errors=0.0% offset=+1.0 Hz'),  # a conventional DMR channel
-    (201.0, f'dmr 451988 DMR {S} slot=1 cc=3 src=77 dst=TG 9 errors=0.0% offset=+1.0 Hz'),
-    (300.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),            # a grant, repeated: once
-    (301.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),
-    (303.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),
-    (320.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),            # ...a new one later
-    (330.0, 'dmr 461350 DMR grant TG 100 src 0 LCN 2 slot 1'),                     # (no talker: Capacity Plus)
-    (400.0, 'ltr 451550 LTR unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src -'),
-]
-fol = set()
-ev = freqs.talker_events(lines, fol, {})
-got = collections.Counter((e[1], e[2], e[3], e[5]) for e in ev)
-check(fol == {'dmr 424712', 'p25 424362'}, f'talkers: the followers found ({sorted(fol)})')
-check(got[('dmr 424712', 'TG 500123', '5001042', 'call')] == 1,
-      f"talkers: a followed call once, its talker named a second in, its control channel's repeat not counted ({dict(got)})")
-check(not any(e[2] == 'TG 218' for e in ev), 'talkers: a call never naming its talker: not counted')
-check(got[('dmr 451988', 'TG 9', '77', 'call')] == 1, 'talkers: a conventional DMR channel\'s call counted')
-check(got[('dmr 424712', 'TG 511401', '5114123', 'grant')] == 2, 'talkers: a grant\'s repeats within 5 s once, a later grant again')
-check(not any(e[2] == 'TG 100' for e in ev), 'talkers: a grant with no talker (src 0): not counted')
-check(got[('ltr 451550', 'TG 3001', 'FleetSync 114-1058', 'unit')] == 1, "talkers: LTR's radio IDs counted")
-secs = [e[4] for e in ev if e[2] == 'TG 500123']
-check(secs and secs[0] >= 2, f'talkers: the call\'s seconds ({secs})')
+def dmr_status(ch, slot, src, dst, cc=1):
+    return f'{ch} DMR {S} slot={slot} cc={cc} src={src} dst={dst} errors=0.0% offset=+1.0 Hz'
+def nxdn_status(ch, src, dst):
+    return f'{ch} NXDN96 samples=1 syncs=1 frames=1 voice=1 muted=0 src={src} dst={dst} offset=+1.0 Hz'  # (as radiod writes it)
+talker_re = re.compile(freqs.TALKER_LINES)
+def through_filter(lines):
+    """only the lines journalctl -g keeps"""
+    return [(t, m) for t, m in lines if talker_re.search(m)]
+def events(batches):
+    st = freqs.talker_state()
+    out = []
+    for b in batches:
+        out += freqs.talker_events(through_filter(b), st)
+    return out, st
+def count(ev):
+    return collections.Counter((e[1], e[2], e[3], e[5]) for e in ev)
 
-# The tally: kept between updates, the journal read on from the cursor
-cursors = []
-def fake_journal(batches):
-    def journal_lines(unit, cursor, state):
-        cursors.append(cursor)
-        state['cursor'] = f'c{len(cursors)}'
-        yield from batches.pop(0)
-    return journal_lines
-real_journal = freqs.journal_lines
-freqs.journal_lines = fake_journal([lines, [(500.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),
-                                            (600.0, 'dmr 424712 DMR grant TG 511401 src 7 LCN 3 slot 1')]])
+# A followed call, its talker named a second in; its control channel's status
+# line repeating it (DMR, a slot); a status-line call on that channel that
+# isn't followed (another destination); an NXDN lane's status line repeating
+# a followed call; a call never naming its talker
+lines = [
+    (100.0, dmr_status('dmr 424712', 2, '5001042', 'TG 500123')),   # (its repeat, ending before the followed one)
+    (100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src - {V}'),
+    (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+    (101.0, dmr_status('dmr 424712', 2, '-', '-')),
+    (102.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+    (130.0, dmr_status('dmr 424712', 2, '5009999', 'TG 509301')),   # not followed: counted
+    (131.0, dmr_status('dmr 424712', 2, '-', '-')),
+    (140.0, f'nxdn 454550-2 NXDN voice 454.4500 MHz TG 77 src 732 {V}'),
+    (140.0, nxdn_status('nxdn 454551', '732', 'TG 77')),              # a lane's status line: the same call
+    (141.0, f'nxdn 454550-2 NXDN voice 454.4500 MHz TG 77 src 732 {V}'),
+    (141.0, nxdn_status('nxdn 454551', '732', 'TG 77')),
+    (150.0, f'p25 424362 P25 voice 423.9625 MHz TG 218 src - {V}'),
+    (400.0, 'ltr 451550 LTR unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src -'),
+    (500.0, dmr_status('dmr 999999', 1, '-', '-')),                 # (time moves on: held calls released)
+]
+ev, st = events([lines])
+got = count(ev)
+check(got[('dmr 424712', 'TG 500123', '5001042', 'call')] == 1,
+      f"talkers: a followed call once, its control channel's status line repeating it not counted ({dict(got)})")
+check(got[('dmr 424712', 'TG 509301', '5009999', 'call')] == 1, "talkers: a follower's channel's own call, not followed: counted")
+check(got[('nxdn 454550', 'TG 77', '732', 'call')] == 1 and not any(e[1] == 'nxdn 454551' for e in ev),
+      "talkers: an NXDN lane's status line repeating a followed call: not counted")
+check(not any(e[2] == 'TG 218' for e in ev), 'talkers: a call never naming its talker: not counted')
+check(got[('ltr 451550', 'TG 3001', 'FleetSync 114-1058', 'unit')] == 1, "talkers: LTR's radio IDs counted")
+
+# A conventional channel: the same radio keying up twice, an idle line
+# between (through the journal filter, which keeps the idle line): two calls
+rekey = [(200.0, dmr_status('dmr 451988', 1, '77', 'TG 9', 3)), (201.0, dmr_status('dmr 451988', 1, '77', 'TG 9', 3)),
+         (202.0, dmr_status('dmr 451988', 1, '-', '-', 3)),
+         (203.0, dmr_status('dmr 451988', 1, '77', 'TG 9', 3)), (204.0, dmr_status('dmr 451988', 1, '-', '-', 3)),
+         (300.0, dmr_status('dmr 999999', 1, '-', '-'))]
+check(len(through_filter(rekey)) == len(rekey), 'talkers: the journal filter keeps idle status lines')
+ev, _ = events([rekey])
+c = [e for e in ev if e[1] == 'dmr 451988']
+check(len(c) == 2 and c[0][4] == 2.0, f'talkers: a radio re-keying after an idle line: two calls, the first 2 s ({c})')
+
+# A call across two updates: counted once, from its start, its talker named
+# in the second
+ev, st = events([[(100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src - {V}')],
+                 [(101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+                  (102.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+                  (200.0, dmr_status('dmr 999999', 1, '-', '-'))]])
+c = [e for e in ev if e[2] == 'TG 500123']
+check(len(c) == 1 and c[0][0] == 100.0 and c[0][3] == '5001042' and c[0][4] == 3.0,
+      f'talkers: a call across two updates once, from its start, its talker named in the second ({c})')
+check(json.loads(json.dumps(st)) == st, 'talkers: the carried state survives JSON')
+
+# Grants: repeats within 5 s once, across updates too; the same radio and
+# talkgroup on another channel assignment, a grant of its own
+g = 'dmr 424712 DMR grant TG 511401 src 5114123 LCN {} slot 1'
+ev, _ = events([[(300.0, g.format(3)), (301.0, g.format(3))], [(303.0, g.format(3)), (303.5, g.format(4)), (320.0, g.format(3))]])
+got = count(ev)
+check(got[('dmr 424712', 'TG 511401', '5114123', 'grant')] == 3,
+      f'talkers: a grant repeated across updates once, another assignment and a later grant counted (3: {got})')
+ev, _ = events([[(330.0, 'dmr 461350 DMR grant TG 100 src 0 LCN 2 slot 1')]])
+check(not ev, 'talkers: a grant with no talker (src 0): not counted')
+
+# journalctl itself (a stand-in on the PATH): the cursor carried on, a run
+# with no lines matched moving it on too, a cursor it can't seek to falling
+# back to the last line's time (and nothing before it twice)
+fake = d / 'fake-journalctl'
+fake.mkdir()
+FAKE = r"""#!/bin/sh
+echo "$@" >> "$FAKE_JOURNAL_LOG"
+case "$*" in
+  *"--after-cursor bad"*) echo "Failed to seek to cursor: Invalid argument" >&2; exit 1 ;;
+  *"--after-cursor c1"*) echo "-- No entries --"; echo "-- cursor: c2" ;;
+  *"--after-cursor c2"*) echo "1000000300.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"; echo "-- cursor: c3" ;;
+  *"--since @1000000300.000000"*)
+      echo "1000000300.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"
+      echo "1000000400.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"; echo "-- cursor: c5" ;;
+  *) echo "1000000100.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"; echo "-- cursor: c1" ;;
+esac
+"""
+(fake / 'journalctl').write_text(FAKE)
+(fake / 'journalctl').chmod(0o755)
+jlog = d / 'journal-args'
+old_env = dict(os.environ)
+os.environ['PATH'] = f'{fake}:{os.environ["PATH"]}'
+os.environ['FAKE_JOURNAL_LOG'] = str(jlog)
 try:
-    quiet(freqs.talkers_update, s, True)
-    t = quiet(freqs.talkers_update, s, True)
+    t1 = quiet(freqs.talkers_update, s, True)       # from the start: cursor c1
+    t2 = quiet(freqs.talkers_update, s, True)       # c1: nothing matched, cursor c2
+    st2 = freqs.read_store(s)
+    t3 = quiet(freqs.talkers_update, s, True)       # c2: a grant, cursor c3
+    raw = json.loads(freqs.store_path(s).read_text())
+    raw['cursor'] = 'bad'                           # (a cursor journalctl can't seek to)
+    freqs.store_path(s).write_text(json.dumps(raw))
+    t4 = quiet(freqs.talkers_update, s, True)       # from the last line's time: only the later grant
 finally:
-    freqs.journal_lines = real_journal
-check(cursors == [None, 'c1'], f'talkers: the first update from the start, the next from its cursor ({cursors})')
-v = t.get(('dmr 424712', 'TG 511401', '5114123'))
-check(v is not None and v[2] == 3 and v[3] == 300.0 and v[4] == 500.0, f'talkers: tallies added across updates, first and last kept ({v})')
-check(freqs.read_talkers(s['talkers']) == t, 'talkers: the tally written and read back the same')
-check(('dmr 424712', 'TG 511401', '7') in t, 'talkers: a new talker added')
+    os.environ.clear()
+    os.environ.update(old_env)
+args = jlog.read_text().splitlines()
+key = ('dmr 424712', 'TG 7', '9')
+check(st2.get('cursor') == 'c2' and t2[key][2] == 1, f"talkers: a run matching nothing moves the cursor on ({st2.get('cursor')})")
+check(t3[key][2] == 2, 'talkers: the next lines after the cursor added')
+check(t4[key][2] == 3 and freqs.read_store(s)['cursor'] == 'c5' and any('--since @1000000300.000000' in a for a in args),
+      f"talkers: a cursor journalctl can't seek to: from the last line's time, nothing twice ({t4[key]})")
+check(not s['talkers'].with_name(s['talkers'].name + '.state').exists() and freqs.read_talkers_csv(s['talkers']) == t4,
+      'talkers: one store (no separate cursor file); talkers.csv written from it')
+# (the report's own tally)
+t = {('dmr 424712', 'TG 500123', '5001042'): [1, 3.0, 0, 100.0, 100.0],
+     ('dmr 424712', 'TG 511401', '5114123'): [0, 0.0, 3, 300.0, 320.0],
+     ('dmr 424712', 'TG 511401', '7'): [0, 0.0, 1, 600.0, 600.0],
+     ('dmr 451988', 'TG 9', '77'): [1, 2.0, 0, 200.0, 200.0]}
 
 # Channels named for their config sections; talkgroups named for their system's
 conf_dir = d / 'uhf.d'

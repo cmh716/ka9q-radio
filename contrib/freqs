@@ -1557,7 +1557,7 @@ def radios(s, frequency=None, min_heard=1, update=True):
     if not shown:
         print('No radio IDs heard yet' + (f' on {frequency:.4f} MHz' if frequency is not None else '')
               + f" (tone-survey's units column, {s['tones']}).")
-    talkers_report(s, talkers_update(s) if update else read_talkers(s['talkers']), frequency, min_heard)
+    talkers_report(s, talkers_update(s) if update else read_talkers(s), frequency, min_heard)
 
 
 # --- trunked and digital radios: who talks on what, from radiod's journal ---
@@ -1572,10 +1572,14 @@ def radios(s, frequency=None, min_heard=1, update=True):
 # a call here is one radio-mqtt sends as MQTT (one transmission).
 
 TALKER_FIELDS = ['channel', 'target', 'source', 'calls', 'seconds', 'grants', 'first', 'last']
-# (the journal's lines that name a talker, for journalctl -g: followed voice,
-# grants, a digital channel's status naming a destination, LTR's radios)
-TALKER_LINES = r' voice [0-9.]+ MHz TG | grant (TG|unit) | samples=.* dst=[0-9T]| LTR unit '
-GRANT_REPEAT = 5.0  # seconds: a control channel repeats a grant; within this, the same grant
+# (the journal's lines that name a talker, or end a call, for journalctl -g:
+# followed voice, grants, every digital channel's status line (idle ones
+# too: they end its calls, as radio-mqtt ends them), LTR's radios)
+TALKER_LINES = r' voice [0-9.]+ MHz TG | grant (TG|unit) | (DMR|NXDN48|NXDN96) samples=.* dst=| LTR unit '
+GRANT_REPEAT = 5.0   # seconds: a control channel repeats a grant; within this, the same grant
+TWIN_SLACK = 2.0     # seconds: a status line's call matching a followed call's ends this near it
+TWIN_HOLD = 15.0     # seconds: a status line's call held this long for its followed twin to end
+TWIN_KEEP = 120.0    # seconds: a followed call kept this long to match status lines' calls
 _radio_mqtt = None
 
 
@@ -1597,47 +1601,125 @@ def channel_base(name):
     return re.sub(r'-\d+$', '', name)
 
 
-def talker_events(lines, followers, grants_seen):
+def talker_state():
+    """What reading the journal carries from one update to the next, besides
+    the tally: the calls still open, recent grants, recent followed calls,
+    status lines' calls waiting for their followed twin"""
+    return {'open': [], 'grants': [], 'followed': [], 'held': []}
+
+
+def talker_events(lines, state):
     """(time, channel, target, source, seconds, kind) for each call ('call'),
-    grant ('grant') and LTR radio ('unit') that names its talker, from
-    (unix time, message) lines. followers (a set, updated): the followers'
-    channels, whose control channel's own status line repeats a followed
-    DMR call (radio-mqtt's call with its slot): not counted twice.
-    grants_seen ({key: time}, updated): repeats within GRANT_REPEAT dropped"""
+    grant ('grant') and LTR radio ('unit') naming its talker, from (unix
+    time, message) lines, carrying on from state (talker_state(), updated):
+
+    - a call open when the last update ended goes on (its start kept, its
+      talker named later still counted once);
+    - a followed call is also seen on status lines (its control channel's,
+      a lane's): such a status-line call is dropped if a followed call has
+      the same destination and talker and overlaps it in time; one that
+      matches none is counted (another slot's call, one not followed). A
+      status-line call is held until TWIN_HOLD past its end, for its twin to
+      end first, the hold carried over to the next update;
+    - a grant repeated within GRANT_REPEAT (the same channel, destination,
+      talker and assignment) counts once, across updates too"""
     rm = radio_mqtt()
     out = []
+    followed = [tuple(x) for x in state['followed']]   # (target, source, start, end)
+    held = [tuple(x) for x in state['held']]           # (start, end, channel, target, source, seconds)
+    grants = {tuple(k): t for k, t in state['grants']}
+    ending = {}
+
+    class Calls(rm.Calls):
+        def end(self, key, now):
+            ending['kind'] = key[0]
+            super().end(key, now)
+
+    def target_of(p):
+        return f"TG {p['talkgroup']}" if p.get('talkgroup') is not None else f"unit {p.get('unit')}"
 
     def emit(kind, p):
         if kind == 'call' and p.get('state') == 'end':
             if p.get('source') is None:
                 return
-            if p.get('slot') is not None and channel_base(p['channel']) in followers:
-                return
-            target = f"TG {p['talkgroup']}" if p.get('talkgroup') is not None else f"unit {p.get('unit')}"
-            out.append((p['time'], channel_base(p['channel']), target, str(p['source']), p.get('seconds', 0), 'call'))
+            start, secs = p['time'], p.get('seconds', 0)
+            rec = (start, start + secs, channel_base(p['channel']), target_of(p), str(p['source']), secs)
+            if ending.get('kind') == 'follow':
+                followed.append((rec[3], rec[4], rec[0], rec[1]))
+                out.append((start, rec[2], rec[3], rec[4], secs, 'call'))
+            else:
+                held.append(rec)
         elif kind == 'grant' and p.get('source'):
-            target = f"TG {p['talkgroup']}" if 'talkgroup' in p else f"unit {p['unit']}"
-            key = (p['channel'], target, p['source'])
-            last = grants_seen.get(key)
-            grants_seen[key] = p['time']
+            key = (p['channel'], target_of(p), str(p['source']), p.get('on'), p.get('channel_number'), p.get('slot'))
+            last = grants.get(key)
+            grants[key] = p['time']
             if last is None or p['time'] - last > GRANT_REPEAT:
-                out.append((p['time'], channel_base(p['channel']), target, str(p['source']), 0, 'grant'))
+                out.append((p['time'], channel_base(p['channel']), target_of(p), str(p['source']), 0, 'grant'))
         elif kind == 'unit' and p.get('system') == 'LTR' and p.get('talkgroup') is not None:
             out.append((p['time'], channel_base(p['channel']), f"TG {p['talkgroup']}", p['id'], 0, 'unit'))
 
-    calls = rm.Calls(emit)
+    def release(upto):
+        """Status-line calls ended before upto - TWIN_HOLD: dropped if a
+        followed call is their twin, else counted"""
+        nonlocal held
+        keep = []
+        for rec in held:
+            start, end, ch, target, src, secs = rec
+            if end > upto - TWIN_HOLD:
+                keep.append(rec)
+                continue
+            twin = any(t == target and s == src and fs - TWIN_SLACK <= end and start <= fe + TWIN_SLACK
+                       for t, s, fs, fe in followed)
+            if not twin:
+                out.append((start, ch, target, src, secs, 'call'))
+        held = keep
+
+    calls = Calls(emit)
+    for key, call in state['open']:
+        calls.open[tuple(key)] = call
+    now = None
     for now, msg in lines:
-        m = rm.FOLLOW_VOICE.match(msg)
-        if m:
-            followers.add(channel_base(m.group(1)))
         rm.radiod_line(msg, now, calls, emit)
         calls.sweep(now)
-    calls.sweep(float('inf'))  # (the calls still open at the end: ended)
+    if now is not None:
+        release(now)
+        horizon = now - TWIN_KEEP
+        followed = [f for f in followed if f[3] >= horizon]
+        grants = {k: t for k, t in grants.items() if t >= now - GRANT_REPEAT}
+        state['last_time'] = now
+    state['open'] = [[list(k), c] for k, c in calls.open.items()]
+    state['followed'] = [list(f) for f in followed]
+    state['held'] = [list(h) for h in held]
+    state['grants'] = [[list(k), t] for k, t in grants.items()]
     return out
 
 
-def read_talkers(path):
-    """The tally: {(channel, target, source): [calls, seconds, grants, first, last]} (times unix)"""
+def store_path(s):
+    """The tally and the reader's state, one file (one rename: never out of
+    step); talkers.csv beside it is written from it, for reading"""
+    return s['talkers'].with_suffix('.json')
+
+
+def read_store(s):
+    """{'tally': {(channel, target, source): [calls, seconds, grants, first,
+    last]}, 'cursor', 'last_time', and talker_state()'s}. Before the store,
+    an update kept the tally in talkers.csv and its cursor beside it
+    (.state): taken in once"""
+    path = store_path(s)
+    if path.exists():
+        raw = json.loads(path.read_text())
+        st = dict(talker_state(), **{k: v for k, v in raw.items() if k != 'tally'})
+        st['tally'] = {(r[0], r[1], r[2]): r[3:] for r in raw.get('tally', [])}
+        return st
+    st = dict(talker_state(), tally=read_talkers_csv(s['talkers']))
+    old = s['talkers'].with_name(s['talkers'].name + '.state')
+    if old.exists():
+        prev = json.loads(old.read_text())
+        st['cursor'] = prev.get('cursor')
+    return st
+
+
+def read_talkers_csv(path):
     out = {}
     if not path.exists():
         return out
@@ -1653,6 +1735,11 @@ def read_talkers(path):
     return out
 
 
+def read_talkers(s):
+    """The tally: {(channel, target, source): [calls, seconds, grants, first, last]} (times unix)"""
+    return read_store(s)['tally']
+
+
 def talkers_csv(tally):
     import io
     out = io.StringIO()
@@ -1664,45 +1751,60 @@ def talkers_csv(tally):
     return out.getvalue()
 
 
-def journal_lines(unit, cursor, state):
-    """radiod's journal lines naming talkers, after cursor (all it has
-    without one): (unix time, message), and the last one's cursor into
-    state['cursor']"""
-    cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager', '--show-cursor', '-g', TALKER_LINES]
-    if cursor:
-        cmd += ['--after-cursor', cursor]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+def journal_lines(unit, state, quiet=True):
+    """radiod's journal lines naming talkers, (unix time, message), after
+    state['cursor'] (all there is without one), the last one's cursor into
+    state['cursor'] (journalctl gives one with no lines matched too). A
+    cursor it can't seek to: from state['last_time'] on instead, only lines
+    after it"""
+    def run(position):
+        cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager', '--show-cursor', '-g', TALKER_LINES] + position
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+    cursor, since = state.get('cursor'), state.get('last_time')
+    p = run(['--after-cursor', cursor] if cursor else [])
+    first = p.stdout.readline()
+    if not first and cursor:
+        err = p.stderr.read()
+        p.wait()
+        if 'seek' not in err.lower():
+            raise ValueError(f'journalctl: {err.strip()}')
+        if not quiet:
+            print(f'journalctl: {err.strip()}: from {since or "the start"} instead', file=sys.stderr)
+        p = run(['--since', f'@{since:.6f}'] if since else [])
+        first = p.stdout.readline()
+    else:
+        since = None  # (from the cursor: every line is new)
     line_re = re.compile(r'^(\d+\.\d+) \S+ [^:]+: (.*)$')
-    for line in p.stdout:
+    line = first
+    while line:
         line = line.rstrip('\n')
         if line.startswith('-- cursor: '):
             state['cursor'] = line[len('-- cursor: '):]
-            continue
-        m = line_re.match(line)
-        if m:
-            yield float(m.group(1)), m.group(2)
+        else:
+            m = line_re.match(line)
+            if m and (since is None or float(m.group(1)) > since):
+                yield float(m.group(1)), m.group(2)
+        line = p.stdout.readline()
     err = p.stderr.read()
-    if p.wait() != 0 and err.strip() and 'No entries' not in err:
+    if p.wait() != 0 and err.strip():
         raise ValueError(f'journalctl: {err.strip()}')
 
 
 def talkers_update(s, quiet=False):
-    """Adds what radiod's journal says since the last update to the tally"""
+    """Adds what radiod's journal says since the last update to the tally;
+    the tally and everything the next update carries on from written as one
+    file (talkers.json), then talkers.csv from it"""
     import fcntl
     path = s['talkers']
-    state_path = path.with_name(path.name + '.state')
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + '.lock'), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # (one update at a time: the timer's and a hand's)
-        state = json.loads(state_path.read_text()) if state_path.exists() else {}
-        followers = set(state.get('followers', []))
-        grants_seen = {}
-        cursor = state.get('cursor')
+        st = read_store(s)
         if not quiet:
-            print(f"Reading radiod's journal ({s['radiod_unit']}) {'since the last update' if cursor else 'from its start (a while)'}...",
-                  file=sys.stderr)
-        events = talker_events(journal_lines(s['radiod_unit'], cursor, state), followers, grants_seen)
-        tally = read_talkers(path)
+            print(f"Reading radiod's journal ({s['radiod_unit']}) "
+                  f"{'since the last update' if st.get('cursor') else 'from its start (a while)'}...", file=sys.stderr)
+        events = talker_events(journal_lines(s['radiod_unit'], st, quiet), st)
+        tally = st['tally']
         for t, ch, target, src, secs, kind in events:
             e = tally.setdefault((ch, target, src), [0, 0.0, 0, t, t])
             if kind == 'grant':
@@ -1711,14 +1813,17 @@ def talkers_update(s, quiet=False):
                 e[0] += 1
                 e[1] += secs
             e[3], e[4] = min(e[3], t), max(e[4], t)
-        state['followers'] = sorted(followers)
-        state['updated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
-        if events or not path.exists():
-            catalog.write_together({path: talkers_csv(tally), state_path: json.dumps(state, indent=1) + '\n'})
-        else:
-            catalog.write_together({state_path: json.dumps(state, indent=1) + '\n'})
+        st['updated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+        raw = {k: v for k, v in st.items() if k != 'tally'}
+        raw['tally'] = [[ch, target, src] + v for (ch, target, src), v in sorted(tally.items())]
+        catalog.write_together({store_path(s): json.dumps(raw) + '\n'})
+        # (a view, from the store: if a crash leaves it behind, the next update rewrites it)
+        catalog.write_together({path: talkers_csv(tally)})
+        old = path.with_name(path.name + '.state')
+        if old.exists():
+            old.unlink()  # (the store has taken it in)
         if not quiet:
-            print(f'{len(events)} calls, grants and radios added ({path})', file=sys.stderr)
+            print(f'{len(events)} calls, grants and radios added ({store_path(s)}, {path})', file=sys.stderr)
         return tally
 
 

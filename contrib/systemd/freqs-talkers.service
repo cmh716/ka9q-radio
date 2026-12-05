@@ -1,4 +1,5 @@
-# freqs-talkers: the trunked and digital talkers' tally (~/talkers.csv)
+# freqs-talkers: the trunked and digital talkers' tally (~/talkers.json, and
+# ~/talkers.csv written from it)
 # brought up to date from radiod's journal, which keeps only days: freqs
 # radios --update, from where it last stopped. With freqs-talkers.timer:
 #   cp freqs-talkers.service freqs-talkers.timer ~/.config/systemd/user/
