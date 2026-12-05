@@ -198,7 +198,10 @@ radios` lists, per channel, the radios with samples kept:
 
 The files in a folder are the count, nothing else: delete a radio's to have
 more kept. freqs-tone-survey.service keeps them in `~/radio-samples` (its
-`-S`); `samples` in `~/Frequencies/freqs.conf` tells freqs where they are.
+`-S`); `samples` in `~/Frequencies/freqs.conf` tells freqs where they are. Each
+sample kept is also a `ka9q/<host>/sample` message (radio-mqtt); the Home
+Assistant package's "Radio voice sample" notifies a radio's first one, with
+its file.
 
 MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
 fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does. A radio that sent an MDC
@@ -264,6 +267,23 @@ cp systemd/freqs-talkers.service systemd/freqs-talkers.timer ~/.config/systemd/u
 systemctl --user daemon-reload
 systemctl --user enable --now freqs-talkers.timer
 ```
+
+**New radios on talkgroups you watch.** List systems and talkgroups in
+`~/Frequencies/freqs.conf`'s `[freqs]`, by radiod's `system =` and the
+talkgroup's number (a system alone: all its talkgroups):
+
+```
+watch = saianet 511401, saianet 513701, clevehill
+```
+
+When the hourly update finds a radio new on one of them, freqs-talkers
+logs it (`new talker: {...}`), and radio-mqtt publishes it as
+`ka9q/<host>/newtalker`; the Home Assistant package's "Radio new talker"
+notifies. Up to an hour after the radio is first heard (the timer's
+interval; shorten it with `OnCalendar=*:0/15` in freqs-talkers.timer). A
+radio found by a `freqs radios` run by hand is announced by the timer's next
+run. Nothing is announced by a new tally or a rebuild, when every radio is
+new. Keep it to quiet talkgroups: a busy one has new radios daily.
 
 The first update reads all the journal there is, which takes a while
 (20 minutes for two days); after that, each takes seconds. If the

@@ -43,11 +43,16 @@ What it makes:
 | `sensor.ltr_last_call` | LTR calls |
 | `sensor.radio_last_unit_id` | MDC-1200, FleetSync and DTMF IDs |
 | `sensor.radio_units_seen` | distinct IDs (with their frequency) seen; the latest 300 in its `ids` attribute |
+| `sensor.radio_last_voice_sample` | voice samples kept (tone-survey `-S`), the file in its `path` attribute |
+| `sensor.radio_last_new_talker` | radios new on watched trunked talkgroups |
 | `sensor.radio_last_callsign` | Morse IDs, with the licensee from fcc-uls |
 | `sensor.radio_last_emergency` | MDC emergencies |
 
-Automations: an MDC emergency, a radio ID not seen before, the talkgroup
-watch, and the bridge offline for 5 minutes, each a notification.
+Automations: an MDC emergency, a radio ID not seen before, a radio's first
+voice sample (tone-survey `-S`: the radio, frequency and the file, to hear
+whose radio it is), a radio new on a watched trunked talkgroup
+(freqs.conf's `watch`, see freqs.md), the talkgroup watch, and the bridge
+offline for 5 minutes, each a notification.
 
 A call here is one transmission, as radio-mqtt counts them: on a busy
 system each over in a conversation is a call. The receiver sends a few

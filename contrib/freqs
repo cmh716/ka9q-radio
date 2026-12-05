@@ -114,6 +114,7 @@ DEFAULTS = {
     'radiod_unit': 'radiod@fobos-uhf',
     'talkgroups': '/var/lib/ka9q-radio/talkgroups.d',
     'samples': '~/radio-samples',
+    'watch': '',
 }
 COLUMNS = ['Decision', 'Frequency', 'Name', 'Proposal', 'Why', 'List', 'Key', 'Payload']
 APPROVE = {'approve', 'approved', 'yes', 'y', 'a', 'ok', 'keep'}
@@ -1907,7 +1908,51 @@ def journal_lines(unit, state, quiet=True):
         raise ValueError(f'journalctl: {err.strip()}')
 
 
-def talkers_update(s, quiet=False, rebuild=False):
+def watch_list(text):
+    """freqs.conf's watch: 'saianet 511401, saianet 513701, clevehill' (a
+    system, from radiod's system =, and a talkgroup; a system alone, all of
+    its talkgroups): {(system, talkgroup or None)}"""
+    out = set()
+    for item in (text or '').replace(';', ',').split(','):
+        words = item.split()
+        if not words:
+            continue
+        tg = words[1] if len(words) > 1 and words[1] != '*' else None
+        out.add((words[0].lower(), int(tg) if tg is not None and tg.isdigit() else tg))
+    return out
+
+
+def watched_new(s, new_keys, tally):
+    """The talkers new to the tally (new_keys: (channel, target, source)) on
+    a watched system and talkgroup: payloads for radio-mqtt's newtalker"""
+    watch = watch_list(s.get('watch'))
+    if not watch or not new_keys:
+        return []
+    sections = channel_sections(s['base'])
+    names = {}
+    out = []
+    for ch, target, src in sorted(new_keys):
+        section, system, hz = sections.get(ch, ('', '', 0))
+        if not system:
+            continue
+        tg = int(target.split()[1]) if target.startswith('TG ') and target.split()[1].isdigit() else None
+        if (system.lower(), None) not in watch and (system.lower(), tg) not in watch:
+            continue
+        if system not in names:
+            names[system] = talkgroup_names(s['talkgroups'], system)
+        v = tally[(ch, target, src)]
+        p = {'system': system, 'section': section, 'channel': ch, 'frequency': round(hz / 1e6, 5) if hz else None,
+             'talkgroup': tg, 'source': src, 'first': datetime.datetime.fromtimestamp(
+                 v[3], datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+        if tg is None:
+            p['unit'] = target.split()[1] if len(target.split()) > 1 else target
+        elif names[system].get(tg):
+            p['name'] = names[system][tg]
+        out.append(p)
+    return out
+
+
+def talkers_update(s, quiet=False, rebuild=False, announce=False):
     """Adds what radiod's journal says since the last update to the tally;
     the tally and everything the next update carries on from written as one
     file (talkers.json), then talkers.csv from it"""
@@ -1927,6 +1972,7 @@ def talkers_update(s, quiet=False, rebuild=False):
         # seconds back, the journal perhaps behind)
         events = talker_events(journal_lines(s['radiod_unit'], st, quiet), st, until=time.time() - 10)
         tally = st['tally']
+        known = set(tally)
         for t, ch, target, src, secs, kind in events:
             e = tally.setdefault((ch, target, src), [0, 0.0, 0, t, t])
             if kind == 'grant':
@@ -1935,6 +1981,14 @@ def talkers_update(s, quiet=False, rebuild=False):
                 e[0] += 1
                 e[1] += secs
             e[3], e[4] = min(e[3], t), max(e[4], t)
+        # (talkers new on a watched talkgroup: kept for the timer's run to
+        # announce, whichever update found them; not on a new tally or a
+        # rebuild: every talker would be new)
+        if known and not rebuild:
+            st['announce'] = (st.get('announce') or []) + watched_new(s, set(tally) - known, tally)
+        pending = st.get('announce') or []
+        if announce:
+            st['announce'] = []
         st['updated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
         raw = {k: v for k, v in st.items() if k != 'tally'}
         raw['tally'] = [[ch, target, src] + v for (ch, target, src), v in sorted(tally.items())]
@@ -1957,6 +2011,11 @@ def talkers_update(s, quiet=False, rebuild=False):
         old = path.with_name(path.name + '.state')
         if old.exists():
             old.unlink()  # (the store has taken it in)
+        if announce:
+            # (one line each, for radio-mqtt: following this service's journal,
+            # it publishes them as newtalker messages)
+            for p in pending:
+                print('new talker: ' + json.dumps(p, separators=(',', ':')), flush=True)
         if not quiet:
             print(f'{len(events)} calls, grants and radios added ({store_path(s)}, {path})', file=sys.stderr)
         return tally
@@ -2128,7 +2187,7 @@ def main(argv=None):
             if args.rebuild:
                 talkers_rebuild(s)
             elif args.update:
-                talkers_update(s)
+                talkers_update(s, announce=True)
             else:
                 radios(s, args.mhz, args.min)
         elif args.command == 'rotate':

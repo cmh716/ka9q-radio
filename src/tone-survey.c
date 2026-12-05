@@ -711,11 +711,15 @@ static void *clip_writer(void *arg){
       if(next != NULL)
 	*next = '\0';
       if(strncmp(item,"DTMF",4) != 0){
-	int const r = clip_save(Samples_dir,j.freq,item,j.x,j.n,SAMPRATE,Samples_keep,Samples_ogg,j.what,j.when);
+	char saved[1200];
+	int number = 0;
+	int const r = clip_save_path(Samples_dir,j.freq,item,j.x,j.n,SAMPRATE,Samples_keep,Samples_ogg,j.what,j.when,
+				     saved,sizeof saved,&number);
 	if(r < 0)
 	  fprintf(stderr,"%s: voice sample of %s not kept: %s\n",Samples_dir,item,strerror(errno));
-	else if(r > 0 && Verbose){
-	  printf("%.4f MHz  voice sample of %s kept\n",j.freq * 1e-6,item);
+	else if(r > 0){
+	  // (always, -v or not: one line a sample, for radio-mqtt's sample messages)
+	  printf("%.4f MHz  voice sample %d of %s kept: %s\n",j.freq * 1e-6,number,item,saved);
 	  fflush(stdout);
 	}
       }

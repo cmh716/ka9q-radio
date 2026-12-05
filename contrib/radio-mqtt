@@ -15,6 +15,10 @@ publishes, as JSON, under a prefix (ka9q/<host>/ by default):
   emergency    an MDC emergency (the radio's ID)
   callsign     a Morse ID heard (with its licensee, if fcc-uls's database
                is there)
+  sample       a radio's voice sample kept (tone-survey -S): frequency, id,
+               number (which of its samples), path
+  newtalker    a radio new on a watched trunked talkgroup (freqs-talkers,
+               freqs.conf's watch): system, section, talkgroup, name, source
   event        anything else worth knowing: Capacity Plus rest channel and
                private activity, a control channel moving, an LTR repeater
   status       "online" (retained), "offline" when the bridge goes (the
@@ -423,6 +427,10 @@ TS_UNIT = re.compile(r'^([\d.]+) MHz  unit (.+)$')
 TS_EMERGENCY = re.compile(r'^([\d.]+) MHz  EMERGENCY from (.+)$')
 TS_ID = re.compile(r'^([\d.]+) MHz  ID (\S+)')
 TS_TX = re.compile(r'^([\d.]+) MHz  ([\d.]+) s  (.+)$')
+# tone-survey -S: a radio's voice sample kept (which of its samples, the file)
+TS_SAMPLE = re.compile(r'^([\d.]+) MHz  voice sample (\d+) of (.+) kept: (.+)$')
+# freqs radios --update (freqs-talkers): a radio new on a watched talkgroup
+NEW_TALKER = re.compile(r'^new talker: (\{.*\})$')
 
 
 def licensee(db, call):
@@ -436,7 +444,10 @@ def licensee(db, call):
 
 
 def tone_line(line, now, emit, db):
-    if m := TS_UNIT.match(line):
+    if m := TS_SAMPLE.match(line):
+        emit('sample', {'frequency': float(m.group(1)), 'id': m.group(3), 'number': int(m.group(2)),
+                        'path': m.group(4), 'time': round(now, 1)})
+    elif m := TS_UNIT.match(line):
         emit('unit', {'frequency': float(m.group(1)), 'id': m.group(2), 'time': round(now, 1)})
     elif m := TS_EMERGENCY.match(line):
         emit('emergency', {'frequency': float(m.group(1)), 'id': m.group(2), 'time': round(now, 1)})
@@ -448,6 +459,18 @@ def tone_line(line, now, emit, db):
     elif m := TS_TX.match(line):
         emit('transmission', {'frequency': float(m.group(1)), 'seconds': float(m.group(2)),
                               'heard': m.group(3), 'time': round(now, 1)})
+
+
+def talkers_line(line, now, emit):
+    """freqs-talkers' journal: a radio new on a watched talkgroup"""
+    if m := NEW_TALKER.match(line):
+        try:
+            p = json.loads(m.group(1))
+        except ValueError:
+            return
+        if isinstance(p, dict):
+            p['time'] = round(now, 1)
+            emit('newtalker', p)
 
 
 # --- rtl_433's readings (its JSON log), in its own MQTT layout ---
@@ -601,6 +624,8 @@ def main(argv=None):
     ap.add_argument('--prefix', help='topics under this (default ka9q/<this host>)')
     ap.add_argument('--radiod', default='radiod@fobos-uhf', help="radiod's systemd unit (system)")
     ap.add_argument('--tone-survey', default='freqs-tone-survey', help="tone-survey's systemd unit (user); '' for none")
+    ap.add_argument('--talkers', default='freqs-talkers',
+                    help="freqs-talkers' systemd unit (user): new radios on watched talkgroups; '' for none")
     ap.add_argument('--uls', default='~/.local/share/fcc-uls/uls.db', help="fcc-uls's database: callsigns' licensees")
     ap.add_argument('--rtl433', default='~/rtl433.json',
                     help="rtl433-feed's JSON log, its readings published in rtl_433's MQTT layout "
@@ -634,6 +659,8 @@ def main(argv=None):
     sources = [(['journalctl', '-f', '-n', '0', '-o', 'json', '-u', a.radiod], 'radiod')]
     if a.tone_survey:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey], 'tone-survey'))
+    if a.talkers:
+        sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.talkers], 'talkers'))
     for cmd, name in sources:
         threading.Thread(target=follow, args=(cmd, name, q), daemon=True).start()
     rtl433 = Path(os.path.expanduser(a.rtl433)) if a.rtl433 else None
@@ -650,6 +677,8 @@ def main(argv=None):
             elif source == 'rtl433':
                 for topic, text in rtl433_messages(msg, rtl433_base):
                     emit_raw(topic, text)
+            elif source == 'talkers':
+                talkers_line(msg, t, emit)
             else:
                 tone_line(msg, t, emit, db)
         except queue.Empty:

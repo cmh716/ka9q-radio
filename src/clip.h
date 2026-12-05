@@ -187,8 +187,10 @@ static int clip_count(char const *folder){
 // A transmission of radio id on freq (Hz) at when, its audio x (n samples
 // at samprate), kept if its folder holds fewer than keep: 1 kept, 0 not
 // (enough already), -1 failed (errno). tone: its tone or code, "" if none
-static int clip_save(char const *dir,double freq,char const *id,float const *x,long n,int samprate,
-		     int keep,bool ogg,char const *tone,time_t when){
+// clip_save(), and the file kept (saved: its path; number: which of the
+// radio's samples it is, 1 the first), when one is (either may be NULL)
+static int clip_save_path(char const *dir,double freq,char const *id,float const *x,long n,int samprate,
+			  int keep,bool ogg,char const *tone,time_t when,char *saved,size_t size,int *number){
   char name[96],folder[1024],path[1200],tmp[1300];
   clip_safe(name,sizeof name,id);
   snprintf(folder,sizeof folder,"%s/%.4f %s",dir,freq * 1e-6,name);
@@ -211,7 +213,8 @@ static int clip_save(char const *dir,double freq,char const *id,float const *x,l
   int result = -1,err = 0;
   FILE *fp = NULL;
   tmp[0] = '\0';
-  if(clip_count(folder) >= keep){
+  int const have = clip_count(folder);
+  if(have >= keep){
     result = 0;
     goto done;
   }
@@ -228,7 +231,7 @@ static int clip_save(char const *dir,double freq,char const *id,float const *x,l
   char stamp[32],date[32];
   strftime(stamp,sizeof stamp,"%Y-%m-%dT%H%M%SZ",&tm);
   strftime(date,sizeof date,"%Y-%m-%dT%H:%M:%SZ",&tm);
-  char t_radio[128],t_freq[64],t_date[64],t_tone[128],t_title[256];
+  char t_radio[300],t_freq[64],t_date[64],t_tone[300],t_title[400];
   snprintf(t_radio,sizeof t_radio,"RADIO=%s",id);
   snprintf(t_freq,sizeof t_freq,"FREQUENCY=%.4f MHz",freq * 1e-6);
   snprintf(t_date,sizeof t_date,"DATE=%s",date);
@@ -255,6 +258,10 @@ static int clip_save(char const *dir,double freq,char const *id,float const *x,l
       snprintf(path,sizeof path,"%s/%s-%d.%s",folder,stamp,k,ogg ? "ogg" : "wav");
     if(link(tmp,path) == 0){
       result = 1;
+      if(saved != NULL)
+	snprintf(saved,size,"%s",path);
+      if(number != NULL)
+	*number = have + 1;
       break;
     }
     if(errno != EEXIST){
@@ -270,6 +277,11 @@ static int clip_save(char const *dir,double freq,char const *id,float const *x,l
   if(result < 0)
     errno = err ? err : EIO;
   return result;
+}
+
+static inline int clip_save(char const *dir,double freq,char const *id,float const *x,long n,int samprate,
+			    int keep,bool ogg,char const *tone,time_t when){
+  return clip_save_path(dir,freq,id,x,n,samprate,keep,ogg,tone,when,NULL,0,NULL);
 }
 
 #endif

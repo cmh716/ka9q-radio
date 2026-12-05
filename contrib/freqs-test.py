@@ -1116,5 +1116,38 @@ with contextlib.redirect_stdout(out):
     freqs.talkers_report(s, t, frequency=451.9875)
 check('dmr 451988' in out.getvalue() and 'dmr 424712' not in out.getvalue(), 'talkers: the report for one frequency')
 
+# The watch list: radios new on watched talkgroups, announced by the timer's
+# update only (whichever update found them), not on a new tally or a rebuild
+check(freqs.watch_list('saianet 511401, saianet 513701; clevehill, niagara *') ==
+      {('saianet', 511401), ('saianet', 513701), ('clevehill', None), ('niagara', None)}, 'watch: the list read')
+sw = dict(s, talkers=d / 'watch' / 'talkers.csv', watch='saianet 511401')
+grant = lambda t, tg, src: (t, f'dmr 424712 DMR grant TG {tg} src {src} LCN 3 slot 1', '1')
+def run(lines, **kw):
+    real = freqs.journal_lines
+    def fake(unit, state, quiet=True):
+        state['cursor'] = f'w{len(lines)}'
+        yield from lines
+    freqs.journal_lines = fake
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            freqs.talkers_update(sw, **kw)
+    finally:
+        freqs.journal_lines = real
+    return [json.loads(l[len('new talker: '):]) for l in out.getvalue().splitlines() if l.startswith('new talker: ')]
+first = run([grant(100.0, 511401, 1)], announce=True)
+check(first == [], f'watch: a new tally announces nothing ({first})')
+by_hand = run([grant(200.0, 511401, 2), grant(201.0, 500123, 3)])
+check(by_hand == [] and [p['source'] for p in freqs.read_store(sw).get('announce', [])] == ['2'],
+      'watch: a by-hand update announces nothing, the watched radio kept for the timer')
+timer = run([grant(300.0, 511401, 4)], announce=True)
+check([p['source'] for p in timer] == ['2', '4'] and timer[0]['name'] == 'Fleet B' and timer[0]['section'] == 'SaiaNet'
+      and timer[0]['talkgroup'] == 511401 and timer[0]['system'] == 'saianet',
+      f'watch: the timer\'s update announces both, named, the unwatched one not ({timer})')
+again = run([], announce=True)
+check(again == [], 'watch: announced once')
+rebuilt = run([grant(400.0, 511401, 5)], rebuild=True, announce=True)
+check(rebuilt == [], f'watch: a rebuild announces nothing ({rebuilt})')
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

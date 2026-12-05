@@ -71,6 +71,8 @@ cards:
     hours_to_show: 72
     entities:
       - sensor.radio_last_unit_id
+      - sensor.radio_last_voice_sample
+      - sensor.radio_last_new_talker
       - sensor.radio_last_callsign
       - sensor.radio_last_emergency
 

@@ -110,6 +110,14 @@ int main(void){
   snprintf(folder,sizeof folder,"%s/453.8000 MDC 5648",dir);
   check(r[0] == 1 && r[1] == 1 && r[2] == 1 && r[3] == 0 && r[4] == 0 && clip_count(folder) == 3,
 	"the first three transmissions of a radio kept, then no more");
+  // The path and number of the one kept
+  char saved[1200] = "";
+  int number = 0;
+  int const rp = clip_save_path(dir,f,"MDC 6000",x,n,rate,3,true,"",t0,saved,sizeof saved,&number);
+  int number2 = 0;
+  clip_save_path(dir,f,"MDC 6000",x,n,rate,3,true,"",t0 + 1,NULL,0,&number2);
+  check(rp == 1 && number == 1 && number2 == 2 && strstr(saved,"/453.8000 MDC 6000/") && access(saved,F_OK) == 0,
+	"the file kept: its path, and which of the radio's it is");
   // Another radio, another frequency: their own
   check(clip_save(dir,f,"MDC 5649",x,n,rate,3,true,"",t0) == 1 && clip_save(dir,460.1875e6,"MDC 5648",x,n,rate,3,true,"",t0) == 1,
 	"another radio, and the same radio on another frequency: kept apart");

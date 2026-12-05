@@ -24,6 +24,8 @@ Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
 | `unit` | a radio's own ID is heard: on an audited channel (tone-survey), or on a followed LTR or mixed channel's FM call (radiod, at the call's end, with `channel`, `system`, `talkgroup`, `source`) | `frequency`, `id` (`MDC 2A5C`, `FleetSync 114-1058`, `DTMF 4712`) |
 | `emergency` | an MDC emergency | `frequency`, `id` |
 | `callsign` | a Morse ID is heard | `frequency`, `callsign`, `licensee` (name, city, state: with fcc-uls's database) |
+| `sample` | tone-survey (`-S`) has kept a voice sample of a radio | `frequency`, `id`, `number` (1: the radio's first), `path` |
+| `newtalker` | the hourly talker tally (freqs-talkers) found a radio new on a talkgroup in freqs.conf's `watch` | `system`, `section`, `channel`, `frequency`, `talkgroup`, `name`, `source`, `first` (or `unit` for a private call) |
 | `event` | Capacity Plus's rest channel moving and private activity, a control channel found or lost, an LTR repeater naming itself | `channel`, `text` |
 | `status` | `online` (retained); `offline` when the bridge goes (the broker sends it) | |
 

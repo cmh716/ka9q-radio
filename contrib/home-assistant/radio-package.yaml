@@ -240,6 +240,34 @@ template:
           {% set j = trigger.payload_json %}
           {{- j.callsign }} on {{ j.frequency }}{{ (': ' ~ j.licensee.name) if j.get('licensee') else '' }}
 
+  # Voice samples kept (tone-survey -S): a radio's own recordings
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/sample
+    sensor:
+      - name: Radio last voice sample
+        unique_id: radio_last_voice_sample
+        icon: mdi:account-voice
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.id }} on {{ j.frequency }} ({{ j.number }})
+        attributes:
+          path: "{{ trigger.payload_json.path }}"
+
+  # Radios new on a watched trunked talkgroup (freqs.conf's watch; the
+  # hourly tally finds them, so up to an hour after they're first heard)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/newtalker
+    sensor:
+      - name: Radio last new talker
+        unique_id: radio_last_new_talker
+        icon: mdi:account-plus
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.source }} on {{ ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('unit ' ~ j.get('unit')) }}
+          {{- (' ' ~ j.name) if j.get('name') else '' }} ({{ j.section or j.system }})
+
   # MDC emergencies (rare, and usually a button pressed by mistake)
   - triggers:
       - trigger: mqtt
@@ -284,6 +312,44 @@ automation:
         data:
           title: New radio heard
           message: "{{ state_attr('sensor.radio_units_seen', 'latest') }}"
+
+  # A radio's first voice sample (tone-survey -S): where to hear it, to
+  # tell whose radio a new ID is
+  - alias: Radio voice sample
+    id: radio_voice_sample
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/sample
+    conditions:
+      - "{{ trigger.payload_json.number == 1 }}"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Voice sample: {{ trigger.payload_json.id }}"
+          message: >-
+            {{- trigger.payload_json.id ~ ' on ' ~ trigger.payload_json.frequency ~ ' MHz: ' ~ trigger.payload_json.path }}
+
+  # A radio new on a watched trunked talkgroup (freqs.conf's watch)
+  - alias: Radio new talker
+    id: radio_new_talker
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/newtalker
+    actions:
+      - action: notify.notify
+        data:
+          title: >-
+            {% set j = trigger.payload_json %}
+            {{- 'New radio on ' ~ (('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else 'a private call') }}
+            {{- (' ' ~ j.name) if j.get('name') else '' }}
+          message: >-
+            {% set j = trigger.payload_json %}
+            {{- 'Radio ' ~ j.source ~ ' on ' ~ (j.section or j.system) ~ ', ' ~ j.channel }}
+            {{- (', ' ~ j.frequency ~ ' MHz') if j.get('frequency') else '' }}{{ ', first heard ' ~ j.first }}
 
   # A talkgroup watch: calls starting on the talkgroups in "watched" (empty:
   # never; eg [218, 500131]). Pick quiet ones: a busy talkgroup's every

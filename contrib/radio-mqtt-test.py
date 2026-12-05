@@ -459,5 +459,26 @@ u0 = out[0][1]
 check(u0['id'] == 'FleetSync 114-1058' and u0['talkgroup'] == 3001 and u0['frequency'] == 451.55 and u0['system'] == 'LTR'
       and u0['channel'] == 'ltr 424488-2' and u0['source'] is None, f'its talkgroup, frequency, channel ({u0})')
 
+# tone-survey -S: a voice sample kept; freqs-talkers: a new talker on a watched talkgroup
+got = []
+rm.tone_line('453.8000 MHz  voice sample 1 of MDC 5674 kept: /home/x/radio-samples/453.8000 MDC 5674/2026-12-05T144723Z.ogg',
+             6000.0, lambda k, p: got.append((k, p)), None)
+check(got == [('sample', {'frequency': 453.8, 'id': 'MDC 5674', 'number': 1,
+                          'path': '/home/x/radio-samples/453.8000 MDC 5674/2026-12-05T144723Z.ogg', 'time': 6000.0})],
+      f'a voice sample: its radio, number and file ({got})')
+got = []
+rm.tone_line('453.8000 MHz  unit MDC 5674', 6000.0, lambda k, p: got.append((k, p)), None)
+check([k for k, _ in got] == ['unit'], 'a unit line still a unit, not a sample')
+got = []
+rm.talkers_line('new talker: {"system":"saianet","section":"SaiaNet","channel":"dmr 424712","frequency":424.7125,'
+                '"talkgroup":511401,"source":"5114999","first":"2026-12-05T15:00:00Z","name":"Lancaster PD"}',
+                7000.0, lambda k, p: got.append((k, p)))
+check(len(got) == 1 and got[0][0] == 'newtalker' and got[0][1]['talkgroup'] == 511401 and got[0][1]['name'] == 'Lancaster PD'
+      and got[0][1]['time'] == 7000.0, f'a new talker: published as it came, with the time ({got})')
+got = []
+for bad in ('new talker: {not json', 'new talker: [1, 2]', '12 calls, grants and radios added (x)'):
+    rm.talkers_line(bad, 7000.0, lambda k, p: got.append((k, p)))
+check(got == [], 'other freqs-talkers lines, and broken ones: nothing published')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
