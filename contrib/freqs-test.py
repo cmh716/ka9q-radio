@@ -786,6 +786,9 @@ for name, files in (('453.8000 MDC 5648', 3), ('453.8000 MDC 4579', 1), ('460.18
 (sdir / '453.8000 MDC 4579' / '.2026-12-05T150000Z.ogg.tmp').write_bytes(b'x')   # (one being written: not counted)
 (sdir / '453.8000 MDC 4579' / 'odd.ogg').mkdir()                                  # (a folder of that name: not counted)
 (sdir / '453.8000 MDC 4579' / 'link.ogg').symlink_to(sdir / '453.8000 MDC 5648' / '2026-12-05T142000Z.ogg')  # (nor a link)
+(sdir / 'elsewhere').mkdir()
+(sdir / 'elsewhere' / 'x.ogg').write_bytes(b'x')
+(sdir / '453.8000 MDC 1111').symlink_to(sdir / 'elsewhere')                       # (a radio folder that's a link: left out)
 check(freqs.voice_samples(sdir, 453.8) == [('MDC 5648', 3), ('MDC 4579', 1)] and freqs.voice_samples(sdir, 451.0) == [],
       f'voice samples: per frequency, the radios and their files ({freqs.voice_samples(sdir, 453.8)})')
 

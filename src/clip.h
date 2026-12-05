@@ -164,66 +164,145 @@ static void clip_safe(char *out,size_t size,char const *in){
   out[o] = '\0';
 }
 
-// How many samples a folder holds: its .ogg and .wav files, regular ones
-// only (not a directory or link of that name)
-static int clip_count(char const *folder){
-  DIR *d = opendir(folder);
-  if(d == NULL)
-    return 0;
+// How many samples a folder (its descriptor) holds: its .ogg and .wav
+// files, regular ones only (not a directory or link of that name); -1 if it
+// can't be listed (errno): not taken for none
+static int clip_count_at(int folder_fd){
+  int const fd = dup(folder_fd);
+  DIR *d = fd >= 0 ? fdopendir(fd) : NULL;
+  if(d == NULL){
+    int const e = errno;
+    if(fd >= 0)
+      close(fd);
+    errno = e;
+    return -1;
+  }
   int n = 0;
   struct dirent *e;
+  errno = 0;
   while((e = readdir(d)) != NULL){
     size_t const l = strlen(e->d_name);
     if(e->d_name[0] == '.' || l <= 4 || (strcmp(e->d_name + l - 4,".ogg") != 0 && strcmp(e->d_name + l - 4,".wav") != 0))
       continue;
     struct stat st;
-    if(fstatat(dirfd(d),e->d_name,&st,AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode))
+    if(fstatat(dirfd(d),e->d_name,&st,AT_SYMLINK_NOFOLLOW) != 0){
+      int const err = errno;
+      closedir(d);
+      errno = err;
+      return -1;
+    }
+    if(S_ISREG(st.st_mode))
       n++;
+    errno = 0;
   }
+  int const err = errno;
   closedir(d);
+  if(err != 0){
+    errno = err;
+    return -1;
+  }
+  return n;
+}
+// The same, for a folder by name (not followed if it's a link): -1 if it
+// can't be opened or listed
+static inline int clip_count(char const *folder){
+  int const fd = open(folder,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if(fd < 0)
+    return -1;
+  int const n = clip_count_at(fd);
+  int const e = errno;
+  close(fd);
+  errno = e;
   return n;
 }
 
+// How long to wait for a radio folder's lock that another writer holds,
+// before giving that sample up (the writer's other samples go on)
+#ifndef CLIP_LOCK_WAIT_MS
+#define CLIP_LOCK_WAIT_MS 2000
+#endif
+
 // A transmission of radio id on freq (Hz) at when, its audio x (n samples
 // at samprate), kept if its folder holds fewer than keep: 1 kept, 0 not
-// (enough already), -1 failed (errno). tone: its tone or code, "" if none
-// clip_save(), and the file kept (saved: its path; number: which of the
-// radio's samples it is, 1 the first), when one is (either may be NULL)
+// (enough already), -1 failed (errno). tone: its tone or code, "" if none.
+// The file kept (saved: its path; number: which of the radio's samples it
+// is, 1 the first), when one is (either may be NULL). The radio's folder is
+// opened once, a link there not followed, and the lock, the count, the
+// temporary file and the publishing are all done in it, by its descriptor:
+// nothing can redirect them elsewhere
 static int clip_save_path(char const *dir,double freq,char const *id,float const *x,long n,int samprate,
 			  int keep,bool ogg,char const *tone,time_t when,char *saved,size_t size,int *number){
-  char name[96],folder[1024],path[1200],tmp[1300];
+  char name[96],folder[200];
   clip_safe(name,sizeof name,id);
-  snprintf(folder,sizeof folder,"%s/%.4f %s",dir,freq * 1e-6,name);
+  snprintf(folder,sizeof folder,"%.4f %s",freq * 1e-6,name);
   if(mkdir(dir,0755) != 0 && errno != EEXIST)
     return -1;
-  if(mkdir(folder,0755) != 0 && errno != EEXIST)
+  int const root = open(dir,O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if(root < 0)
     return -1;
-  // The folder's lock: the count and the publishing, one writer at a time
-  char lockname[1100];
-  snprintf(lockname,sizeof lockname,"%s/.lock",folder);
-  int const lock = open(lockname,O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,0644);
-  if(lock < 0)
-    return -1;
-  if(flock(lock,LOCK_EX) != 0){
+  if(mkdirat(root,folder,0755) != 0 && errno != EEXIST){
     int const e = errno;
-    close(lock);
+    close(root);
     errno = e;
     return -1;
   }
+  int const fd = openat(root,folder,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); // (a link: refused, ELOOP)
+  int e0 = errno;
+  close(root);
+  if(fd < 0){
+    errno = e0 == ENOTDIR ? ELOOP : e0;
+    return -1;
+  }
+  // The folder's lock: the count and the publishing, one writer at a time;
+  // held elsewhere past CLIP_LOCK_WAIT_MS: this sample not kept (EBUSY)
+  int const lock = openat(fd,".lock",O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,0644);
+  if(lock < 0){
+    e0 = errno;
+    close(fd);
+    errno = e0;
+    return -1;
+  }
+  int waited = 0;
+  while(flock(lock,LOCK_EX | LOCK_NB) != 0){
+    if((errno != EWOULDBLOCK && errno != EINTR) || waited >= CLIP_LOCK_WAIT_MS){
+      e0 = errno == EWOULDBLOCK ? EBUSY : errno;
+      close(lock);
+      close(fd);
+      errno = e0;
+      return -1;
+    }
+    usleep(20000);
+    waited += 20;
+  }
   int result = -1,err = 0;
   FILE *fp = NULL;
-  tmp[0] = '\0';
-  int const have = clip_count(folder);
+  char tmp[64] = "";
+  char path[sizeof folder + 64] = "";
+  int const have = clip_count_at(fd);
+  if(have < 0){
+    err = errno; // (not listed: how many there are is unknown, so none kept)
+    goto done;
+  }
   if(have >= keep){
     result = 0;
     goto done;
   }
-  snprintf(tmp,sizeof tmp,"%s/.clip-XXXXXX",folder);
-  int const fd = mkstemp(tmp); // (created exclusively: nothing there followed or truncated)
-  if(fd < 0 || (fp = fdopen(fd,"wb")) == NULL){
+  // A temporary file of a name of its own, created exclusively in the
+  // folder: nothing there followed or truncated
+  int tfd = -1;
+  for(int k = 0; k < 100 && tfd < 0; k++){
+    snprintf(tmp,sizeof tmp,".clip-%08lx%04x",(unsigned long)random(),k);
+    tfd = openat(fd,tmp,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0644);
+    if(tfd < 0 && errno != EEXIST)
+      break;
+  }
+  if(tfd < 0 || (fp = fdopen(tfd,"wb")) == NULL){
     err = errno;
-    if(fd >= 0)
-      close(fd);
+    if(tfd >= 0){
+      close(tfd);
+      unlinkat(fd,tmp,0);
+    }
+    tmp[0] = '\0';
     goto done;
   }
   struct tm tm;
@@ -249,17 +328,19 @@ static int clip_save_path(char const *dir,double freq,char const *id,float const
   fp = NULL;
   if(!ok)
     goto done;
-  // Published under its name: link() never replaces a file (another
+  // Published under its name: linkat() never replaces a file (another
   // second's name if this one is taken)
+  char file[64];
   for(int k = 1; k < 100; k++){
     if(k == 1)
-      snprintf(path,sizeof path,"%s/%s.%s",folder,stamp,ogg ? "ogg" : "wav");
+      snprintf(file,sizeof file,"%s.%s",stamp,ogg ? "ogg" : "wav");
     else
-      snprintf(path,sizeof path,"%s/%s-%d.%s",folder,stamp,k,ogg ? "ogg" : "wav");
-    if(link(tmp,path) == 0){
+      snprintf(file,sizeof file,"%s-%d.%s",stamp,k,ogg ? "ogg" : "wav");
+    if(linkat(fd,tmp,fd,file,0) == 0){
       result = 1;
+      snprintf(path,sizeof path,"%s/%s",folder,file);
       if(saved != NULL)
-	snprintf(saved,size,"%s",path);
+	snprintf(saved,size,"%s/%s",dir,path);
       if(number != NULL)
 	*number = have + 1;
       break;
@@ -272,8 +353,9 @@ static int clip_save_path(char const *dir,double freq,char const *id,float const
   }
  done:
   if(tmp[0] != '\0')
-    unlink(tmp);
+    unlinkat(fd,tmp,0);
   close(lock); // (the lock with it)
+  close(fd);
   if(result < 0)
     errno = err ? err : EIO;
   return result;

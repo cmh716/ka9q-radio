@@ -250,17 +250,6 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - src/clip.h (tone-survey -S voice samples), Codex on 4070e749:
-    a symlink in place of a radio's folder is followed (the lock, count
-    and file land wherever it points; freqs radios follows it too): open
-    the folder O_NOFOLLOW|O_DIRECTORY and use *at() calls on its
-    descriptor; and freqs' voice_samples() (freqs radios' listing) skip a
-    radio folder that is a symlink (Codex on c6c78e4d); a folder that can't
-    be listed counts as empty (opendir
-    failing returns 0): propagate the error, skip the sample; flock()
-    waits without bound on a lock another process holds, stalling the one
-    writer (and shutdown's join): a bounded wait (LOCK_NB with retries),
-    then skip that sample.
   - contrib/radio-mqtt alert sources (Codex on fed37d99): a source's
     journal cursor is saved once its alert is in the sender's memory
     queue, not once the broker has it: a stop with alerts still queued

@@ -216,6 +216,66 @@ int main(void){
   check(rl == 1 && strcmp(buf,"untouched") == 0 && lstat(linkp,&ls) == 0 && S_ISLNK(ls.st_mode) && clip_count(folder) == 1,
 	"a link with a sample's name: not followed nor replaced, not counted (the sample under another name)");
 
+  // A link in place of a radio's folder: refused (ELOOP), nothing written
+  // where it points
+  char away[700],lnk[1200];
+  snprintf(away,sizeof away,"%s/away",dir);
+  mkdir(away,0755);
+  snprintf(lnk,sizeof lnk,"%s/453.8000 MDC 8888",dir);
+  if(symlink(away,lnk) != 0)
+    perror("symlink");
+  errno = 0;
+  int const rs = clip_save(dir,f,"MDC 8888",x,n,rate,3,true,"",t0);
+  int const es = errno;
+  DIR *ad = opendir(away);
+  int inaway = 0;
+  while(ad != NULL && readdir(ad) != NULL)
+    inaway++;
+  if(ad != NULL)
+    closedir(ad);
+  check(rs == -1 && es == ELOOP && inaway == 2,"a link in place of a radio's folder: refused, nothing written where it points");
+
+  // A folder that can't be listed (written to, not read): its count
+  // unknown, nothing kept (not taken for an empty one)
+  snprintf(folder,sizeof folder,"%s/453.8000 MDC 9999",dir);
+  mkdir(folder,0755);
+  chmod(folder,0300);
+  int const ru = clip_save(dir,f,"MDC 9999",x,n,rate,3,true,"",t0);
+  chmod(folder,0755);
+  check(geteuid() == 0 || (ru == -1 && clip_count(folder) == 0),"a folder that can't be listed: nothing kept");
+
+  // Its lock held by another writer: given up after the wait (EBUSY), not
+  // waited on for ever
+  snprintf(folder,sizeof folder,"%s/453.8000 MDC 7171",dir);
+  mkdir(folder,0755);
+  char lockf[1200];
+  snprintf(lockf,sizeof lockf,"%s/.lock",folder);
+  int const held = open(lockf,O_RDWR | O_CREAT,0644);
+  flock(held,LOCK_EX);
+  int pipefd[2];
+  if(pipe(pipefd) != 0)
+    return 1;
+  pid_t const child = fork();
+  if(child == 0){ // (another process: flock is per open file, not per process, but clearer so)
+    errno = 0;
+    int const r2 = clip_save(dir,f,"MDC 7171",x,n,rate,3,true,"",t0);
+    int const out[2] = {r2,errno};
+    if(write(pipefd[1],out,sizeof out) != sizeof out)
+      _exit(2);
+    _exit(0);
+  }
+  int res[2] = {0,0};
+  struct timespec ts0,ts1;
+  clock_gettime(CLOCK_MONOTONIC,&ts0);
+  if(read(pipefd[0],res,sizeof res) != sizeof res)
+    res[0] = 99;
+  clock_gettime(CLOCK_MONOTONIC,&ts1);
+  waitpid(child,NULL,0);
+  close(held);
+  double const took = (double)(ts1.tv_sec - ts0.tv_sec) + 1e-9 * (double)(ts1.tv_nsec - ts0.tv_nsec);
+  snprintf(what,sizeof what,"a folder's lock held elsewhere: given up after the wait (%.1f s), EBUSY",took);
+  check(res[0] == -1 && res[1] == EBUSY && took < 2 * CLIP_LOCK_WAIT_MS / 1000.0 + 1,what);
+
   char cmd[700];
   snprintf(cmd,sizeof cmd,"chmod -R u+w '%s'; rm -rf '%s'",dir,dir);
   if(system(cmd) != 0)

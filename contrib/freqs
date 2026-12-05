@@ -1539,7 +1539,9 @@ def voice_samples(folder, mhz):
         return out
     prefix = f'{mhz:.4f} '
     for d in root.iterdir():
-        if d.is_dir() and d.name.startswith(prefix):
+        # (a radio's folder only: one that's a link isn't followed, as
+        # tone-survey doesn't keep samples through one)
+        if d.is_dir() and not d.is_symlink() and d.name.startswith(prefix):
             n = sum(1 for f in d.iterdir() if f.suffix in ('.ogg', '.wav') and not f.name.startswith('.')
                     and f.is_file() and not f.is_symlink())  # (recordings only, as tone-survey counts them)
             if n:
