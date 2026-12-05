@@ -250,9 +250,6 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - frequency-survey.py intermod(): a transmission crossing the edge of
-    the shared coverage counts its whole length; count only the part
-    inside (Codex on 3374bc1e).
   - freqs parse_since(): an absolute --since out of datetime's range
     (0001-01-01T00:00:00+01:00) overflows in astimezone(): report it as
     an invalid cutoff (Codex on 3af2b13e).

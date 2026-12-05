@@ -555,13 +555,16 @@ def intermod(rows, sources, window_seconds, coverage=None):
         w, starts, seconds = windows_cache[key]
         return (w, starts), seconds
 
-    def inside(span, ws):
-        """Whether a transmission lies within the stretches (it starting in one)"""
+    def clipped(span, ws):
+        """A transmission's part within the stretch it starts in (the
+        stretches are merged: the rest wasn't watched), or None"""
         if ws is None:
-            return True
+            return span
         w, starts = ws
         k = bisect.bisect_right(starts, span[0]) - 1
-        return k >= 0 and w[k][0] <= span[0] <= w[k][1]
+        if k < 0 or not w[k][0] <= span[0] < w[k][1]:
+            return None
+        return (span[0], min(span[1], w[k][1]))
 
     def chance_of(a, b, ws, seconds):
         """A's and B's duty cycles multiplied, over the same stretches"""
@@ -587,9 +590,10 @@ def intermod(rows, sources, window_seconds, coverage=None):
                 if float(r['dbfs']) > sa[2] - INTERMOD_WEAKER_DB:
                     continue
                 # (its transmissions counted, and the hits, only within the
-                # stretches all three were watched: as the chance is)
+                # stretches all three were watched, as the chance is: one
+                # running past a stretch's end only to the end)
                 ws, seconds = windows_of(a, b, u)
-                eligible = [sp for sp in spans if inside(sp, ws)]
+                eligible = [c for c in (clipped(sp, ws) for sp in spans) if c is not None]
                 if len(eligible) < INTERMOD_MIN_EVIDENCE:
                     continue
                 share = sum(1 for sp in eligible if all_on(sp, sa[0], sb[0])) / len(eligible)

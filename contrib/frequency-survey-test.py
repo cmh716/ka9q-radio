@@ -874,5 +874,19 @@ r8 = row(U, in_view + alone)
 survey.intermod([r8], src8, 100000, cov8)
 check(r8['_flags'].get('intermod', (0, 0, 0))[2] == 1.0, f"its transmissions while only it was watched: not counted (share {r8['_flags'].get('intermod')})")
 
+# A transmission running past the end of the stretch it began in: only the
+# part inside counts (A and B on together only after the stretch ended,
+# when not all three were watched: not a product)
+cov9 = [(T0 + D(seconds=1000 * k), T0 + D(seconds=1000 * k + 5), 420e6, 470e6) for k in range(50)]
+src9 = {A: (sorted(sp(1000 * k + 7, 2) for k in range(50)), -40), B: (sorted(sp(1000 * k + 7, 2) for k in range(50)), -105)}
+r9 = row(U, [sp(1000 * k, 10) for k in range(50)])
+survey.intermod([r9], src9, 50 * 1000, cov9)
+check(not r9['_flags'].get('intermod'), f"A and B together only past the watched stretch's end: not a product ({r9['_flags'].get('intermod')})")
+# ...and together inside it, the same transmissions: a product
+src9b = {A: (sorted(sp(1000 * k + 2, 1) for k in range(50)), -40), B: (sorted(sp(1000 * k + 2, 1) for k in range(50)), -105)}  # (brief: chance 4%)
+r9b = row(U, [sp(1000 * k, 10) for k in range(50)])
+survey.intermod([r9b], src9b, 50 * 1000, cov9)
+check(r9b['_flags'].get('intermod', (0,))[0] == A, 'A and B together inside the stretch it began in: a product')
+
 print('Frequency survey tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
