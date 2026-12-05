@@ -110,6 +110,9 @@ DEFAULTS = {
     'names': '~/Frequencies/names/uhf-names.csv',
     'uls': '~/.local/share/fcc-uls/uls.db',
     'pages': '~/pages/pages.csv',
+    'talkers': '~/talkers.csv',
+    'radiod_unit': 'radiod@fobos-uhf',
+    'talkgroups': '/var/lib/ka9q-radio/talkgroups.d',
 }
 COLUMNS = ['Decision', 'Frequency', 'Name', 'Proposal', 'Why', 'List', 'Key', 'Payload']
 APPROVE = {'approve', 'approved', 'yes', 'y', 'a', 'ok', 'keep'}
@@ -121,7 +124,7 @@ def settings(path=None):
     cp.read_dict({'freqs': DEFAULTS})
     cp.read(os.path.expanduser(path or '~/Frequencies/freqs.conf'))
     s = dict(cp['freqs'])
-    for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls'):
+    for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls', 'talkers', 'talkgroups'):
         s[k] = Path(os.path.expanduser(s[k]))
     s['pages'] = [Path(os.path.expanduser(p)) for p in s['pages'].split()]
     return s
@@ -1525,8 +1528,9 @@ def radios_report(s):
     return out
 
 
-def radios(s, frequency=None, min_heard=1):
-    """The report, printed"""
+def radios(s, frequency=None, min_heard=1, update=True):
+    """The report, printed: analog radios' own IDs (tone-survey's), then the
+    trunked and digital systems' talkers (the tally, brought up to date first)"""
     rows = radios_report(s)
     if frequency is not None:
         rows = [r for r in rows if abs(r['mhz'] - frequency) * 1e6 <= 1000]
@@ -1553,6 +1557,277 @@ def radios(s, frequency=None, min_heard=1):
     if not shown:
         print('No radio IDs heard yet' + (f' on {frequency:.4f} MHz' if frequency is not None else '')
               + f" (tone-survey's units column, {s['tones']}).")
+    talkers_report(s, talkers_update(s) if update else read_talkers(s['talkers']), frequency, min_heard)
+
+
+# --- trunked and digital radios: who talks on what, from radiod's journal ---
+#
+# radiod logs each followed call's talkgroup and talker, each control
+# channel's grants, and each digital channel's calls, but its journal keeps
+# only days. freqs radios --update (freqs-talkers.timer, hourly) reads it on
+# from where it last stopped (a journal cursor) and adds what it finds to a
+# running tally: per channel, destination (a talkgroup, or a radio for a
+# private call) and talker, the calls heard and their seconds, the grants
+# seen, the first and last. The lines are read by radio-mqtt's own parser, so
+# a call here is one radio-mqtt sends as MQTT (one transmission).
+
+TALKER_FIELDS = ['channel', 'target', 'source', 'calls', 'seconds', 'grants', 'first', 'last']
+# (the journal's lines that name a talker, for journalctl -g: followed voice,
+# grants, a digital channel's status naming a destination, LTR's radios)
+TALKER_LINES = r' voice [0-9.]+ MHz TG | grant (TG|unit) | samples=.* dst=[0-9T]| LTR unit '
+GRANT_REPEAT = 5.0  # seconds: a control channel repeats a grant; within this, the same grant
+_radio_mqtt = None
+
+
+def radio_mqtt():
+    global _radio_mqtt
+    if _radio_mqtt is None:
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader('radio_mqtt', str(HERE / 'radio-mqtt'))
+        spec = importlib.util.spec_from_loader('radio_mqtt', loader)
+        m = importlib.util.module_from_spec(spec)
+        sys.dont_write_bytecode = True
+        loader.exec_module(m)
+        _radio_mqtt = m
+    return _radio_mqtt
+
+
+def channel_base(name):
+    """A follower's lane ('dmr 424712-2') as its control channel ('dmr 424712')"""
+    return re.sub(r'-\d+$', '', name)
+
+
+def talker_events(lines, followers, grants_seen):
+    """(time, channel, target, source, seconds, kind) for each call ('call'),
+    grant ('grant') and LTR radio ('unit') that names its talker, from
+    (unix time, message) lines. followers (a set, updated): the followers'
+    channels, whose control channel's own status line repeats a followed
+    DMR call (radio-mqtt's call with its slot): not counted twice.
+    grants_seen ({key: time}, updated): repeats within GRANT_REPEAT dropped"""
+    rm = radio_mqtt()
+    out = []
+
+    def emit(kind, p):
+        if kind == 'call' and p.get('state') == 'end':
+            if p.get('source') is None:
+                return
+            if p.get('slot') is not None and channel_base(p['channel']) in followers:
+                return
+            target = f"TG {p['talkgroup']}" if p.get('talkgroup') is not None else f"unit {p.get('unit')}"
+            out.append((p['time'], channel_base(p['channel']), target, str(p['source']), p.get('seconds', 0), 'call'))
+        elif kind == 'grant' and p.get('source'):
+            target = f"TG {p['talkgroup']}" if 'talkgroup' in p else f"unit {p['unit']}"
+            key = (p['channel'], target, p['source'])
+            last = grants_seen.get(key)
+            grants_seen[key] = p['time']
+            if last is None or p['time'] - last > GRANT_REPEAT:
+                out.append((p['time'], channel_base(p['channel']), target, str(p['source']), 0, 'grant'))
+        elif kind == 'unit' and p.get('system') == 'LTR' and p.get('talkgroup') is not None:
+            out.append((p['time'], channel_base(p['channel']), f"TG {p['talkgroup']}", p['id'], 0, 'unit'))
+
+    calls = rm.Calls(emit)
+    for now, msg in lines:
+        m = rm.FOLLOW_VOICE.match(msg)
+        if m:
+            followers.add(channel_base(m.group(1)))
+        rm.radiod_line(msg, now, calls, emit)
+        calls.sweep(now)
+    calls.sweep(float('inf'))  # (the calls still open at the end: ended)
+    return out
+
+
+def read_talkers(path):
+    """The tally: {(channel, target, source): [calls, seconds, grants, first, last]} (times unix)"""
+    out = {}
+    if not path.exists():
+        return out
+    with open(path, newline='') as f:
+        for r in csv.DictReader(f):
+            try:
+                out[(r['channel'], r['target'], r['source'])] = [
+                    int(r['calls']), float(r['seconds']), int(r['grants']),
+                    datetime.datetime.fromisoformat(r['first']).timestamp(),
+                    datetime.datetime.fromisoformat(r['last']).timestamp()]
+            except (KeyError, ValueError):
+                continue
+    return out
+
+
+def talkers_csv(tally):
+    import io
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator='\n')
+    w.writerow(TALKER_FIELDS)
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+    for (ch, target, src), (calls, secs, grants, first, last) in sorted(tally.items()):
+        w.writerow([ch, target, src, calls, f'{secs:.1f}', grants, iso(first), iso(last)])
+    return out.getvalue()
+
+
+def journal_lines(unit, cursor, state):
+    """radiod's journal lines naming talkers, after cursor (all it has
+    without one): (unix time, message), and the last one's cursor into
+    state['cursor']"""
+    cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager', '--show-cursor', '-g', TALKER_LINES]
+    if cursor:
+        cmd += ['--after-cursor', cursor]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+    line_re = re.compile(r'^(\d+\.\d+) \S+ [^:]+: (.*)$')
+    for line in p.stdout:
+        line = line.rstrip('\n')
+        if line.startswith('-- cursor: '):
+            state['cursor'] = line[len('-- cursor: '):]
+            continue
+        m = line_re.match(line)
+        if m:
+            yield float(m.group(1)), m.group(2)
+    err = p.stderr.read()
+    if p.wait() != 0 and err.strip() and 'No entries' not in err:
+        raise ValueError(f'journalctl: {err.strip()}')
+
+
+def talkers_update(s, quiet=False):
+    """Adds what radiod's journal says since the last update to the tally"""
+    import fcntl
+    path = s['talkers']
+    state_path = path.with_name(path.name + '.state')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + '.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # (one update at a time: the timer's and a hand's)
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        followers = set(state.get('followers', []))
+        grants_seen = {}
+        cursor = state.get('cursor')
+        if not quiet:
+            print(f"Reading radiod's journal ({s['radiod_unit']}) {'since the last update' if cursor else 'from its start (a while)'}...",
+                  file=sys.stderr)
+        events = talker_events(journal_lines(s['radiod_unit'], cursor, state), followers, grants_seen)
+        tally = read_talkers(path)
+        for t, ch, target, src, secs, kind in events:
+            e = tally.setdefault((ch, target, src), [0, 0.0, 0, t, t])
+            if kind == 'grant':
+                e[2] += 1
+            else:
+                e[0] += 1
+                e[1] += secs
+            e[3], e[4] = min(e[3], t), max(e[4], t)
+        state['followers'] = sorted(followers)
+        state['updated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+        if events or not path.exists():
+            catalog.write_together({path: talkers_csv(tally), state_path: json.dumps(state, indent=1) + '\n'})
+        else:
+            catalog.write_together({state_path: json.dumps(state, indent=1) + '\n'})
+        if not quiet:
+            print(f'{len(events)} calls, grants and radios added ({path})', file=sys.stderr)
+        return tally
+
+
+def channel_sections(base):
+    """radiod's channel names ('dmr 424712') as its config's sections and
+    systems: {name: (section, system, Hz)}; a follower's name before another
+    section's on the same frequency"""
+    names = {}
+    for f in sorted(Path(base).glob('*.conf')) if Path(base).is_dir() else []:
+        cp = configparser.ConfigParser(strict=False, interpolation=None, inline_comment_prefixes=(';', '#'))
+        try:
+            cp.read(f)
+        except configparser.Error:
+            continue
+        for sec in cp.sections():
+            d = cp[sec]
+            if 'device' in d or d.get('disable', '').strip().lower() in ('yes', 'true', '1', 'on'):
+                continue
+            mode = d.get('mode', '').strip('"').lower()
+            demod = 'nxdn' if mode.startswith('nxdn') else mode
+            if not demod:
+                continue
+            toks = ' '.join(d[k] for k in d if re.fullmatch(r'freq\d?', k)).replace('"', '').split()
+            follower = d.get('follow', d.get('p25-follow', 'no')).strip().lower() in ('yes', 'true', '1', 'on')
+            ssrc = d.get('ssrc', '').strip()
+            for tok in toks:
+                hz = radiod_freq(tok)
+                if not hz:
+                    continue
+                name = f'{demod} {ssrc if ssrc.isdigit() and len(toks) == 1 else round(hz / 1000)}'
+                if name not in names or follower:
+                    names[name] = (sec, d.get('system', '').strip('"'), hz)
+    return names
+
+
+def talkgroup_names(root, system):
+    """A system's talkgroup names (radiod's talkgroups.d/<system>/*.csv, RadioReference's layout)"""
+    out = {}
+    d = Path(root) / system if system else None
+    for f in sorted(d.glob('*.csv')) if d and d.is_dir() else []:
+        try:
+            with open(f, newline='', encoding='utf-8', errors='replace') as fh:
+                for r in csv.DictReader(fh):
+                    try:
+                        out[int(r.get('Decimal', ''))] = r.get('Alpha Tag', '').strip()
+                    except ValueError:
+                        continue
+        except OSError:
+            continue
+    return out
+
+
+def talkers_report(s, tally, frequency=None, min_heard=1, top=8):
+    """The tally printed: each channel (its section and system), its
+    destinations by calls, each with its talkers"""
+    rm = radio_mqtt()
+    sections = channel_sections(s['base'])
+    by_channel = collections.defaultdict(dict)
+    for (ch, target, src), v in tally.items():
+        by_channel[ch].setdefault(target, {})[src] = v
+    if not tally:
+        print('No trunked or digital talkers yet (freqs radios --update reads them from radiod\'s journal).')
+        return
+    first = min(v[3] for v in tally.values())
+    last = max(v[4] for v in tally.values())
+    when = lambda t: datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M')
+    print(f'\nTrunked and digital radios, from radiod\'s journal {when(first)} to {when(last)}:')
+    shown = 0
+    rows = []
+    for ch, targets in by_channel.items():
+        # (its section's frequency; else from its name, an SSRC in kHz; a
+        # channel made by command, its SSRC not a frequency: unknown)
+        if ch in sections:
+            mhz = sections[ch][2] / 1e6
+        else:
+            try:
+                mhz = rm.mhz_of(ch)
+            except (ValueError, IndexError):
+                mhz = None
+        if frequency is not None and (mhz is None or abs(mhz - frequency) * 1e6 > 1000):
+            continue
+        calls = sum(v[0] + v[2] for t in targets.values() for v in t.values())
+        if calls < min_heard:
+            continue
+        rows.append((ch, mhz, targets, calls))
+    for ch, mhz, targets, calls in sorted(rows, key=lambda r: -r[3]):
+        shown += 1
+        section, system, _ = sections.get(ch, ('', '', 0))
+        names = talkgroup_names(s['talkgroups'], system)
+        radios = {src for t in targets.values() for src in t}
+        heard = sum(v[0] for t in targets.values() for v in t.values())
+        granted = sum(v[2] for t in targets.values() for v in t.values())
+        label = f'[{section}]' if section else '(no section found)'
+        n = lambda k, word: f"{k} {word}{'s' if k != 1 else ''}"
+        print(f"{f'{mhz:.4f}' if mhz is not None else '   ?    '}  {label} {ch}{', ' + system if system else ''}: "
+              f"{n(len(radios), 'radio')}, {n(heard, 'call')} heard{', ' + n(granted, 'grant') if granted else ''}, "
+              f"{n(len(targets), 'destination')}")
+        order = sorted(targets.items(), key=lambda kv: -sum(v[0] + v[2] for v in kv[1].values()))
+        for target, talkers in order[:top]:
+            tg = target.split()[1] if target.startswith('TG ') else None
+            name = names.get(int(tg)) if tg and tg.isdigit() else None
+            ranked = sorted(talkers.items(), key=lambda kv: -(kv[1][0] + kv[1][2]))
+            body = ', '.join(f'{src} x{v[0] + v[2]}' for src, v in ranked[:top])
+            more = f', and {len(ranked) - top} more' if len(ranked) > top else ''
+            print(f"          {target}{f' ({name})' if name else ''}: {len(ranked)} radio{'s' if len(ranked) != 1 else ''}: {body}{more}")
+        if len(order) > top:
+            print(f'          and {len(order) - top} more destinations')
+    if not shown:
+        print('  none' + (f' on {frequency:.4f} MHz' if frequency is not None else ''))
 
 
 # --- status ---
@@ -1588,9 +1863,11 @@ def main(argv=None):
     im = sub.add_parser('intermod', help='the intermodulation products among the unknowns, by source (to compare before and after a change)')
     im.add_argument('--since', help="only the log from then: '2026-12-04 16:35' (local), '...Z' (UTC), or '48h' ago")
     im.add_argument('--top', type=nonnegative, default=10, help='products listed per source (default 10; 0: the totals only)')
-    rd = sub.add_parser('radios', help='the radios heard on each channel (MDC-1200, FleetSync, DTMF), grouped into fleets')
+    rd = sub.add_parser('radios', help='the radios heard on each channel: analog IDs (MDC-1200, FleetSync, DTMF) in fleets, trunked and digital talkers by talkgroup')
     rd.add_argument('mhz', nargs='?', type=float, help='only this frequency')
     rd.add_argument('--min', type=int, default=1, help='only channels with radios heard this often (default 1)')
+    rd.add_argument('--update', action='store_true',
+                    help="only bring the trunked and digital talkers' tally up to date from radiod's journal (freqs-talkers.timer)")
     r = sub.add_parser('rotate', help='the activity log cut to its last days, the rest archived (freqs-rotate.timer)')
     r.add_argument('--keep-days', type=float, default=3, help='days kept in the log (default 3)')
     r.add_argument('--keep-weeks', type=float, default=4, help='archives kept this long (default 4)')
@@ -1606,7 +1883,10 @@ def main(argv=None):
         elif args.command == 'intermod':
             intermod_report(s, parse_since(args.since) if args.since else None, args.top)
         elif args.command == 'radios':
-            radios(s, args.mhz, args.min)
+            if args.update:
+                talkers_update(s)
+            else:
+                radios(s, args.mhz, args.min)
         elif args.command == 'rotate':
             rotate(s, args.keep_days, args.keep_weeks)
         else:

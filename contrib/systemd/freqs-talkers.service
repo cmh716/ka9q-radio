@@ -1,0 +1,15 @@
+# freqs-talkers: the trunked and digital talkers' tally (~/talkers.csv)
+# brought up to date from radiod's journal, which keeps only days: freqs
+# radios --update, from where it last stopped. With freqs-talkers.timer:
+#   cp freqs-talkers.service freqs-talkers.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now freqs-talkers.timer
+# (Reading the journal of a system unit needs the user in group
+# systemd-journal or adm.)
+[Unit]
+Description=freqs: the trunked and digital talkers' tally, from radiod's journal
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/bin/python3 %h/ka9q-radio/contrib/freqs radios --update

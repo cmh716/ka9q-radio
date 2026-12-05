@@ -181,6 +181,59 @@ MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
 fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does. A radio that sent an MDC
 emergency is counted in the next column too, `emergencies` (`MDC 0815 x1`).
 
+### Which radios? Trunked and digital talkers
+
+On digital channels and trunked systems the talker's radio ID comes with
+each call. radiod logs it, but its journal keeps only a few days. So
+`freqs radios --update` reads the journal on from where it last stopped,
+and adds what it finds to a running tally, `~/talkers.csv`. For each channel,
+destination (a talkgroup, or a radio for a private call) and talker, the
+tally keeps the calls heard and their seconds, the grants seen, and when the
+talker was first and last heard. The journal's lines are read with
+radio-mqtt's own parser, so a call here is one transmission, as radio-mqtt
+counts it.
+
+The tally comes from three kinds of line:
+
+- **Followed calls:** the follower's voice lines name the talker. The
+  control channel's own status line repeats a followed DMR call; it's
+  counted once.
+- **Grants:** the control channel names the talker of every call it grants,
+  including those no lane was free to follow. A grant repeated within
+  5 seconds counts once.
+- **Digital channels' calls,** conventional DMR and NXDN, and LTR's radio IDs.
+
+`freqs radios` brings the tally up to date, then lists it after the analog
+radios. Each channel is named by its config section, and its talkgroups by
+the system's talkgroup names (radiod's `talkgroups.d/<system>/`). For each
+channel it shows the busiest destinations, each with its busiest talkers:
+
+```
+424.7125  [SaiaNet] dmr 424712, saianet: 729 radios, 26186 calls heard, 27704 grants, 204 destinations
+          TG 511401 (Lancaster PD): 40 radios: 16000145 x629, 5114991 x314, 5114993 x279, ...
+424.7000  [Tonawanda] nxdn 424700, uhf: 506 radios, 12936 calls heard, 12692 grants, 21 destinations
+          TG 110 (Taxi Service): 30 radios: 1757 x4452, 1756 x609, 1773 x506, ...
+```
+
+A talker's count is its calls heard plus its grants. A radio talking on many
+talkgroups, such as a dispatch console or a patch, shows on each of them.
+A channel made by command (`digital 1614249136`) has no section, and its
+frequency shows as `?`.
+
+The journal must be read before it's lost: install the hourly timer.
+
+```sh
+cp systemd/freqs-talkers.service systemd/freqs-talkers.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now freqs-talkers.timer
+```
+
+The first update reads all the journal there is, which takes a while
+(20 minutes for two days); after that, each takes seconds. Settings, in
+`~/Frequencies/freqs.conf`'s `[freqs]`: `talkers` (the tally,
+`~/talkers.csv`; its cursor beside it, `.state`), `radiod_unit`
+(`radiod@fobos-uhf`), `talkgroups` (`/var/lib/ka9q-radio/talkgroups.d`).
+
 ### Who is it? Morse IDs and the FCC's licenses
 
 Repeaters and many licensed stations send their callsign in Morse every 10 to

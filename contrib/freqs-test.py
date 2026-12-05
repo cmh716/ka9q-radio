@@ -10,6 +10,7 @@ import io
 import os
 import sys
 import tempfile
+import collections
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -115,7 +116,9 @@ with open(tones, 'w', newline='') as f:
     w.writerow(['463.30000', '40', '', '', 'DMR TG 9', 'DMR TG 9 x40'])
 conf = d / 'freqs.conf'
 conf.write_text(f'[freqs]\ncatalog = {cat}\ndownloads = {downloads}\nsites = {downloads / "sites"}\n'
-                f'activity = {log}\ntones = {tones}\nbase = {d}\nconfig = {d / "conv.conf"}\nnames = {d / "names.csv"}\n')
+                f'activity = {log}\ntones = {tones}\nbase = {d}\nconfig = {d / "conv.conf"}\nnames = {d / "names.csv"}\n'
+                # (never the real tally, talkgroups or journal)
+                f'talkers = {d / "talkers.csv"}\ntalkgroups = {d / "talkgroups"}\nradiod_unit = freqs-test-no-such-unit\n')
 s = freqs.settings(str(conf))
 
 rows = quiet(freqs.review, s)
@@ -772,6 +775,88 @@ try:
 except argparse.ArgumentTypeError:
     pass
 check(freqs.nonnegative('0') == 0, '--top 0: the totals only')
+
+# freqs radios: the trunked and digital talkers, from radiod's journal lines
+V = 'syncs=10 frames=10 voice=9 muted=0 errors=0.0% offset=+1.0 Hz'
+S = 'samples=1 symbols=1 syncs=1 bursts=1 voice=1 muted=0'
+lines = [
+    (100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src - {V}'),          # followed, the talker a second in
+    (100.0, f'dmr 424712 DMR {S} slot=2 cc=1 src=5001042 dst=TG 500123 errors=0.0% offset=+1.0 Hz'),  # its control channel's repeat
+    (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+    (101.0, f'dmr 424712 DMR {S} slot=2 cc=1 src=5001042 dst=TG 500123 errors=0.0% offset=+1.0 Hz'),
+    (102.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+    (150.0, f'p25 424362 P25 voice 423.9625 MHz TG 218 src - {V}'),               # never a talker: not counted
+    (200.0, f'dmr 451988 DMR {S} slot=1 cc=3 src=77 dst=TG 9 errors=0.0% offset=+1.0 Hz'),  # a conventional DMR channel
+    (201.0, f'dmr 451988 DMR {S} slot=1 cc=3 src=77 dst=TG 9 errors=0.0% offset=+1.0 Hz'),
+    (300.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),            # a grant, repeated: once
+    (301.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),
+    (303.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),
+    (320.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),            # ...a new one later
+    (330.0, 'dmr 461350 DMR grant TG 100 src 0 LCN 2 slot 1'),                     # (no talker: Capacity Plus)
+    (400.0, 'ltr 451550 LTR unit FleetSync 114-1058 on 451.5500 MHz TG 3001 src -'),
+]
+fol = set()
+ev = freqs.talker_events(lines, fol, {})
+got = collections.Counter((e[1], e[2], e[3], e[5]) for e in ev)
+check(fol == {'dmr 424712', 'p25 424362'}, f'talkers: the followers found ({sorted(fol)})')
+check(got[('dmr 424712', 'TG 500123', '5001042', 'call')] == 1,
+      f"talkers: a followed call once, its talker named a second in, its control channel's repeat not counted ({dict(got)})")
+check(not any(e[2] == 'TG 218' for e in ev), 'talkers: a call never naming its talker: not counted')
+check(got[('dmr 451988', 'TG 9', '77', 'call')] == 1, 'talkers: a conventional DMR channel\'s call counted')
+check(got[('dmr 424712', 'TG 511401', '5114123', 'grant')] == 2, 'talkers: a grant\'s repeats within 5 s once, a later grant again')
+check(not any(e[2] == 'TG 100' for e in ev), 'talkers: a grant with no talker (src 0): not counted')
+check(got[('ltr 451550', 'TG 3001', 'FleetSync 114-1058', 'unit')] == 1, "talkers: LTR's radio IDs counted")
+secs = [e[4] for e in ev if e[2] == 'TG 500123']
+check(secs and secs[0] >= 2, f'talkers: the call\'s seconds ({secs})')
+
+# The tally: kept between updates, the journal read on from the cursor
+cursors = []
+def fake_journal(batches):
+    def journal_lines(unit, cursor, state):
+        cursors.append(cursor)
+        state['cursor'] = f'c{len(cursors)}'
+        yield from batches.pop(0)
+    return journal_lines
+real_journal = freqs.journal_lines
+freqs.journal_lines = fake_journal([lines, [(500.0, 'dmr 424712 DMR grant TG 511401 src 5114123 LCN 3 slot 1'),
+                                            (600.0, 'dmr 424712 DMR grant TG 511401 src 7 LCN 3 slot 1')]])
+try:
+    quiet(freqs.talkers_update, s, True)
+    t = quiet(freqs.talkers_update, s, True)
+finally:
+    freqs.journal_lines = real_journal
+check(cursors == [None, 'c1'], f'talkers: the first update from the start, the next from its cursor ({cursors})')
+v = t.get(('dmr 424712', 'TG 511401', '5114123'))
+check(v is not None and v[2] == 3 and v[3] == 300.0 and v[4] == 500.0, f'talkers: tallies added across updates, first and last kept ({v})')
+check(freqs.read_talkers(s['talkers']) == t, 'talkers: the tally written and read back the same')
+check(('dmr 424712', 'TG 511401', '7') in t, 'talkers: a new talker added')
+
+# Channels named for their config sections; talkgroups named for their system's
+conf_dir = d / 'uhf.d'
+conf_dir.mkdir()
+(conf_dir / '40.conf').write_text('[SaiaNet]\nmode = dmr\nfollow = yes\nsystem = saianet\nfreq = "424m7125"\n\n'
+                                  '[Cleveland-Hill]\nmode = dmr\nfreq = "461m35"\nssrc = 461352\n\n'
+                                  '[Cleveland-Hill-follow]\nmode = dmr\nfollow = yes\nfreq = "461m35"\nssrc = 461350\n\n'
+                                  '[Taxis]\nmode = nxdn96\nfreq = "454m55 424m7"\n\n[Off]\nmode = fm\nfreq = "451m0"\ndisable = yes\n')
+names = freqs.channel_sections(conf_dir)
+check(names.get('dmr 424712') == ('SaiaNet', 'saianet', 424712500.0) and names.get('dmr 461352', ('',))[0] == 'Cleveland-Hill'
+      and names.get('dmr 461350', ('',))[0] == 'Cleveland-Hill-follow' and names.get('nxdn 454550', ('',))[0] == 'Taxis'
+      and names.get('nxdn 424700', ('',))[0] == 'Taxis' and 'fm 451000' not in names,
+      f'talkers: channels named for their sections, fixed SSRCs and nxdn96 included, disabled left out ({names})')
+tgdir = d / 'talkgroups' / 'saianet'
+tgdir.mkdir(parents=True)
+(tgdir / 'trs_tg_1.csv').write_text('Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category\n511401,7CDE9,"Fleet B","D","x","Business","Business"\n')
+s['base'], s['talkgroups'] = conf_dir, d / 'talkgroups'
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.talkers_report(s, t)
+text = out.getvalue()
+check('[SaiaNet] dmr 424712, saianet: 3 radios, 1 call heard, 4 grants, 2 destinations' in text and 'TG 511401 (Fleet B): 2 radios: 5114123 x3, 7 x1' in text,
+      f'talkers: the report, by section, talkgroups named, talkers ranked ({text!r})')
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    freqs.talkers_report(s, t, frequency=451.9875)
+check('dmr 451988' in out.getvalue() and 'dmr 424712' not in out.getvalue(), 'talkers: the report for one frequency')
 
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

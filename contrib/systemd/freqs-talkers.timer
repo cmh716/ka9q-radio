@@ -1,0 +1,12 @@
+# Hourly (a missed run, the machine off, made up at boot; radiod's journal
+# keeps days, so an hour or a few missed lose nothing)
+[Unit]
+Description=freqs: the trunked and digital talkers' tally, hourly
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
