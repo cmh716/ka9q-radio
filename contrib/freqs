@@ -1374,12 +1374,14 @@ def parse_since(text):
             return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(m.group(1)))
         except OverflowError:
             raise ValueError(f'--since {text}: too long ago') from None
-    # (Python's own parser: a single Z or an offset as ISO 8601 has them, a
-    # malformed suffix refused, "ZZ" or "+02:00Z" not taken for UTC. With an
-    # offset, made UTC; without, local. A time at the calendar's ends
-    # overflows converted: refused as a bad --since, not a traceback)
+    # (Python's own parser, an offset as ISO 8601 has it; one final Z made
+    # +00:00 first, as Pythons before 3.11 don't read Z: "ZZ" and "+02:00Z"
+    # then fail to parse, not taken for UTC. With an offset, made UTC;
+    # without, local. A time at the calendar's ends overflows converted:
+    # refused as a bad --since, not a traceback)
+    iso = text[:-1] + '+00:00' if text.endswith('Z') else text
     try:
-        t = datetime.datetime.fromisoformat(text)
+        t = datetime.datetime.fromisoformat(iso)
         return t.astimezone() if t.tzinfo is None else t.astimezone(datetime.timezone.utc)
     except (ValueError, OverflowError) as e:
         raise ValueError(f'--since {text}: not a time it can use ({e})') from None
