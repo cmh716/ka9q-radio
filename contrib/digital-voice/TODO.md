@@ -254,7 +254,9 @@ for DMR, D-STAR and YSF.
     a symlink in place of a radio's folder is followed (the lock, count
     and file land wherever it points; freqs radios follows it too): open
     the folder O_NOFOLLOW|O_DIRECTORY and use *at() calls on its
-    descriptor; a folder that can't be listed counts as empty (opendir
+    descriptor; and freqs' voice_samples() (freqs radios' listing) skip a
+    radio folder that is a symlink (Codex on c6c78e4d); a folder that can't
+    be listed counts as empty (opendir
     failing returns 0): propagate the error, skip the sample; flock()
     waits without bound on a lock another process holds, stalling the one
     writer (and shutdown's join): a bounded wait (LOCK_NB with retries),
