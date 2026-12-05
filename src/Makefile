@@ -327,7 +327,7 @@ voice-detect-test: voice-detect-test.c voice-detect.h
 	$(CC) $(CFLAGS) -o $@ voice-detect-test.c -lm
 
 tone-survey: tone-survey.o dcs.o libdsp.a libstatus.a libradio.a
-	$(CC) $(LDFLAGS) -o $@ $^ -lopus -logg -lsamplerate -lm $(LDLIBS)
+	$(CC) $(LDFLAGS) -o $@ $^ -lopus -logg -lsamplerate -lm -lpthread $(LDLIBS)
 
 waterfall: waterfall.o database.o libstatus.a libradio.a
 	$(CC) $(LDFLAGS) -o $@ $^ -lcsv -lm -lpthread $(LDLIBS)

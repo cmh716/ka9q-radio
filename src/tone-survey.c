@@ -51,6 +51,8 @@
 #include "cw-detect.h"
 #include "unitid-detect.h"
 #include "clip.h"
+#include <pthread.h>
+#include <stdatomic.h>
 
 #define MAX_GROUPS 16
 #define MAX_SESSIONS 1024
@@ -69,6 +71,30 @@ static int Samples_keep = 3;
 static bool Samples_ogg = true;
 static double const Clip_max = 30;   // s of a transmission kept, at most
 static double const Clip_min = 1.0;  // s: shorter is the ID burst alone, nothing to hear
+// Memory for transmissions' audio, collecting and waiting to be written, all
+// told (a transmission past it, or whose buffer can't grow, stops collecting
+// there: its clip what came before, never a gap)
+static long const Clip_budget = 64L << 20;
+static _Atomic long Clip_bytes;
+// Clips are encoded and written by a thread of their own, so reception on
+// every channel goes on meanwhile; a queue of this many (full: the clip
+// dropped, said so)
+#define CLIP_QUEUE 16
+struct clip_job {
+  float *x;
+  long n,cap;
+  double freq;
+  char ids[256];
+  char what[96];
+  time_t when;
+};
+static struct clip_job Clip_queue[CLIP_QUEUE];
+static int Clip_head,Clip_count;
+static bool Clip_stop;
+static pthread_mutex_t Clip_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t Clip_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t Clip_thread;
+static bool Clip_running;
 static float const Tone_period = 0.24f;  // as monitor
 static double const Min_seconds = 0.5;   // shorter: not judged
 static double const Min_none = 1.5;      // shorter with no tone, code or call: a scrap (a mixed
@@ -542,6 +568,7 @@ struct session {
   struct unitid_detect units; // the radio's own ID: MDC-1200, FleetSync, DTMF
   float *clip;                // its audio, for a voice sample (-S): while it goes on
   long clip_n,clip_cap;
+  bool clip_stopped;          // (the budget reached, or growth failed: no more of this one)
   int dcs_votes;          // periods with a DCS code (the commonest kept below)
   int dcs_code[8];        // codes seen, and their periods
   bool dcs_inv[8];
@@ -578,6 +605,7 @@ static void tx_begin(struct session *sp){
 }
 
 static void judge(struct session *sp,double freq,char *what,size_t size);
+static bool clip_queue(struct session *sp,double freq,char const *ids,char const *what);
 
 // The transmission is over: judged, and tallied for its frequency
 static void tx_end(struct session *sp){
@@ -629,29 +657,78 @@ static void tx_end(struct session *sp){
   }
   char what[96] = "";
   judge(sp,freq,what,sizeof what);
-  // Voice samples: this transmission kept for each radio ID in it (not DTMF:
-  // control codes mostly), while its frequency has fewer than Samples_keep
-  if(Samples_dir != NULL && sp->digital[0] == '\0' && (double)sp->clip_n / SAMPRATE >= Clip_min){
-    for(char *item = ids,*next; *item != '\0'; item = next){
+  // Voice samples: this transmission, for each radio ID in it (not DTMF:
+  // control codes mostly), handed to the writer, which keeps it while the
+  // radio's folder has fewer than Samples_keep
+  bool queued = false;
+  if(Samples_dir != NULL && sp->digital[0] == '\0' && ids[0] != '\0' && (double)sp->clip_n / SAMPRATE >= Clip_min)
+    queued = clip_queue(sp,freq,ids,what);
+  if(!queued){
+    free(sp->clip);
+    atomic_fetch_sub(&Clip_bytes,sp->clip_cap * (long)sizeof(float));
+  }
+  sp->clip = NULL;
+  sp->clip_n = sp->clip_cap = 0;
+  sp->clip_stopped = false;
+}
+
+// A transmission's clip given to the writer (its buffer the writer's now):
+// whether it was (the queue full: not, said so)
+static bool clip_queue(struct session *sp,double freq,char const *ids,char const *what){
+  pthread_mutex_lock(&Clip_mutex);
+  bool const room = Clip_count < CLIP_QUEUE;
+  if(room){
+    struct clip_job *j = &Clip_queue[(Clip_head + Clip_count++) % CLIP_QUEUE];
+    *j = (struct clip_job){.x = sp->clip,.n = sp->clip_n,.cap = sp->clip_cap,.freq = freq,.when = (time_t)wall_s()};
+    strlcpy(j->ids,ids,sizeof j->ids);
+    strlcpy(j->what,what,sizeof j->what);
+    pthread_cond_signal(&Clip_cond);
+  }
+  pthread_mutex_unlock(&Clip_mutex);
+  if(!room)
+    fprintf(stderr,"%s: voice sample writer behind: %.4f MHz %s not kept\n",Samples_dir,freq * 1e-6,ids);
+  return room;
+}
+
+// The writer: each clip encoded and kept for each of its radios (clip_save:
+// the radio's folder's own limit, under its lock); at the end, what's queued
+// written first
+static void *clip_writer(void *arg){
+  (void)arg;
+  pthread_setname("clips");
+  pthread_mutex_lock(&Clip_mutex);
+  for(;;){
+    while(Clip_count == 0 && !Clip_stop)
+      pthread_cond_wait(&Clip_cond,&Clip_mutex);
+    if(Clip_count == 0)
+      break;
+    struct clip_job j = Clip_queue[Clip_head];
+    Clip_head = (Clip_head + 1) % CLIP_QUEUE;
+    Clip_count--;
+    pthread_mutex_unlock(&Clip_mutex);
+    for(char *item = j.ids,*next; *item != '\0'; item = next){
       next = strstr(item,"; ");
       if(next != NULL)
 	*next = '\0';
       if(strncmp(item,"DTMF",4) != 0){
-	int const r = clip_save(Samples_dir,freq,item,sp->clip,sp->clip_n,SAMPRATE,Samples_keep,Samples_ogg,
-				what,(time_t)wall_s());
+	int const r = clip_save(Samples_dir,j.freq,item,j.x,j.n,SAMPRATE,Samples_keep,Samples_ogg,j.what,j.when);
 	if(r < 0)
 	  fprintf(stderr,"%s: voice sample of %s not kept: %s\n",Samples_dir,item,strerror(errno));
-	else if(r > 0 && Verbose)
-	  printf("%.4f MHz  voice sample of %s kept\n",freq * 1e-6,item);
+	else if(r > 0 && Verbose){
+	  printf("%.4f MHz  voice sample of %s kept\n",j.freq * 1e-6,item);
+	  fflush(stdout);
+	}
       }
       if(next == NULL)
 	break;
       next += 2;
     }
+    free(j.x);
+    atomic_fetch_sub(&Clip_bytes,j.cap * (long)sizeof(float));
+    pthread_mutex_lock(&Clip_mutex);
   }
-  free(sp->clip);
-  sp->clip = NULL;
-  sp->clip_n = sp->clip_cap = 0;
+  pthread_mutex_unlock(&Clip_mutex);
+  return NULL;
 }
 
 // What a transmission was (into what; "" if too short to say), tallied for
@@ -693,7 +770,7 @@ static void audio(struct session *sp,float const *x,int n){
   if(!sp->on)
     tx_begin(sp);
   sp->samples += n;
-  if(Samples_dir != NULL && sp->clip_n < (long)(Clip_max * SAMPRATE)){
+  if(Samples_dir != NULL && !sp->clip_stopped && sp->clip_n < (long)(Clip_max * SAMPRATE)){
     long const want = sp->clip_n + n;
     if(want > sp->clip_cap){
       long cap = sp->clip_cap ? 2 * sp->clip_cap : 4 * SAMPRATE;
@@ -701,15 +778,21 @@ static void audio(struct session *sp,float const *x,int n){
 	cap *= 2;
       if(cap > (long)(Clip_max * SAMPRATE))
 	cap = (long)(Clip_max * SAMPRATE);
-      float *more = realloc(sp->clip,sizeof *more * (size_t)cap);
+      long const more_bytes = (cap - sp->clip_cap) * (long)sizeof(float);
+      float *more = NULL;
+      if(atomic_fetch_add(&Clip_bytes,more_bytes) + more_bytes <= Clip_budget)
+	more = realloc(sp->clip,sizeof *more * (size_t)cap);
       if(more != NULL){
 	sp->clip = more;
 	sp->clip_cap = cap;
+      } else {
+	atomic_fetch_sub(&Clip_bytes,more_bytes);
+	sp->clip_stopped = true; // (what it has, kept whole: nothing after it, no gap)
       }
     }
     long const room = sp->clip_cap - sp->clip_n;
     long const take = n < room ? n : room;
-    if(take > 0){
+    if(take > 0 && !sp->clip_stopped){
       memcpy(sp->clip + sp->clip_n,x,sizeof *x * (size_t)take);
       sp->clip_n += take;
     }
@@ -760,7 +843,10 @@ static void end_session(struct session *sp){
   release_due(sp,true);
   tx_end(sp);
   cw_free(&sp->cw);
-  free(sp->clip);
+  if(sp->clip != NULL){
+    free(sp->clip);
+    atomic_fetch_sub(&Clip_bytes,sp->clip_cap * (long)sizeof(float));
+  }
   if(sp->opus != NULL)
     opus_decoder_destroy(sp->opus);
   if(sp->src != NULL)
@@ -1230,6 +1316,14 @@ int main(int argc,char *argv[]){
   signal(SIGINT,stop);
   signal(SIGTERM,stop);
   load_results();
+  if(Samples_dir != NULL){
+    if(pthread_create(&Clip_thread,NULL,clip_writer,NULL) == 0)
+      Clip_running = true;
+    else {
+      fprintf(stderr,"%s: no thread to write voice samples: none kept\n",Samples_dir);
+      Samples_dir = NULL;
+    }
+  }
   fprintf(stderr,"%s: watching %d group%s; results in %s\n",App_path,nfds / 2,nfds / 2 == 1 ? "" : "s",Results_path);
   uint8_t buffer[PKTSIZE];
   double last_write = monotonic();
@@ -1285,5 +1379,13 @@ int main(int argc,char *argv[]){
       tx_end(&Sessions[k]);
     }
   write_results();
+  if(Clip_running){
+    // (what's queued written, then the writer done)
+    pthread_mutex_lock(&Clip_mutex);
+    Clip_stop = true;
+    pthread_cond_signal(&Clip_cond);
+    pthread_mutex_unlock(&Clip_mutex);
+    pthread_join(Clip_thread,NULL);
+  }
   return 0;
 }

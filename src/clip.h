@@ -10,15 +10,21 @@
 // Ogg Opus (or WAV), written in one go when the transmission ends, so the
 // Ogg file's own tags carry what's known of it: the radio, the frequency,
 // the time, its tone or code (RADIO=, FREQUENCY=, DATE=, TONE=; TITLE= for
-// players). Written to a temporary name and renamed: a file there is
-// complete. The count of files there is the record of how many are kept:
-// nothing else is stored.
+// players). Written to a temporary file of its own (created exclusively, so
+// nothing already there is followed or truncated) and published under its
+// name with link(), which never replaces a file: a file there is complete,
+// and no recording is ever overwritten. The count of recordings there (regular
+// files) is the record of how many are kept, nothing else; the count and the
+// publishing are done under the folder's lock (.lock), so writers at once
+// (two tone-surveys on one folder) keep no more than the limit.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef KA9Q_CLIP_H
 #define KA9Q_CLIP_H
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <math.h>
 #include <ogg/ogg.h>
 #include <opus/opus.h>
@@ -158,7 +164,8 @@ static void clip_safe(char *out,size_t size,char const *in){
   out[o] = '\0';
 }
 
-// How many samples a folder holds (its .ogg and .wav files)
+// How many samples a folder holds: its .ogg and .wav files, regular ones
+// only (not a directory or link of that name)
 static int clip_count(char const *folder){
   DIR *d = opendir(folder);
   if(d == NULL)
@@ -167,7 +174,10 @@ static int clip_count(char const *folder){
   struct dirent *e;
   while((e = readdir(d)) != NULL){
     size_t const l = strlen(e->d_name);
-    if(e->d_name[0] != '.' && l > 4 && (strcmp(e->d_name + l - 4,".ogg") == 0 || strcmp(e->d_name + l - 4,".wav") == 0))
+    if(e->d_name[0] == '.' || l <= 4 || (strcmp(e->d_name + l - 4,".ogg") != 0 && strcmp(e->d_name + l - 4,".wav") != 0))
+      continue;
+    struct stat st;
+    if(fstatat(dirfd(d),e->d_name,&st,AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode))
       n++;
   }
   closedir(d);
@@ -182,24 +192,42 @@ static int clip_save(char const *dir,double freq,char const *id,float const *x,l
   char name[96],folder[1024],path[1200],tmp[1300];
   clip_safe(name,sizeof name,id);
   snprintf(folder,sizeof folder,"%s/%.4f %s",dir,freq * 1e-6,name);
-  if(clip_count(folder) >= keep)
-    return 0;
   if(mkdir(dir,0755) != 0 && errno != EEXIST)
     return -1;
   if(mkdir(folder,0755) != 0 && errno != EEXIST)
     return -1;
+  // The folder's lock: the count and the publishing, one writer at a time
+  char lockname[1100];
+  snprintf(lockname,sizeof lockname,"%s/.lock",folder);
+  int const lock = open(lockname,O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,0644);
+  if(lock < 0)
+    return -1;
+  if(flock(lock,LOCK_EX) != 0){
+    int const e = errno;
+    close(lock);
+    errno = e;
+    return -1;
+  }
+  int result = -1,err = 0;
+  FILE *fp = NULL;
+  tmp[0] = '\0';
+  if(clip_count(folder) >= keep){
+    result = 0;
+    goto done;
+  }
+  snprintf(tmp,sizeof tmp,"%s/.clip-XXXXXX",folder);
+  int const fd = mkstemp(tmp); // (created exclusively: nothing there followed or truncated)
+  if(fd < 0 || (fp = fdopen(fd,"wb")) == NULL){
+    err = errno;
+    if(fd >= 0)
+      close(fd);
+    goto done;
+  }
   struct tm tm;
   gmtime_r(&when,&tm);
   char stamp[32],date[32];
   strftime(stamp,sizeof stamp,"%Y-%m-%dT%H%M%SZ",&tm);
   strftime(date,sizeof date,"%Y-%m-%dT%H:%M:%SZ",&tm);
-  snprintf(path,sizeof path,"%s/%s.%s",folder,stamp,ogg ? "ogg" : "wav");
-  for(int k = 2; access(path,F_OK) == 0 && k < 100; k++) // (two in one second)
-    snprintf(path,sizeof path,"%s/%s-%d.%s",folder,stamp,k,ogg ? "ogg" : "wav");
-  snprintf(tmp,sizeof tmp,"%s/.%s.tmp",folder,strrchr(path,'/') + 1);
-  FILE *fp = fopen(tmp,"wb");
-  if(fp == NULL)
-    return -1;
   char t_radio[128],t_freq[64],t_date[64],t_tone[128],t_title[256];
   snprintf(t_radio,sizeof t_radio,"RADIO=%s",id);
   snprintf(t_freq,sizeof t_freq,"FREQUENCY=%.4f MHz",freq * 1e-6);
@@ -208,16 +236,40 @@ static int clip_save(char const *dir,double freq,char const *id,float const *x,l
   snprintf(t_title,sizeof t_title,"TITLE=%s on %.4f MHz, %s",id,freq * 1e-6,date);
   char const *tags[] = {t_title,t_radio,t_freq,t_date,tone[0] != '\0' ? t_tone : NULL,NULL};
   bool ok = ogg ? clip_ogg(fp,x,n,samprate,tags) : clip_wav(fp,x,n,samprate);
-  ok = fflush(fp) == 0 && ok;
-  int const saved = errno;
-  ok = fclose(fp) == 0 && ok;
-  if(!ok || rename(tmp,path) != 0){
-    int const e = ok ? errno : saved;
-    unlink(tmp);
-    errno = e;
-    return -1;
+  ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0 && ok;
+  if(!ok)
+    err = errno ? errno : EIO;
+  if(fclose(fp) != 0 && ok){
+    ok = false;
+    err = errno;
   }
-  return 1;
+  fp = NULL;
+  if(!ok)
+    goto done;
+  // Published under its name: link() never replaces a file (another
+  // second's name if this one is taken)
+  for(int k = 1; k < 100; k++){
+    if(k == 1)
+      snprintf(path,sizeof path,"%s/%s.%s",folder,stamp,ogg ? "ogg" : "wav");
+    else
+      snprintf(path,sizeof path,"%s/%s-%d.%s",folder,stamp,k,ogg ? "ogg" : "wav");
+    if(link(tmp,path) == 0){
+      result = 1;
+      break;
+    }
+    if(errno != EEXIST){
+      err = errno;
+      break;
+    }
+    err = EEXIST;
+  }
+ done:
+  if(tmp[0] != '\0')
+    unlink(tmp);
+  close(lock); // (the lock with it)
+  if(result < 0)
+    errno = err ? err : EIO;
+  return result;
 }
 
 #endif

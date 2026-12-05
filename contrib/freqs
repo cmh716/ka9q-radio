@@ -1539,7 +1539,8 @@ def voice_samples(folder, mhz):
     prefix = f'{mhz:.4f} '
     for d in root.iterdir():
         if d.is_dir() and d.name.startswith(prefix):
-            n = sum(1 for f in d.iterdir() if f.suffix in ('.ogg', '.wav') and not f.name.startswith('.'))
+            n = sum(1 for f in d.iterdir() if f.suffix in ('.ogg', '.wav') and not f.name.startswith('.')
+                    and f.is_file() and not f.is_symlink())  # (recordings only, as tone-survey counts them)
             if n:
                 out.append((d.name[len(prefix):], n))
     return sorted(out, key=lambda x: (-x[1], x[0]))

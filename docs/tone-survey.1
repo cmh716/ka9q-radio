@@ -61,7 +61,9 @@ An ID names a radio, not whose it is; hearing it talk usually does. Ogg
 Opus files carry the radio, frequency, time and tone in their tags (RADIO,
 FREQUENCY, DATE, TONE, TITLE). A transmission's first 30 s are kept;
 one under a second (the ID burst alone) isn't. The files in a folder are
-the count: delete them to have more kept.
+the count: delete them to have more kept. They're encoded and written apart
+from reception, and at most 64 MB of transmissions' audio is held at once
+(one past it is kept as far as it got).
 .TP
 .BI "\-n " count
 Transmissions kept for each radio on each frequency (default 3).

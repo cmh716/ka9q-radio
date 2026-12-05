@@ -6,6 +6,7 @@
 #define _GNU_SOURCE 1
 #include "clip.h"
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 static int Failures;
 static void check(bool ok,char const *what){
@@ -160,6 +161,52 @@ int main(void){
   bool const root = geteuid() == 0;
   int const rr = clip_save(ro,f,"MDC 1",x,n,rate,3,true,"",t0);
   check(root || rr == -1,"a folder that can't be written: failed (-1)");
+
+  // Writers at once (five processes, one radio): no more than the limit kept,
+  // nothing left half-written
+  for(int k = 0; k < 5; k++)
+    if(fork() == 0)
+      _exit(clip_save(dir,f,"MDC 4242",x,n,rate,3,true,"",t0) < 0 ? 1 : 0);
+  int bad = 0;
+  for(int k = 0; k < 5; k++){
+    int status;
+    wait(&status);
+    bad += !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+  }
+  snprintf(folder,sizeof folder,"%s/453.8000 MDC 4242",dir);
+  int temps = 0;
+  DIR *dd = opendir(folder);
+  struct dirent *de;
+  while(dd != NULL && (de = readdir(dd)) != NULL)
+    temps += strncmp(de->d_name,".clip-",6) == 0;
+  if(dd != NULL)
+    closedir(dd);
+  check(bad == 0 && clip_count(folder) == 3 && temps == 0,"five writers at once: three kept, none half-written left");
+
+  // A link where a sample would go: not followed, not replaced, not counted;
+  // nor a folder of that name
+  char target[700],linkp[1200];
+  snprintf(target,sizeof target,"%s/outside",dir);
+  FILE *tf = fopen(target,"w");
+  fputs("untouched",tf);
+  fclose(tf);
+  snprintf(folder,sizeof folder,"%s/453.8000 MDC 3131",dir);
+  mkdir(folder,0755);
+  snprintf(linkp,sizeof linkp,"%s/%s.ogg",folder,stamp);
+  if(symlink(target,linkp) != 0)
+    perror("symlink");
+  char odd[1200];
+  snprintf(odd,sizeof odd,"%s/odd.ogg",folder);
+  mkdir(odd,0755);
+  int const rl = clip_save(dir,f,"MDC 3131",x,n,rate,1,true,"",t0);
+  char buf[32] = "";
+  tf = fopen(target,"r");
+  if(fgets(buf,sizeof buf,tf) == NULL)
+    buf[0] = '\0';
+  fclose(tf);
+  struct stat ls;
+  check(rl == 1 && strcmp(buf,"untouched") == 0 && lstat(linkp,&ls) == 0 && S_ISLNK(ls.st_mode) && clip_count(folder) == 1,
+	"a link with a sample's name: not followed nor replaced, not counted (the sample under another name)");
 
   char cmd[700];
   snprintf(cmd,sizeof cmd,"chmod -R u+w '%s'; rm -rf '%s'",dir,dir);
