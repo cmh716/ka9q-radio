@@ -4,7 +4,8 @@
 # come later. A follower and a plain channel on one frequency (the plain one
 # fixed), a channel whose frequency in kHz is a fixed SSRC, sections that
 # can't use the SSRC they give (global, hardware, two frequencies) not taking
-# it from one that can, a follower fixed at the top SSRC (its lanes wrap to
+# it from one that can (nor one whose frequencies all are excepted), one with
+# one left after its excepts getting it, a follower fixed at the top SSRC (its lanes wrap to
 # 1), and the misuses reported with their channels numbered from their
 # frequencies (away from the lanes' numbers, so exactly theirs). radiod started on silence from the iq_file front end, five
 # times. Run from src/ after make radiod iq_file.so.
@@ -23,6 +24,10 @@ hardware = playback
 status = 239.77.1.10
 data = 239.77.1.11
 ttl = 0
+# (no avahi: radiod forks to run it, and a fork while another thread has a
+# log line part written copies the part, which then comes out twice or
+# spliced into another line)
+advertise = no
 # (not a receiver section: mustn't take [plain]'s)
 ssrc = 461352
 
@@ -34,6 +39,25 @@ samprate = 48k
 frequency = 461m35
 loop = yes
 ssrc = 461352
+
+# (its one frequency excepted: no channel, so it mustn't hold 461380)
+[all-excepted]
+mode = fm
+freq = "461m35"
+except = "461m35"
+ssrc = 461380
+
+[later-valid]
+mode = fm
+freq = "461m38"
+ssrc = 461380
+
+# (two listed, one excepted: one channel, which gets its SSRC)
+[two-minus-one]
+mode = fm
+freq = "461m41 461m42"
+except = "461m42"
+ssrc = 461999
 
 [two-freqs]
 mode = fm
@@ -107,6 +131,9 @@ for run in 1 2 3 4 5; do
   expect top "$(ssrcs dmr 461370000)" "4294967294 "
   expect top-lanes "$(lanes 4294967294)" "1 2 "                      # past the top: from 1
   expect two-freqs "$(ssrcs fm 461340000)$(ssrcs fm 461345000)" "461340 461345 " # numbered from their frequencies
+  expect later-valid "$(ssrcs fm 461380000)" "461380 "             # not taken by [all-excepted]
+  expect two-minus-one "$(ssrcs fm 461410000)$(ssrcs fm 461420000)" "461999 "
+  expect all-excepted "$(ssrcs fm 461350000)" ""
   expect not-a-number "$(ssrcs fm 461390000)" "461390 "
   expect again "$(ssrcs fm 461400000)" "461400 "                     # not [plain]'s
   # [neighbour]: from 461352 up, past the fixed and taken ones (which one

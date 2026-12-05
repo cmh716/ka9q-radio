@@ -160,7 +160,9 @@ static char const *Fixed_owners[MAX_FIXED_SSRCS]; // its section (the first in t
 static int Nfixed_ssrcs;
 static char const *ssrc_owner(uint32_t ssrc);
 static bool parse_ssrc(char const *text,uint32_t *ssrc);
-static int listed_frequencies(char const *sname);
+static int valid_frequencies(char const *sname);
+static size_t section_frequencies(char const *sname,struct ftab *freq_table,bool quiet);
+static chan_t *lookup_or_create(uint32_t ssrc,chan_t const *template,bool fixed_owner);
 bool ssrc_fixed(uint32_t ssrc);
 
 
@@ -490,8 +492,9 @@ int loadconfig(char const *file){
   // Process individual demodulator sections in parallel for speed
   int const nsect = iniparser_getnsec(Configtable);
   // Their fixed SSRCs first, held for them (see Fixed_ssrcs)
-  // (Only a receiver section that will use it: one started below, of one
-  // frequency. Any other's would take it from a later section that can)
+  // (Only a receiver section that will use it: one started below, with one
+  // channel, reckoned as it will be. Any other's would take it from a later
+  // section that can)
   for(int sect = 0; sect < nsect; sect++){
     char const * const sname = iniparser_getsecname(Configtable,sect);
     char const * const text = config_getstring(Configtable,sname,"ssrc",NULL);
@@ -499,7 +502,7 @@ int loadconfig(char const *file){
     if(text == NULL || strcasecmp(sname,GLOBAL) == 0 || strcasecmp(sname,hardware) == 0
        || config_getstring(Configtable,sname,"device",NULL) != NULL
        || config_getboolean(Configtable,sname,"disable",false)
-       || listed_frequencies(sname) != 1 || !parse_ssrc(text,&ssrc))
+       || valid_frequencies(sname) != 1 || !parse_ssrc(text,&ssrc))
       continue; // (a section misusing it is told so when it starts)
     if(ssrc_fixed(ssrc))
       continue; // the first section's (the others are told so)
@@ -689,58 +692,12 @@ static int setup_hardware(char const *sname){
 
 // called by loadconfig() to process one receiver section of a config file
 static void keep_lane_template(chan_t *chan,chan_t const *template);
-static void *process_section(void *arg){
-  char const *sname = (char *)arg;
-  if(sname == NULL)
-    return NULL;
-
-  config_validate_section(stderr,Configtable,sname,Channel_keys,NULL);
-
-  // Set up a template for all channels defined in this section
-  // Parameter priority, from high to low:
-  // 1. settings in this section
-  // 2. a preset in this section, if specified
-  // 3. the [global] section: a preset (if any) modified by global settings
-  // 4. compiled-in defaults to keep things from blowing up
-  chan_t chan_template = Template; // compiled defaults + [global] settings
-  char const * p = config_getstring(Configtable,sname,"preset",NULL); // no default here so we'll pick up the global default in Template
-  char const * preset = config_getstring(Configtable,sname,"mode",p); // Must be specified to create a dynamic channel
-  if(preset != NULL){
-    if(loadpreset(&chan_template,Preset_table,preset) != 0)
-      fprintf(stderr,"warning: loadpreset(%s,%s) failed\n",Preset_file,preset);
-  }
-  loadpreset(&chan_template,Configtable,sname);
-  struct sockaddr_in *sock = (struct sockaddr_in *)&chan_template.output.dest_socket;
-
-  if(chan_template.advertise && sock->sin_family == AF_INET) {
-    char ttlmsg[128];
-    snprintf(ttlmsg,sizeof ttlmsg,"TTL=%d",chan_template.output.ttl);
-    char const *cp = config2_getstring(Configtable,Configtable,GLOBAL,sname,"encoding","s16be");
-    bool const is_opus = (strcasecmp(cp,"opus") == 0 || strcasecmp(cp,"opus-voip") == 0) ?
-      true : false;
-    avahi_start(sname,
-		is_opus ? "_opus._udp" : "_rtp._udp",
-		DEFAULT_RTP_PORT,
-		chan_template.output.dest_string,
-		ntohl(sock->sin_addr.s_addr),ttlmsg);
-  }
-  // Set up output stream (data + status)
-  // data stream is shared by all channels in this section
-  // Now also used for per-channel status/control, with different port number
-  chan_template.status.dest_socket = chan_template.output.dest_socket;
-  setport(&chan_template.status.dest_socket,DEFAULT_STAT_PORT);
-  char const *iface = NULL;
-  if(chan_template.output.ttl != 0){
-    // Override global defaults
-    iface = config_getstring(Configtable,sname,"iface",Default_mcast_iface);
-    join_group(Output_fd,NULL,(struct sockaddr *)&chan_template.output.dest_socket,iface);
-  }
-  // No need to also join group for status socket, since the IP addresses are the same
-
-  int section_chans = 0; // Count demodulators started in this section
-  size_t nchan = 0; // Count of entries in section table, including excluded ones
-  struct ftab freq_table[Nchannels] = {0}; // List of frequencies to be started
-
+// A section's frequencies: its rasters and freq lists, sorted, those in its
+// except lists marked invalid. The one reckoning for its channels and for
+// holding its fixed SSRC (quiet: no complaints, its own start makes them).
+// Returns how many entries, the invalid included
+static size_t section_frequencies(char const *sname,struct ftab *freq_table,bool quiet){
+  size_t nchan = 0;
   // Process "raster = start stop step" directive
   // create channels of common type from starting to ending frequency with fixed spacing
   // To work around iniparser's limited line length, we look for multiple keywords
@@ -800,7 +757,8 @@ static void *process_section(void *arg){
     FREE(flist_copy);
     continue;
   raster_error:
-    fprintf(stderr,"[%s]: can't parse raster command %s\n",sname,flist);
+    if(!quiet)
+	  fprintf(stderr,"[%s]: can't parse raster command %s\n",sname,flist);
     FREE(flist_copy);
   }
   // Process freq = and freq[0-9] = directives
@@ -826,7 +784,8 @@ static void *process_section(void *arg){
 
       double const f = parse_frequency(tok,true);
       if(f < 0){
-	fprintf(stderr,"[%s] can't parse frequency %s\n",sname,tok);
+	if(!quiet)
+	  fprintf(stderr,"[%s] can't parse frequency %s\n",sname,tok);
 	continue;
       }
       float const tone = get_tone(sname,i);
@@ -866,7 +825,8 @@ static void *process_section(void *arg){
 
       double const f = parse_frequency(tok,true);
       if(f < 0){
-	fprintf(stderr,"[%s] can't parse frequency %s\n",sname,tok);
+	if(!quiet)
+	  fprintf(stderr,"[%s] can't parse frequency %s\n",sname,tok);
 	continue;
       }
       struct ftab *ftp = bsearch(&f,freq_table,nchan,sizeof freq_table[0],tcompare);
@@ -875,6 +835,62 @@ static void *process_section(void *arg){
     }
     FREE(elist_copy);
   }
+  return nchan;
+}
+
+static void *process_section(void *arg){
+  char const *sname = (char *)arg;
+  if(sname == NULL)
+    return NULL;
+
+  config_validate_section(stderr,Configtable,sname,Channel_keys,NULL);
+
+  // Set up a template for all channels defined in this section
+  // Parameter priority, from high to low:
+  // 1. settings in this section
+  // 2. a preset in this section, if specified
+  // 3. the [global] section: a preset (if any) modified by global settings
+  // 4. compiled-in defaults to keep things from blowing up
+  chan_t chan_template = Template; // compiled defaults + [global] settings
+  char const * p = config_getstring(Configtable,sname,"preset",NULL); // no default here so we'll pick up the global default in Template
+  char const * preset = config_getstring(Configtable,sname,"mode",p); // Must be specified to create a dynamic channel
+  if(preset != NULL){
+    if(loadpreset(&chan_template,Preset_table,preset) != 0)
+      fprintf(stderr,"warning: loadpreset(%s,%s) failed\n",Preset_file,preset);
+  }
+  loadpreset(&chan_template,Configtable,sname);
+  struct sockaddr_in *sock = (struct sockaddr_in *)&chan_template.output.dest_socket;
+
+  if(chan_template.advertise && sock->sin_family == AF_INET) {
+    char ttlmsg[128];
+    snprintf(ttlmsg,sizeof ttlmsg,"TTL=%d",chan_template.output.ttl);
+    char const *cp = config2_getstring(Configtable,Configtable,GLOBAL,sname,"encoding","s16be");
+    bool const is_opus = (strcasecmp(cp,"opus") == 0 || strcasecmp(cp,"opus-voip") == 0) ?
+      true : false;
+    avahi_start(sname,
+		is_opus ? "_opus._udp" : "_rtp._udp",
+		DEFAULT_RTP_PORT,
+		chan_template.output.dest_string,
+		ntohl(sock->sin_addr.s_addr),ttlmsg);
+  }
+  // Set up output stream (data + status)
+  // data stream is shared by all channels in this section
+  // Now also used for per-channel status/control, with different port number
+  chan_template.status.dest_socket = chan_template.output.dest_socket;
+  setport(&chan_template.status.dest_socket,DEFAULT_STAT_PORT);
+  char const *iface = NULL;
+  if(chan_template.output.ttl != 0){
+    // Override global defaults
+    iface = config_getstring(Configtable,sname,"iface",Default_mcast_iface);
+    join_group(Output_fd,NULL,(struct sockaddr *)&chan_template.output.dest_socket,iface);
+  }
+  // No need to also join group for status socket, since the IP addresses are the same
+
+  int section_chans = 0; // Count demodulators started in this section
+  size_t nchan = 0; // Count of entries in section table, including excluded ones
+  struct ftab freq_table[Nchannels] = {0}; // List of frequencies to be started
+
+  nchan = section_frequencies(sname,freq_table,false);
   // ssrc = N: the section's one channel has that SSRC, and so a name that
   // stays the same ("dmr 461352"); without it, its frequency in kHz, the next
   // one up when that's taken (and which of two channels on a frequency gets
@@ -912,7 +928,7 @@ static void *process_section(void *arg){
     for(int i=0; i < max_collisions; i++,ssrc++){
       if(fixed_ssrc == 0 && ssrc_fixed(ssrc))
 	continue; // held for its own section
-      chan = lookup_or_create_chan(ssrc,&chan_template); // this locks the entry if successful
+      chan = lookup_or_create(ssrc,&chan_template,fixed_ssrc != 0); // this locks the entry if successful
       if(chan == NULL && errno == EBUSY)
 	continue; // being made by another thread: the next
       if(chan == NULL){
@@ -1064,46 +1080,18 @@ static bool parse_ssrc(char const *text,uint32_t *ssrc){
   *ssrc = (uint32_t)v;
   return true;
 }
-// How many frequencies a section lists: its freq = and freq0-9 = (a raster
-// counts as many). For holding a fixed SSRC before the sections start; the
-// section itself counts what's left after except =
-static int listed_frequencies(char const *sname){
-  int n = 0;
-  for(int i = -1; i < 10; i++){
-    char key[10];
-    if(i == -1)
-      snprintf(key,sizeof key,"raster");
-    else
-      snprintf(key,sizeof key,"raster%d",i);
-    if(config_getstring(Configtable,sname,key,NULL) != NULL)
-      return 2;
-    if(i == -1)
-      snprintf(key,sizeof key,"freq");
-    else
-      snprintf(key,sizeof key,"freq%d",i);
-    char const * const list = config_getstring(Configtable,sname,key,NULL);
-    if(list == NULL)
-      continue;
-    for(char const *cp = list; *cp != '\0';){
-      while(*cp == ' ' || *cp == '\t')
-	cp++;
-      if(*cp == '\0')
-	break;
-      n++;
-      while(*cp != '\0' && *cp != ' ' && *cp != '\t')
-	cp++;
-    }
-  }
-  return n;
-}
-// Whether a channel has this SSRC now
-bool chan_exists(uint32_t ssrc){
-  bool found = false;
-  pthread_mutex_lock(&Channel_list_mutex);
-  for(int i = 0; i < Nchannels && !found; i++)
-    found = Channel_list[i].state != CHANNEL_IDLE && Channel_list[i].output.rtp.ssrc == ssrc;
-  pthread_mutex_unlock(&Channel_list_mutex);
-  return found;
+// How many channels a section would start: its valid frequencies (see
+// section_frequencies)
+static int valid_frequencies(char const *sname){
+  struct ftab *table = calloc(Nchannels,sizeof *table);
+  if(table == NULL)
+    return 0;
+  size_t const n = section_frequencies(sname,table,true);
+  int valid = 0;
+  for(size_t i = 0; i < n; i++)
+    valid += table[i].valid;
+  free(table);
+  return valid;
 }
 // Whether a section holds this SSRC (Fixed_ssrcs: set before any section
 // starts, read only after)
@@ -1119,7 +1107,13 @@ static char const *ssrc_owner(uint32_t ssrc){
 
 // Atomically find chan by ssrc, or create and initialize if it doesn't already exist
 // ! LOCKS the channel status !
+// Not a new one on a section's fixed SSRC (EACCES), but by that section
+// (fixed_owner): decided under the list's lock, so a fixed channel closing
+// meanwhile can't leave its SSRC to a command's dynamic channel
 chan_t *lookup_or_create_chan(uint32_t const ssrc,chan_t const * const template){
+  return lookup_or_create(ssrc,template,false);
+}
+static chan_t *lookup_or_create(uint32_t const ssrc,chan_t const * const template,bool const fixed_owner){
   if(ssrc == 0xffffffffu){
     errno = EINVAL;
     return NULL; // reserved
@@ -1149,6 +1143,11 @@ chan_t *lookup_or_create_chan(uint32_t const ssrc,chan_t const * const template)
     }
   }
   // Not found
+  if(!fixed_owner && ssrc_fixed(ssrc)){
+    pthread_mutex_unlock(&Channel_list_mutex);
+    errno = EACCES;
+    return NULL;
+  }
   if(first_unused == -1){
     // table full!
     pthread_mutex_unlock(&Channel_list_mutex);
