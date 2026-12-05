@@ -268,6 +268,29 @@ template:
           {{- j.source }} on {{ ('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else ('unit ' ~ j.get('unit')) }}
           {{- (' ' ~ j.name) if j.get('name') else '' }} ({{ j.section or j.system }})
 
+  # Every newtalker message, as it comes: whether its event was announced
+  # already (freqs stopped between announcing it and recording that it
+  # did, so it came again), from the event IDs before it; the state a
+  # count, so each message is a change "Radio new talker" acts on
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/uhf/newtalker
+    sensor:
+      - name: Radio new talker alerts
+        unique_id: radio_new_talker_alerts
+        icon: mdi:account-plus-outline
+        state: "{{ (this.state | int(0)) + 1 }}"
+        attributes:
+          alert: "{{ trigger.payload_json }}"
+          repeat: >-
+            {% set seen = this.attributes.get('events', []) if this.attributes is defined else [] %}
+            {% set e = trigger.payload_json.get('event', '') %}
+            {{- e != '' and e in seen }}
+          events: >-
+            {% set seen = this.attributes.get('events', []) if this.attributes is defined else [] %}
+            {% set e = trigger.payload_json.get('event', '') %}
+            {{- (seen + ([e] if e != '' and e not in seen else []))[-200:] }}
+
   # MDC emergencies (rare, and usually a button pressed by mistake)
   - triggers:
       - trigger: mqtt
@@ -331,23 +354,29 @@ automation:
           message: >-
             {{- trigger.payload_json.id ~ ' on ' ~ trigger.payload_json.frequency ~ ' MHz: ' ~ trigger.payload_json.path }}
 
-  # A radio new on a watched trunked talkgroup (freqs.conf's watch)
+  # A radio new on a watched trunked talkgroup (freqs.conf's watch); one
+  # announced again (the same event) not notified twice
   - alias: Radio new talker
     id: radio_new_talker
     mode: queued
     max: 20
     triggers:
-      - trigger: mqtt
-        topic: ka9q/uhf/newtalker
+      - trigger: state
+        entity_id: sensor.radio_new_talker_alerts
+    conditions:
+      - >-
+        {{ trigger.to_state is not none and trigger.to_state.state not in ['unknown', 'unavailable']
+           and trigger.to_state.attributes.get('alert') is mapping
+           and not trigger.to_state.attributes.get('repeat', false) }}
     actions:
+      - variables:
+          j: "{{ trigger.to_state.attributes.alert }}"
       - action: notify.notify
         data:
           title: >-
-            {% set j = trigger.payload_json %}
             {{- 'New radio on ' ~ (('TG ' ~ j.talkgroup) if j.get('talkgroup') is not none else 'a private call') }}
             {{- (' ' ~ j.name) if j.get('name') else '' }}
           message: >-
-            {% set j = trigger.payload_json %}
             {{- 'Radio ' ~ j.source ~ ' on ' ~ (j.section or j.system) ~ ', ' ~ j.channel }}
             {{- (', ' ~ j.frequency ~ ' MHz') if j.get('frequency') else '' }}{{ ', first heard ' ~ j.first }}
 

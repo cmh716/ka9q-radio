@@ -250,10 +250,7 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - contrib/home-assistant "Radio new talker": an alert announced again
-    (freqs stopped between printing it and clearing it) notifies twice;
-    remember recent event IDs (an input_text or a template sensor's
-    attribute) and skip a repeat.
+  - (none now: the last batch done 2026-12-05)
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
