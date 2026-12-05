@@ -1581,6 +1581,7 @@ GRANT_REPEAT = 5.0   # seconds: a control channel repeats a grant; within this, 
 TWIN_SLACK = 2.0     # seconds: a status line's call matching a followed call's ends this near it
 TWIN_HOLD = 15.0     # seconds: a status line's call held this long for its followed twin to end
 TWIN_KEEP = 120.0    # seconds: a followed call kept this long to match status lines' calls
+TALKER_STORE_VERSION = 2
 _radio_mqtt = None
 
 
@@ -1606,7 +1607,8 @@ def talker_state():
     """What reading the journal carries from one update to the next, besides
     the tally: the calls still open, recent grants, recent followed calls,
     status lines' calls waiting for their followed twin"""
-    return {'open': [], 'grants': [], 'followed': [], 'held': [], 'lanes': {}}
+    return {'version': TALKER_STORE_VERSION, 'open': [], 'grants': [], 'followed': [], 'held': [], 'lanes': {},
+            'last_lines': []}
 
 
 def talker_events(lines, state, until=None):
@@ -1624,6 +1626,8 @@ def talker_events(lines, state, until=None):
       (another slot's call, one not followed). A status-line call is held
       until TWIN_HOLD past its end, and while a matching followed call is
       still open, for its twin to end first; carried over to the next update;
+    - lanes belong to the radiod that assigned them: a line from another
+      radiod (its pid, lines' third element) starts the map afresh;
     - until (the journal scan's end): calls with nothing heard since, and
       held calls, judged as of then, though no line came (a quiet receiver);
     - a grant repeated within GRANT_REPEAT (the same channel, destination,
@@ -1695,7 +1699,15 @@ def talker_events(lines, state, until=None):
     for key, call in state['open']:
         calls.open[tuple(key)] = call
     now = None
-    for now, msg in lines:
+    for line in lines:
+        now, msg = line[0], line[1]
+        pid = line[2] if len(line) > 2 else None
+        if pid is not None and pid != state.get('pid'):
+            # (another radiod: its lanes assigned afresh; SSRCs that were
+            # lanes may be other channels now)
+            if state.get('pid') is not None:
+                lanes.clear()
+            state['pid'] = pid
         m = LANE.match(msg)
         if m:
             mode = m.group(1)
@@ -1735,6 +1747,14 @@ def read_store(s):
         raw = json.loads(path.read_text())
         st = dict(talker_state(), **{k: v for k, v in raw.items() if k != 'tally'})
         st['tally'] = {(r[0], r[1], r[2]): r[3:] for r in raw.get('tally', [])}
+        if raw.get('version', 1) < TALKER_STORE_VERSION:
+            # (from before the version: followed calls without their system,
+            # only kept two minutes, left out; no last_lines)
+            st['followed'] = [f for f in st['followed'] if len(f) == 5]
+            st.setdefault('last_lines', [])
+            st['version'] = TALKER_STORE_VERSION
+        elif raw.get('version') > TALKER_STORE_VERSION:
+            raise ValueError(f'{path}: written by a newer freqs (store version {raw["version"]})')
     else:
         st = dict(talker_state(), tally=read_talkers_csv(s['talkers']))
         old = s['talkers'].with_name(s['talkers'].name + '.state')
@@ -1749,9 +1769,10 @@ def read_store(s):
 
 
 def talkers_rebuild(s):
-    """The tally started again from what the journal holds, the old one
-    moved aside (.old), under the update's lock (the timer's update
-    meanwhile waits, then carries on from the new one)"""
+    """The tally started again from what the journal holds, under the
+    update's lock (the timer's update meanwhile waits, then carries on from
+    the new one): built while the current one stays in place, which is kept
+    (.<time>) only once the new one is done"""
     return talkers_update(s, rebuild=True)
 
 
@@ -1788,33 +1809,42 @@ def talkers_csv(tally):
 
 
 def journal_lines(unit, state, quiet=True):
-    """radiod's journal lines naming talkers, (unix time, message), after
-    state['cursor'] (all there is without one), the last one's cursor into
-    state['cursor'] (journalctl gives one with no lines matched too). A
-    cursor it can't seek to: from state['last_time'] on instead, only lines
-    after it"""
+    """radiod's journal lines naming talkers, (unix time, message, radiod's
+    pid), after state['cursor'], the last one's cursor into state['cursor']
+    (journalctl gives one with no lines matched too). No cursor, or one it
+    can't seek to: from state['last_time'] on, only lines not read already;
+    neither: all the journal holds (a new tally)"""
     def run(position):
         cmd = ['journalctl', '-u', unit, '-o', 'short-unix', '--no-pager', '--show-cursor', '-g', TALKER_LINES] + position
         return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
     cursor, since = state.get('cursor'), state.get('last_time')
     seen = collections.Counter(state.get('last_lines', []))  # (the messages at since: read already)
-    p = run(['--after-cursor', cursor] if cursor else [])
-    first = p.stdout.readline()
-    if not first and cursor:
-        err = p.stderr.read()
-        p.wait()
-        if 'seek' not in err.lower():
-            raise ValueError(f'journalctl: {err.strip()}')
-        if since is None:
-            raise ValueError(f'journalctl: {err.strip()}; with no time to go on from, '
-                             'freqs radios --rebuild starts the tally again from the journal')
-        if not quiet:
-            print(f'journalctl: {err.strip()}: from {since} instead', file=sys.stderr)
+    by_time = False
+    if cursor:
+        p = run(['--after-cursor', cursor])
+        first = p.stdout.readline()
+        if not first:
+            err = p.stderr.read()
+            p.wait()
+            if 'seek' not in err.lower():
+                raise ValueError(f'journalctl: {err.strip()}')
+            if since is None:
+                raise ValueError(f'journalctl: {err.strip()}; with no time to go on from, '
+                                 'freqs radios --rebuild starts the tally again from the journal')
+            if not quiet:
+                print(f'journalctl: {err.strip()}: from {since} instead', file=sys.stderr)
+            by_time = True
+    elif since is not None:
+        by_time = True  # (no cursor, but where it stopped: from then)
+    else:
+        p = run([])
+        first = p.stdout.readline()
+    if by_time:
         p = run(['--since', f'@{since:.6f}'])
         first = p.stdout.readline()
     else:
-        since = None  # (from the cursor: every line is new)
-    line_re = re.compile(r'^(\d+\.\d+) \S+ [^:]+: (.*)$')
+        since = None  # (from the cursor, or the start: every line is new)
+    line_re = re.compile(r'^(\d+\.\d+) \S+ [^:\[]+(?:\[(\d+)\])?: (.*)$')
     line = first
     while line:
         line = line.rstrip('\n')
@@ -1823,7 +1853,7 @@ def journal_lines(unit, state, quiet=True):
         else:
             m = line_re.match(line)
             if m:
-                t, msg = float(m.group(1)), m.group(2)
+                t, pid, msg = float(m.group(1)), m.group(2), m.group(3)
                 # (by time, those before since; at since, each message read
                 # already once: another at the same moment is new)
                 if since is not None and (t < since or (t == since and seen[msg] > 0)):
@@ -1832,8 +1862,8 @@ def journal_lines(unit, state, quiet=True):
                 else:
                     if t != state.get('last_time'):
                         state['last_time'], state['last_lines'] = t, []
-                    state['last_lines'].append(msg)
-                    yield t, msg
+                    state.setdefault('last_lines', []).append(msg)
+                    yield t, msg, pid
         line = p.stdout.readline()
     err = p.stderr.read()
     if p.wait() != 0 and err.strip():
@@ -1849,12 +1879,9 @@ def talkers_update(s, quiet=False, rebuild=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + '.lock'), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # (one update at a time: the timer's and a hand's)
-        if rebuild:
-            for old in (store_path(s), path, path.with_name(path.name + '.state')):
-                if old.exists():
-                    old.replace(old.with_name(old.name + '.old'))
-                    print(f'{old} moved aside: {old.name}.old', file=sys.stderr)
-        st = read_store(s)
+        # (a rebuild: a new tally from the whole journal, the current one
+        # left in place until it's done)
+        st = dict(talker_state(), tally={}) if rebuild else read_store(s)
         if not quiet:
             print(f"Reading radiod's journal ({s['radiod_unit']}) "
                   f"{'since the last update' if st.get('cursor') else 'from its start (a while)'}...", file=sys.stderr)
@@ -1874,6 +1901,17 @@ def talkers_update(s, quiet=False, rebuild=False):
         st['updated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
         raw = {k: v for k, v in st.items() if k != 'tally'}
         raw['tally'] = [[ch, target, src] + v for (ch, target, src), v in sorted(tally.items())]
+        if rebuild:
+            # (the scan done: the current tally kept, under a name of its own)
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+            n = 1
+            while any(o.with_name(f'{o.name}.{stamp}').exists() for o in (store_path(s), path)):
+                n += 1  # (never over an earlier one's)
+                stamp = f"{stamp.split('-')[0]}-{n}"
+            for old in (store_path(s), path, path.with_name(path.name + '.state')):
+                if old.exists():
+                    old.replace(old.with_name(f'{old.name}.{stamp}'))
+                    print(f'{old} kept as {old.name}.{stamp}', file=sys.stderr)
         catalog.write_together({store_path(s): json.dumps(raw) + '\n'})
         # (a view, from the store: if a crash leaves it behind, the next update rewrites it)
         catalog.write_together({path: talkers_csv(tally)})

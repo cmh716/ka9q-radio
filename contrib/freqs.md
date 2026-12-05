@@ -205,7 +205,8 @@ The tally comes from three kinds of line:
   such as a call on the control channel's other slot that wasn't followed.
   A lane's status lines carry the lane's own channel name; radiod logs which
   lane it is when it starts (`voice lane 2 on ssrc 454551`), and the tally
-  reads that.
+  reads that, for that radiod only: after a restart a former lane's SSRC may
+  be another channel.
 - **Grants:** the control channel names the talker of every call it grants,
   including those no lane was free to follow. A grant repeated within
   5 seconds (the same channel assignment) counts once.
@@ -246,8 +247,10 @@ The first update reads all the journal there is, which takes a while
 saved journal position can't be used, the update reads on from the time of
 the last line it read instead. A tally with no record of where it stopped
 isn't updated (it would count again what it holds): `freqs radios --rebuild`
-starts it again from what the journal holds, keeping the old one beside it
-(`.old`). A rebuild is also how to take in a change to how calls are counted. Settings, in `~/Frequencies/freqs.conf`'s
+starts it again from what the journal holds. The new tally is built while the
+current one stays in use; only when it's done is the current one kept beside
+it, named for the time (`talkers.json.20261205T131500Z`). A rebuild is also
+how to take in a change to how calls are counted. Settings, in `~/Frequencies/freqs.conf`'s
 `[freqs]`: `talkers` (`~/talkers.csv`; the store is beside it,
 `talkers.json`), `radiod_unit` (`radiod@fobos-uhf`), `talkgroups`
 (`/var/lib/ka9q-radio/talkgroups.d`).

@@ -893,6 +893,7 @@ fake = d / 'fake-journalctl'
 fake.mkdir()
 FAKE = r"""#!/bin/sh
 echo "$@" >> "$FAKE_JOURNAL_LOG"
+[ -n "$FAKE_JOURNAL_FAIL" ] && { echo "Failed to open journal: Permission denied" >&2; exit 1; }
 case "$*" in
   *"--after-cursor bad"*) echo "Failed to seek to cursor: Invalid argument" >&2; exit 1 ;;
   *"--after-cursor c1"*) echo "-- No entries --"; echo "-- cursor: c2" ;;
@@ -933,22 +934,90 @@ check(t4.get(('dmr 424712', 'TG 7', '8'), [0, 0, 0])[2] == 1,
 check(not s['talkers'].with_name(s['talkers'].name + '.state').exists() and freqs.read_talkers_csv(s['talkers']) == t4,
       'talkers: one store (no separate cursor file); talkers.csv written from it')
 
+# A store with where it stopped by time but no cursor: read on from that
+# time, not the whole journal again
+def with_fake(f, *a, fail=False):
+    os.environ['PATH'] = f'{fake}:{old_env["PATH"]}'
+    os.environ['FAKE_JOURNAL_LOG'] = str(jlog)
+    if fail:
+        os.environ['FAKE_JOURNAL_FAIL'] = '1'
+    try:
+        return quiet(f, *a)
+    finally:
+        os.environ.clear()
+        os.environ.update(old_env)
+raw = json.loads(freqs.store_path(s).read_text())
+raw['cursor'] = None
+raw['last_time'], raw['last_lines'] = 1000000400.0, ['dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1']
+freqs.store_path(s).write_text(json.dumps(raw))
+before = freqs.read_talkers(s)
+jlog.write_text('')
+after = with_fake(freqs.talkers_update, s, True)
+args = jlog.read_text().splitlines()
+check(after == before and args and '--since @1000000400.000000' in args[0] and '--after-cursor' not in args[0],
+      f'talkers: no cursor but the time it stopped: read on from then, nothing again ({args})')
+
+# A store from before the version (followed calls without their system, no
+# last_lines): taken in, not a crash
+raw = json.loads(freqs.store_path(s).read_text())
+raw.pop('version', None)
+raw.pop('last_lines', None)
+raw['followed'] = [['TG 7', '9', 1000000300.0, 1000000301.0]]
+raw['cursor'], raw['last_time'] = 'c2', 1000000300.0
+freqs.store_path(s).write_text(json.dumps(raw))
+st = freqs.read_store(s)
+check(st['followed'] == [] and st['last_lines'] == [] and st['version'] == freqs.TALKER_STORE_VERSION,
+      'talkers: a store from before the version taken in (old followed calls left out, last_lines added)')
+try:
+    with_fake(freqs.talkers_update, s, True)      # (c2: a line at the store's last_time)
+    check(True, '')
+except Exception as e:
+    check(False, f'talkers: an update from a store before the version: no crash ({type(e).__name__}: {e})')
+
 # A tally with no record of where it stopped: refused, until --rebuild
-s['talkers'].with_suffix('.json').unlink()
+current = freqs.store_path(s).read_text()
+freqs.store_path(s).unlink()
 try:
     freqs.read_store(s)
     check(False, 'talkers: a tally with no checkpoint refused')
 except ValueError as e:
     check('--rebuild' in str(e), f'talkers: a tally with no checkpoint refused, --rebuild named ({e})')
-os.environ['PATH'] = f'{fake}:{os.environ["PATH"]}'
-os.environ['FAKE_JOURNAL_LOG'] = str(jlog)
+freqs.store_path(s).write_text(current)
+# A rebuild failing (the journal unreadable): the current tally untouched, nothing kept aside
 try:
-    r = quiet(freqs.talkers_rebuild, s)
-finally:
-    os.environ.clear()
-    os.environ.update(old_env)
-check(s['talkers'].with_name('talkers.csv.old').exists() and r.get(key, [0, 0, 0])[2] == 1,
-      'talkers: --rebuild: the old tally kept aside, a new one from the journal')
+    with_fake(freqs.talkers_rebuild, s, fail=True)
+    check(False, 'talkers: a failing rebuild reported')
+except ValueError:
+    pass
+check(freqs.store_path(s).read_text() == current and not list(d.glob('talkers.json.2*')),
+      'talkers: a rebuild that fails leaves the current tally in place, nothing moved aside')
+# ...and done twice: each old tally kept under a name of its own, a new one from the journal
+r = with_fake(freqs.talkers_rebuild, s)
+r = with_fake(freqs.talkers_rebuild, s)
+kept = sorted(p.name for p in d.glob('talkers.json.2*'))
+check(len(kept) == 2 and len(set(kept)) == 2 and r.get(key, [0, 0, 0])[2] == 1,
+      f'talkers: two rebuilds: two old tallies kept, neither over the other, a new one from the journal ({kept})')
+
+# Lanes belong to the radiod that assigned them: after a restart, an SSRC
+# that was a lane is another channel, its calls its own
+st = freqs.talker_state()
+ev = freqs.talker_events([(10.0, 'dmr 424712: voice lane 2 on ssrc 424713', '100')], st)
+ev += freqs.talker_events([
+    (100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}', '200'),
+    (100.0, dmr_status('dmr 424713', 1, '5001042', 'TG 500123'), '200'),
+    (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}', '200'),
+    (101.0, dmr_status('dmr 424713', 1, '-', '-'), '200'),
+    (300.0, dmr_status('dmr 999999', 1, '-', '-'), '200')], st)
+check(any(e[1] == 'dmr 424713' for e in ev) and st['lanes'] == {},
+      f"talkers: a lane's SSRC another channel after radiod restarts: its call counted ({[e[1] for e in ev]})")
+st = freqs.talker_state()
+ev = freqs.talker_events([(10.0, 'dmr 424712: voice lane 2 on ssrc 424713', '100'),
+    (100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}', '100'),
+    (100.0, dmr_status('dmr 424713', 1, '5001042', 'TG 500123'), '100'),
+    (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}', '100'),
+    (101.0, dmr_status('dmr 424713', 1, '-', '-'), '100'),
+    (300.0, dmr_status('dmr 999999', 1, '-', '-'), '100')], st)
+check(not any(e[1] == 'dmr 424713' for e in ev), "talkers: ...the same radiod: the lane's copy not counted")
 # (the report's own tally)
 t = {('dmr 424712', 'TG 500123', '5001042'): [1, 3.0, 0, 100.0, 100.0],
      ('dmr 424712', 'TG 511401', '5114123'): [0, 0.0, 3, 300.0, 320.0],
