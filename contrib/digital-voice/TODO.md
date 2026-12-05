@@ -250,7 +250,15 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - (none now: the last batch done 2026-12-05)
+  - src/clip.h (tone-survey -S voice samples), Codex on 4070e749:
+    a symlink in place of a radio's folder is followed (the lock, count
+    and file land wherever it points; freqs radios follows it too): open
+    the folder O_NOFOLLOW|O_DIRECTORY and use *at() calls on its
+    descriptor; a folder that can't be listed counts as empty (opendir
+    failing returns 0): propagate the error, skip the sample; flock()
+    waits without bound on a lock another process holds, stalling the one
+    writer (and shutdown's join): a bounded wait (LOCK_NB with retries),
+    then skip that sample.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
