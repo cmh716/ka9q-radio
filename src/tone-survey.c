@@ -50,6 +50,7 @@
 #include "voice-detect.h"
 #include "cw-detect.h"
 #include "unitid-detect.h"
+#include "clip.h"
 
 #define MAX_GROUPS 16
 #define MAX_SESSIONS 1024
@@ -61,6 +62,13 @@ int Verbose;
 char const *App_path;
 
 static char const *Results_path = "tone-survey.csv";
+// Voice samples (-S): the first few transmissions of each radio (by its own
+// ID) on each frequency, kept as audio files (clip.h)
+static char const *Samples_dir;
+static int Samples_keep = 3;
+static bool Samples_ogg = true;
+static double const Clip_max = 30;   // s of a transmission kept, at most
+static double const Clip_min = 1.0;  // s: shorter is the ID burst alone, nothing to hear
 static float const Tone_period = 0.24f;  // as monitor
 static double const Min_seconds = 0.5;   // shorter: not judged
 static double const Min_none = 1.5;      // shorter with no tone, code or call: a scrap (a mixed
@@ -532,6 +540,8 @@ struct session {
   struct voice_detect voice;  // with no tone: someone talking, a carrier, or noise
   struct cw_detect cw;        // a Morse ID in it (its buffer only while a transmission goes on)
   struct unitid_detect units; // the radio's own ID: MDC-1200, FleetSync, DTMF
+  float *clip;                // its audio, for a voice sample (-S): while it goes on
+  long clip_n,clip_cap;
   int dcs_votes;          // periods with a DCS code (the commonest kept below)
   int dcs_code[8];        // codes seen, and their periods
   bool dcs_inv[8];
@@ -567,6 +577,8 @@ static void tx_begin(struct session *sp){
   sp->ndcs = 0;
 }
 
+static void judge(struct session *sp,double freq,char *what,size_t size);
+
 // The transmission is over: judged, and tallied for its frequency
 static void tx_end(struct session *sp){
   if(!sp->on)
@@ -586,9 +598,11 @@ static void tx_end(struct session *sp){
   }
   cw_free(&sp->cw); // (its buffer: only while a transmission goes on)
   // The radio's own IDs in it (a digital call's audio is the decoder's, not the radio's)
+  char ids[256] = "";  // (a copy of them, for the voice samples)
   if(sp->digital[0] == '\0'){
     char found[256],emergencies[256];
     uid_result(&sp->units,found,sizeof found);
+    strlcpy(ids,found,sizeof ids);
     uid_emergencies(&sp->units,emergencies,sizeof emergencies);
     for(char *item = emergencies,*next; *item != '\0'; item = next){
       next = strstr(item,"; ");
@@ -613,11 +627,40 @@ static void tx_end(struct session *sp){
       next += 2;
     }
   }
+  char what[96] = "";
+  judge(sp,freq,what,sizeof what);
+  // Voice samples: this transmission kept for each radio ID in it (not DTMF:
+  // control codes mostly), while its frequency has fewer than Samples_keep
+  if(Samples_dir != NULL && sp->digital[0] == '\0' && (double)sp->clip_n / SAMPRATE >= Clip_min){
+    for(char *item = ids,*next; *item != '\0'; item = next){
+      next = strstr(item,"; ");
+      if(next != NULL)
+	*next = '\0';
+      if(strncmp(item,"DTMF",4) != 0){
+	int const r = clip_save(Samples_dir,freq,item,sp->clip,sp->clip_n,SAMPRATE,Samples_keep,Samples_ogg,
+				what,(time_t)wall_s());
+	if(r < 0)
+	  fprintf(stderr,"%s: voice sample of %s not kept: %s\n",Samples_dir,item,strerror(errno));
+	else if(r > 0 && Verbose)
+	  printf("%.4f MHz  voice sample of %s kept\n",freq * 1e-6,item);
+      }
+      if(next == NULL)
+	break;
+      next += 2;
+    }
+  }
+  free(sp->clip);
+  sp->clip = NULL;
+  sp->clip_n = sp->clip_cap = 0;
+}
+
+// What a transmission was (into what; "" if too short to say), tallied for
+// its frequency
+static void judge(struct session *sp,double freq,char *what,size_t size){
   if((double)sp->samples / SAMPRATE < Min_seconds)
     return;
-  char what[96];
   if(sp->digital[0] != '\0')
-    strlcpy(what,sp->digital,sizeof what);
+    strlcpy(what,sp->digital,size);
   else {
     int best = -1,dbest = -1;
     for(int j = 0; j < N_TONES; j++)
@@ -630,14 +673,14 @@ static void tx_end(struct session *sp){
     int const dv = dbest >= 0 ? sp->dcs_n[dbest] : 0;
     // most of the transmission: over half its looks
     if(tv * 2 > sp->periods && tv >= dv)
-      snprintf(what,sizeof what,"%.1f PL",PL_tones[best]);
+      snprintf(what,size,"%.1f PL",PL_tones[best]);
     else if(dv * 2 > sp->periods)
-      snprintf(what,sizeof what,"%c%03d",sp->dcs_inv[dbest] ? 'I' : 'D',sp->dcs_code[dbest]);
+      snprintf(what,size,"%c%03d",sp->dcs_inv[dbest] ? 'I' : 'D',sp->dcs_code[dbest]);
     else {
       if((double)sp->samples / SAMPRATE < Min_none)
 	return;
       // No tone: someone talking ("voice"), an empty carrier, or noise
-      strlcpy(what,vd_classify(&sp->voice),sizeof what);
+      strlcpy(what,vd_classify(&sp->voice),size);
     }
   }
   if(Verbose)
@@ -650,6 +693,27 @@ static void audio(struct session *sp,float const *x,int n){
   if(!sp->on)
     tx_begin(sp);
   sp->samples += n;
+  if(Samples_dir != NULL && sp->clip_n < (long)(Clip_max * SAMPRATE)){
+    long const want = sp->clip_n + n;
+    if(want > sp->clip_cap){
+      long cap = sp->clip_cap ? 2 * sp->clip_cap : 4 * SAMPRATE;
+      while(cap < want)
+	cap *= 2;
+      if(cap > (long)(Clip_max * SAMPRATE))
+	cap = (long)(Clip_max * SAMPRATE);
+      float *more = realloc(sp->clip,sizeof *more * (size_t)cap);
+      if(more != NULL){
+	sp->clip = more;
+	sp->clip_cap = cap;
+      }
+    }
+    long const room = sp->clip_cap - sp->clip_n;
+    long const take = n < room ? n : room;
+    if(take > 0){
+      memcpy(sp->clip + sp->clip_n,x,sizeof *x * (size_t)take);
+      sp->clip_n += take;
+    }
+  }
   for(int i = 0; i < n; i++){
     for(int j = 0; j < N_TONES; j++)
       update_goertzel(&sp->tone[j],x[i]);
@@ -696,6 +760,7 @@ static void end_session(struct session *sp){
   release_due(sp,true);
   tx_end(sp);
   cw_free(&sp->cw);
+  free(sp->clip);
   if(sp->opus != NULL)
     opus_decoder_destroy(sp->opus);
   if(sp->src != NULL)
@@ -1118,15 +1183,18 @@ static volatile sig_atomic_t Stop;
 static void stop(int s){ (void)s; Stop = 1; }
 
 static void usage(void){
-  fprintf(stderr,"Usage: %s [-o results.csv] [-v] group ...\n",App_path);
+  fprintf(stderr,"Usage: %s [-o results.csv] [-v] [-S samples-dir [-n per-radio] [-W]] group ...\n",App_path);
 }
 
 int main(int argc,char *argv[]){
   App_path = argv[0];
   int c;
-  while((c = getopt(argc,argv,"o:v")) != -1){
+  while((c = getopt(argc,argv,"o:vS:n:W")) != -1){
     switch(c){
     case 'o': Results_path = optarg; break;
+    case 'S': Samples_dir = optarg; break;
+    case 'n': Samples_keep = atoi(optarg); if(Samples_keep < 1) Samples_keep = 1; break;
+    case 'W': Samples_ogg = false; break;
     case 'v': Verbose++; break;
     default: usage(); exit(EX_USAGE);
     }

@@ -777,6 +777,16 @@ except argparse.ArgumentTypeError:
     pass
 check(freqs.nonnegative('0') == 0, '--top 0: the totals only')
 
+# freqs radios: the voice samples tone-survey -S keeps, listed per frequency
+sdir = d / 'radio-samples'
+for name, files in (('453.8000 MDC 5648', 3), ('453.8000 MDC 4579', 1), ('460.1875 MDC 5648', 2)):
+    (sdir / name).mkdir(parents=True)
+    for k in range(files):
+        (sdir / name / f'2026-12-05T14200{k}Z.ogg').write_bytes(b'x')
+(sdir / '453.8000 MDC 4579' / '.2026-12-05T150000Z.ogg.tmp').write_bytes(b'x')   # (one being written: not counted)
+check(freqs.voice_samples(sdir, 453.8) == [('MDC 5648', 3), ('MDC 4579', 1)] and freqs.voice_samples(sdir, 451.0) == [],
+      f'voice samples: per frequency, the radios and their files ({freqs.voice_samples(sdir, 453.8)})')
+
 # freqs radios: the trunked and digital talkers, from radiod's journal lines
 V = 'syncs=10 frames=10 voice=9 muted=0 errors=0.0% offset=+1.0 Hz'
 S = 'samples=1 symbols=1 syncs=1 bursts=1 voice=1 muted=0'

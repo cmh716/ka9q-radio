@@ -311,8 +311,11 @@ pcmrecord: pcmrecord.o attr.o talkgroup.o libstatus.a libradio.a
 activity: activity.o libstatus.a libradio.a
 	$(CC) $(LDFLAGS) -o $@ $^ -lm -lpthread $(LDLIBS)
 
-tone-survey.o: voice-detect.h cw-detect.h unitid-detect.h
+tone-survey.o: voice-detect.h cw-detect.h unitid-detect.h clip.h
 dv.o: unitid-detect.h
+
+clip-test: clip-test.c clip.h
+	$(CC) $(CFLAGS) -o $@ clip-test.c -lopus -logg -lm
 
 unitid-detect-test: unitid-detect-test.c unitid-detect.h
 	$(CC) $(CFLAGS) -o $@ unitid-detect-test.c -lm
@@ -324,7 +327,7 @@ voice-detect-test: voice-detect-test.c voice-detect.h
 	$(CC) $(CFLAGS) -o $@ voice-detect-test.c -lm
 
 tone-survey: tone-survey.o dcs.o libdsp.a libstatus.a libradio.a
-	$(CC) $(LDFLAGS) -o $@ $^ -lopus -lsamplerate -lm $(LDLIBS)
+	$(CC) $(LDFLAGS) -o $@ $^ -lopus -logg -lsamplerate -lm $(LDLIBS)
 
 waterfall: waterfall.o database.o libstatus.a libradio.a
 	$(CC) $(LDFLAGS) -o $@ $^ -lcsv -lm -lpthread $(LDLIBS)

@@ -3,7 +3,7 @@
 tone-survey \- what tone or digital IDs each surveyed frequency actually carries
 .SH SYNOPSIS
 .B tone-survey
-.RI "[\-o results.csv] [\-v] group ..."
+.RI "[\-o results.csv] [\-v] [\-S samples [\-n count] [\-W]] group ..."
 .SH DESCRIPTION
 tone-survey listens to radiod channels opened without tone squelch (mode
 mixed: analog FM and every digital mode), normally those activity(1)'s
@@ -51,9 +51,26 @@ Where the results go (default tone-survey.csv).
 .TP
 .B "\-v"
 Print each transmission as it's judged.
+.TP
+.BI "\-S " samples
+Voice samples: keep the first few transmissions of each radio heard (by its
+own MDC-1200 or FleetSync ID; not DTMF) on each frequency as audio files, in
+a folder of their own,
+.IR "samples/453.8000 MDC 5648/2026-12-05T142003Z.ogg" .
+An ID names a radio, not whose it is; hearing it talk usually does. Ogg
+Opus files carry the radio, frequency, time and tone in their tags (RADIO,
+FREQUENCY, DATE, TONE, TITLE). A transmission's first 30 s are kept;
+one under a second (the ID burst alone) isn't. The files in a folder are
+the count: delete them to have more kept.
+.TP
+.BI "\-n " count
+Transmissions kept for each radio on each frequency (default 3).
+.TP
+.B "\-W"
+WAV, not Ogg Opus (8 kHz, 16 bits; no tags).
 .SH EXAMPLE
 .nf
-tone-survey \-o ~/tone-survey.csv tone-survey.local
+tone-survey \-o ~/tone-survey.csv \-S ~/radio-samples tone-survey.local
 .fi
 .SH SEE ALSO
 activity(1), radiod(8)

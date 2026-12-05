@@ -113,6 +113,7 @@ DEFAULTS = {
     'talkers': '~/talkers.csv',
     'radiod_unit': 'radiod@fobos-uhf',
     'talkgroups': '/var/lib/ka9q-radio/talkgroups.d',
+    'samples': '~/radio-samples',
 }
 COLUMNS = ['Decision', 'Frequency', 'Name', 'Proposal', 'Why', 'List', 'Key', 'Payload']
 APPROVE = {'approve', 'approved', 'yes', 'y', 'a', 'ok', 'keep'}
@@ -124,7 +125,7 @@ def settings(path=None):
     cp.read_dict({'freqs': DEFAULTS})
     cp.read(os.path.expanduser(path or '~/Frequencies/freqs.conf'))
     s = dict(cp['freqs'])
-    for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls', 'talkers', 'talkgroups'):
+    for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls', 'talkers', 'talkgroups', 'samples'):
         s[k] = Path(os.path.expanduser(s[k]))
     s['pages'] = [Path(os.path.expanduser(p)) for p in s['pages'].split()]
     return s
@@ -1528,6 +1529,22 @@ def radios_report(s):
     return out
 
 
+def voice_samples(folder, mhz):
+    """The radios on a frequency with voice samples kept (tone-survey -S:
+    <folder>/<MHz> <radio>/*.ogg|wav): [(radio, files)], most first"""
+    out = []
+    root = Path(folder)
+    if not root.is_dir():
+        return out
+    prefix = f'{mhz:.4f} '
+    for d in root.iterdir():
+        if d.is_dir() and d.name.startswith(prefix):
+            n = sum(1 for f in d.iterdir() if f.suffix in ('.ogg', '.wav') and not f.name.startswith('.'))
+            if n:
+                out.append((d.name[len(prefix):], n))
+    return sorted(out, key=lambda x: (-x[1], x[0]))
+
+
 def radios(s, frequency=None, min_heard=1, update=True):
     """The report, printed: analog radios' own IDs (tone-survey's), then the
     trunked and digital systems' talkers (the tally, brought up to date first)"""
@@ -1554,6 +1571,10 @@ def radios(s, frequency=None, min_heard=1, update=True):
             print(f'          {label}{count}: {body}')
         if r['emergencies']:
             print('          EMERGENCY: ' + ', '.join(f'{i} x{c}' for i, c in r['emergencies'].items()))
+        kept = voice_samples(s['samples'], r['mhz'])
+        if kept:
+            body = ', '.join(f'{i} ({n})' for i, n in kept[:10]) + (f', and {len(kept) - 10} more' if len(kept) > 10 else '')
+            print(f"          voice samples: {body}  ({s['samples']}/{r['mhz']:.4f} <radio>/)")
     if not shown:
         print('No radio IDs heard yet' + (f' on {frequency:.4f} MHz' if frequency is not None else '')
               + f" (tone-survey's units column, {s['tones']}).")

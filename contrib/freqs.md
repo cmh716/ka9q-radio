@@ -177,6 +177,29 @@ only for the channels the audit listens to; "last" is when the channel was
 last heard, not each radio. tone-survey keeps up to 64 IDs a frequency:
 past that, new ones are left out, and the report says "at least".
 
+**Voice samples: who is that radio?** An ID says which radio keyed up, not
+whose it is; hearing it talk usually does ("Engine 3 to Fire Control", a
+company's name). With `-S`, tone-survey keeps the first few transmissions of
+each radio on each frequency (three by default, `-n`) as audio files, in a
+folder per radio:
+
+```
+~/radio-samples/453.8000 MDC 5648/2026-12-05T142003Z.ogg
+```
+
+Ogg Opus files carry the radio, frequency, time and tone in their own tags,
+so a player shows them. A transmission's first 30 seconds are kept; one
+under a second (the ID burst alone) isn't; DTMF codes get none. `freqs
+radios` lists, per channel, the radios with samples kept:
+
+```
+          voice samples: MDC 5648 (3), MDC 4579 (1)  (~/radio-samples/453.8000 <radio>/)
+```
+
+The files in a folder are the count, nothing else: delete a radio's to have
+more kept. freqs-tone-survey.service keeps them in `~/radio-samples` (its
+`-S`); `samples` in `~/Frequencies/freqs.conf` tells freqs where they are.
+
 MDC IDs are shown in hex, as Motorola's software shows them; FleetSync as
 fleet-unit (fleet 100-349, unit 1000-4999), as Kenwood's does. A radio that sent an MDC
 emergency is counted in the next column too, `emergencies` (`MDC 0815 x1`).
