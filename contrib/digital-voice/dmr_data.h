@@ -164,6 +164,16 @@ inline bool header_ok(uint8_t const h[12])
 {
   return (crc_ccitt(h, 10) ^ 0xcccc) == (h[10] << 8 | h[11]);
 }
+// A PI (privacy) header's 96 bits, BPTC decoded (as bits): its CRC masked
+// 0x6969 (TS 102 361-1 Annex B). Unchecked, noise after a transmission (a
+// burst whose slot type passes, at random type 0) marked calls encrypted
+inline bool pi_header_ok(uint8_t const bits[96])
+{
+  uint8_t h[12] = {};
+  for (int i = 0; i < 96; i++)
+    h[i / 8] = static_cast<uint8_t>(h[i / 8] << 1 | bits[i]);
+  return (crc_ccitt(h, 10) ^ 0x6969) == (h[10] << 8 | h[11]);
+}
 inline uint32_t crc32_msb(uint8_t const *p, int n, uint32_t init, bool swap)
 {
   uint32_t crc = init;

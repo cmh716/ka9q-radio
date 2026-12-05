@@ -7,6 +7,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <initializer_list>
+#include <random>
 #include "dmr_data.h"
 
 using namespace dmr_data;
@@ -281,6 +282,56 @@ int main()
     assembler b;
     b.block(12, msg, 12);
     check(b.messages() == 0 && b.last_report()[0] == '\0', "blocks without a header: ignored");
+  }
+  // PI headers: their CRC (masked 0x6969, worked out here bit by bit) passes,
+  // any one bit wrong fails, a data header's mask (0xcccc) fails, and random
+  // blocks (what noise gives after a transmission) pass about 1 in 65536
+  {
+    auto crc_bitwise = [](uint8_t const *p, int n) {
+      unsigned crc = 0;
+      for (int i = 0; i < 8 * n; i++) {
+        unsigned const in = (p[i / 8] >> (7 - i % 8)) & 1;
+        unsigned const top = (crc >> 15) & 1;
+        crc = (crc << 1) & 0xffff;
+        if (top ^ in)
+          crc ^= 0x1021;
+      }
+      return (~crc) & 0xffff;
+    };
+    bool good = true, flips = true, other = true;
+    for (int t = 0; t < 100; t++) {
+      uint8_t h[12], bits[96];
+      for (int i = 0; i < 10; i++)
+        h[i] = rnd();
+      unsigned const crc = crc_bitwise(h, 10);
+      h[10] = static_cast<uint8_t>((crc ^ 0x6969) >> 8);
+      h[11] = static_cast<uint8_t>(crc ^ 0x6969);
+      to_bits(h, 12, bits);
+      good &= pi_header_ok(bits);
+      for (int i = 0; i < 96; i++) {
+        bits[i] ^= 1;
+        flips &= !pi_header_ok(bits);
+        bits[i] ^= 1;
+      }
+      h[10] = static_cast<uint8_t>((crc ^ 0xcccc) >> 8);
+      h[11] = static_cast<uint8_t>(crc ^ 0xcccc);
+      to_bits(h, 12, bits);
+      other &= !pi_header_ok(bits) && header_ok(h);
+    }
+    check(good, "PI headers: their CRC checks");
+    check(flips, "PI headers: any one bit wrong fails");
+    check(other, "PI headers: a data header's mask isn't a PI header's");
+    int passed = 0;
+    std::mt19937 noise(7); // (rnd()'s low bits repeat too soon for this)
+    for (int t = 0; t < 1000000; t++) {
+      uint8_t bits[96];
+      for (int i = 0; i < 96; i++)
+        bits[i] = noise() & 1;
+      passed += pi_header_ok(bits);
+    }
+    char what[96];
+    std::snprintf(what, sizeof what, "PI headers: random blocks pass rarely (%d in a million; about 15 expected)", passed);
+    check(passed < 60, what);
   }
   std::puts(failures ? "DMR data tests FAILED" : "DMR data tests passed");
   return failures != 0;

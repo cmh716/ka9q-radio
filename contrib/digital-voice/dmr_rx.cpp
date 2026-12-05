@@ -406,7 +406,7 @@ private:
     uint8_t info[96];
     switch (type) {
     case kDataTypePiHeader: // only sent on encrypted calls
-      if (bptc_.decode(slot, info))
+      if (bptc_.decode(slot, info) && dmr_data::pi_header_ok(info))
         c.encrypted = true;
       break;
     case kDataTypeVoiceLc: { // dmr_slot::decode_vlch(), decode_lc()
@@ -771,8 +771,15 @@ private:
       int const cc = (emb[0] << 3) | (emb[1] << 2) | (emb[2] << 1) | emb[3];
       if (cc_ < 0 || cc == cc_) { // FEC can pass garbage: the color code must match
         cc_ = cc;
-        if (emb[4])
-          c.encrypted = true; // PI: privacy
+        // PI: privacy, set in every EMB of an encrypted call. A random EMB
+        // passes the check and the color code about 1 time in 60, half of
+        // them with PI: noise after a transmission (the framer still locked)
+        // marked clear calls encrypted. Two in a row, then; a clear EMB
+        // starts again
+        if (!emb[4])
+          c.pi_embs = 0;
+        else if (++c.pi_embs >= 2)
+          c.encrypted = true;
       }
     }
     if (burst < 1 || burst > 4)
@@ -931,6 +938,7 @@ private:
     bool have_ids = false;
     bool group = true;
     bool encrypted = false;
+    int pi_embs = 0; // EMBs in a row with PI set (emb_burst())
     bool foreign = false; // another talkgroup's than the one followed (wanted_group_)
     unsigned source = 0, destination = 0;
     dmr_talker_alias alias; // embedded LC, FLCO 4-7
