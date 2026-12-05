@@ -752,9 +752,9 @@ private:
       data_good_slot_ = chan;
   }
 
-  // dmr_slot::decode_emb() and decode_embedded_lc(): the EMB's PI bit marks
-  // an encrypted call, and bursts B-E of a voice superframe carry the four
-  // fragments of the embedded LC (who is calling whom, and the privacy bit).
+  // dmr_slot::decode_emb() and decode_embedded_lc(): the EMB's color code,
+  // and bursts B-E of a voice superframe carry the four fragments of the
+  // embedded LC (who is calling whom, and the privacy bit).
   // OP25 places fragments by the EMB's LCSS; here they go by burst position
   // (B first ... E last, as the LCSS would say), so an EMB that fails its
   // QR(16,7) check doesn't lose the LC, which has its own Hamming, parity
@@ -769,18 +769,14 @@ private:
       emb.push_back(slot[i]);
     if (CQR1676::decode(emb) <= 2) { // QR(16,7) reliably corrects 2 bit errors
       int const cc = (emb[0] << 3) | (emb[1] << 2) | (emb[2] << 1) | emb[3];
-      if (cc_ < 0 || cc == cc_) { // FEC can pass garbage: the color code must match
+      // Its PI bit isn't privacy: TS 102 361-1 9.3.2's pre-emption and power
+      // control indicator (reverse channel signalling). Taken for privacy,
+      // it and noise after a transmission (a random EMB passes the check and
+      // the color code about 1 time in 60) marked clear calls encrypted.
+      // Encryption is the PI header's (CRC checked) and the LC's privacy
+      // bit: the voice header's, or a late join's embedded LC's
+      if (cc_ < 0 || cc == cc_) // FEC can pass garbage: the color code must match
         cc_ = cc;
-        // PI: privacy, set in every EMB of an encrypted call. A random EMB
-        // passes the check and the color code about 1 time in 60, half of
-        // them with PI: noise after a transmission (the framer still locked)
-        // marked clear calls encrypted. Two in a row, then; a clear EMB
-        // starts again
-        if (!emb[4])
-          c.pi_embs = 0;
-        else if (++c.pi_embs >= 2)
-          c.encrypted = true;
-      }
     }
     if (burst < 1 || burst > 4)
       return; // burst F: no LC
@@ -938,7 +934,6 @@ private:
     bool have_ids = false;
     bool group = true;
     bool encrypted = false;
-    int pi_embs = 0; // EMBs in a row with PI set (emb_burst())
     bool foreign = false; // another talkgroup's than the one followed (wanted_group_)
     unsigned source = 0, destination = 0;
     dmr_talker_alias alias; // embedded LC, FLCO 4-7
