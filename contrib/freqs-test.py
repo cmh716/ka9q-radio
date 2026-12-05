@@ -746,6 +746,14 @@ try:
     check(False, 'an out-of-range --since refused')
 except ValueError:
     pass
+for bad in ('0001-01-01T00:00:00+01:00', '9999-12-31T23:30-01:00', '0001-01-01 00:00', 'garbage'):
+    try:
+        freqs.parse_since(bad)
+        check(False, f'--since {bad}: refused')
+    except ValueError as e:
+        check(str(e).startswith(f'--since {bad}: '), f'--since {bad}: refused as a bad cutoff ({e})')
+    except Exception as e:  # (OverflowError: a traceback in freqs)
+        check(False, f'--since {bad}: refused as a bad cutoff, not {type(e).__name__}')
 try:
     freqs.nonnegative('-1')
     check(False, 'a negative --top refused')

@@ -250,9 +250,6 @@ for DMR, D-STAR and YSF.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - freqs parse_since(): an absolute --since out of datetime's range
-    (0001-01-01T00:00:00+01:00) overflows in astimezone(): report it as
-    an invalid cutoff (Codex on 3af2b13e).
   - upstream/software_imbe_decoder.cc's output clamps, at 910 (decode(),
     P25 IMBE) and 962 (decode_tap(), the AMBE synthesis D-STAR and YSF
     use): abs((int)sample) converts the float to int only to test it,

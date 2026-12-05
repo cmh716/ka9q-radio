@@ -1374,8 +1374,13 @@ def parse_since(text):
         except OverflowError:
             raise ValueError(f'--since {text}: too long ago') from None
     utc = text.endswith('Z')
-    t = datetime.datetime.fromisoformat(text.rstrip('Z').replace('T', ' '))
-    return t.replace(tzinfo=datetime.timezone.utc) if utc else t.astimezone()
+    try:
+        t = datetime.datetime.fromisoformat(text.rstrip('Z').replace('T', ' '))
+        return t.replace(tzinfo=datetime.timezone.utc) if utc else t.astimezone()
+    except (ValueError, OverflowError) as e:
+        # (a time at the ends of the calendar overflows converted to local
+        # time: refused as a bad --since, as a garbled one is, not a traceback)
+        raise ValueError(f'--since {text}: not a time it can use ({e})') from None
 
 
 def nonnegative(text):
