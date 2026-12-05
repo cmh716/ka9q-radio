@@ -535,5 +535,46 @@ check(got[0][2] == 'after the start' and rm.read_cursor(cf) == 'c0',
 got = items(None, 1)
 check(got[0][3] is None, 'a live source: no cursor kept')
 
+# An alert source's cursor kept only once its alerts are sent
+class FakeMqtt:
+    def __init__(self):
+        self.sock, self.ok, self.sent = object(), True, []
+    def publish(self, topic, payload, retain=False):
+        if self.ok:
+            self.sent.append(payload)
+        return self.ok
+    def ping(self):
+        pass
+    def connect_now(self):
+        return True
+cdir = Path(tempfile.mkdtemp())
+fm = FakeMqtt()
+snd2 = rm.Sender(fm)
+snd2.put('ka9q/t/newtalker', 'alert 1', 'talkers')
+snd2.mark('talkers', cdir / 'talkers.cursor', 'k1')
+for _ in range(50):
+    if rm.read_cursor(cdir / 'talkers.cursor'):
+        break
+    _t.sleep(0.05)
+check(fm.sent == ['alert 1'] and rm.read_cursor(cdir / 'talkers.cursor') == 'k1', 'an alert sent: then its cursor kept')
+fm.ok = False   # (the broker away)
+snd2.put('ka9q/t/newtalker', 'alert 2', 'talkers')
+snd2.mark('talkers', cdir / 'talkers.cursor', 'k2')
+_t.sleep(1.0)
+check(rm.read_cursor(cdir / 'talkers.cursor') == 'k1', 'an alert not sent (the broker away): its cursor not kept, a restart sends it')
+# A full queue dropping an alert: its source's cursor no longer kept this run
+snd3 = rm.Sender(FakeMqtt(), size=2, start=False)
+snd3.put('ka9q/t/newtalker', 'alert 3', 'talkers')
+snd3.mark('talkers', cdir / 'drop.cursor', 'k3')
+snd3.put('ka9q/t/call', 'x')
+snd3.put('ka9q/t/call', 'y')    # (the alert, then its mark, dropped)
+snd3.mark('talkers', cdir / 'drop.cursor', 'k4')
+while not snd3.q.empty():
+    item = snd3.q.get()
+    if item[0] == 'mark':
+        snd3.checkpoint(item)
+check('talkers' in snd3.lost and rm.read_cursor(cdir / 'drop.cursor') is None,
+      "an alert dropped from a full queue: its source's later cursors not kept (a restart sends again from before it)")
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

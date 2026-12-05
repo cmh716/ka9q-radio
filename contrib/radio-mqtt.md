@@ -37,7 +37,8 @@ radiod's log yet: only its trunked calls are.
 
 The two alerts, `sample` and `newtalker`, aren't lost while the bridge is
 down: it keeps where it got to in their journals (`--state`,
-`~/.local/state/radio-mqtt/`) and carries on from there when it starts. The
+`~/.local/state/radio-mqtt/`), moving it on only once the alerts before it
+have been sent to the broker, and carries on from there when it starts. The
 rest is live: what was heard while it was down isn't sent later. A
 `newtalker` can come twice (freqs stopped between announcing it and
 recording that it did): its `event` is the same both times.
