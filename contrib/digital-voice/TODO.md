@@ -264,6 +264,11 @@ for DMR, D-STAR and YSF.
     a garbled line radio-mqtt or trunk-map could misread, at start only.
     Fix: flush stderr under a lock around the fork, or spawn with
     posix_spawn (no copied stdio buffers).
+  - upstream/software_imbe_decoder.cc:962 (P25 IMBE output clamp):
+    abs((int)sample) converts the float to int before clamping, undefined
+    when it's out of int's range or NaN (on garbage frames); the sanitizer
+    run reports "negation of -2147483648". Clamp in float (and NaN to 0)
+    before converting. Upstream code: worth sending upstream too.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
