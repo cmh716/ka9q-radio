@@ -749,14 +749,21 @@ except ValueError:
 check(freqs.parse_since('2026-12-05T03:00:00+02:00') == freqs.parse_since('2026-12-05 01:00Z'), 'since: an offset honoured')
 check(freqs.parse_since('2026-12-05') == datetime.datetime(2026, 12, 5).astimezone(), 'since: a date alone, local midnight')
 check(freqs.parse_since('2026-12-05T00:00Z') == datetime.datetime(2026, 12, 5, tzinfo=datetime.timezone.utc), 'since: midnight UTC as a time')
+for good, want in (('2026-12-05 01:00:30.5Z', datetime.datetime(2026, 12, 5, 1, 0, 30, 500000, tzinfo=datetime.timezone.utc)),
+                   ('2026-12-05T03:00+0200', datetime.datetime(2026, 12, 5, 1, 0, tzinfo=datetime.timezone.utc)),
+                   ('2026-12-05T03:00+02', datetime.datetime(2026, 12, 5, 1, 0, tzinfo=datetime.timezone.utc)),
+                   ('2026-12-04 16:48:51Z', datetime.datetime(2026, 12, 4, 16, 48, 51, tzinfo=datetime.timezone.utc))):
+    check(freqs.parse_since(good) == want, f'since: {good} read')
 for bad in ('0001-01-01T00:00:00+01:00', '9999-12-31T23:30-01:00', '0001-01-01 00:00', 'garbage',
             '2026-12-05T01:00:00ZZ', '2026-12-05T01:00:00+02:00Z',  # (a malformed suffix: not taken for UTC)
-            '2026-12-05Z', '2026-12-05+02:00', '2026-12-05-05:00'):     # (a date alone with a zone: not local)
+            '2026-12-05Z', '2026-12-05+02:00', '2026-12-05-05:00',      # (a date alone with a zone: not local)
+            '2026-W49-6Z', '2026-W49-6', '20261205Z', '20261205', '2026-339'):  # (only calendar dates)
     try:
         freqs.parse_since(bad)
         check(False, f'--since {bad}: refused')
     except ValueError as e:
         check(str(e).startswith(f'--since {bad}: '), f'--since {bad}: refused as a bad cutoff ({e})')
+        check('T00:00' not in str(e) or 'ZT' not in str(e), f'--since {bad}: no broken example ({e})')
     except Exception as e:  # (OverflowError: a traceback in freqs)
         check(False, f'--since {bad}: refused as a bad cutoff, not {type(e).__name__}')
 try:

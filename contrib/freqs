@@ -1364,9 +1364,9 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
 # --- intermodulation, on its own ---
 
 def parse_since(text):
-    """'2026-12-04 16:35' (local time), '2026-12-04 21:35Z' (UTC),
-    '2026-12-04T21:35+01:00' (an offset), or a number of hours ago ('48h'):
-    an aware datetime"""
+    """'2026-12-04' (local midnight), '2026-12-04 16:35' (local time),
+    '2026-12-04 21:35Z' (UTC), '2026-12-04T21:35+01:00' (an offset), or a
+    number of hours ago ('48h'): an aware datetime"""
     text = text.strip()
     m = re.fullmatch(r'(\d+(?:\.\d+)?)h', text)
     if m:
@@ -1374,17 +1374,21 @@ def parse_since(text):
             return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(m.group(1)))
         except OverflowError:
             raise ValueError(f'--since {text}: too long ago') from None
-    # (Python's own parser, an offset as ISO 8601 has it; one final Z made
-    # +00:00 first, as Pythons before 3.11 don't read Z: "ZZ" and "+02:00Z"
-    # then fail to parse, not taken for UTC. With an offset, made UTC;
-    # without, local. A time at the calendar's ends overflows converted:
-    # refused as a bad --since, not a traceback)
-    if re.fullmatch(r'\d{4}-?\d{2}-?\d{2}[Z+-].*', text):
-        # (a date alone with a zone: Python reads "+02:00" there as the
-        # time, 02:00 local, and "Z" made "+00:00" as midnight local)
-        raise ValueError(f'--since {text}: a date with a time zone but no time; '
-                         f'give one ({text[:10]}T00:00{text[10:]})')
-    iso = text[:-1] + '+00:00' if text.endswith('Z') else text
+    # Only these forms: a calendar date, then optionally a time, and a zone
+    # (Z or an offset) only after a time. Python's parser takes more (week
+    # dates, compact dates, a zone after a bare date, which it reads as a
+    # time: "2026-12-05+02:00" as 02:00 local, "2026-W49-6Z" as local
+    # midnight): a typo there moved the cutoff silently. The zone made an
+    # offset for Pythons before 3.11 (no Z); with one, the time made UTC;
+    # without, local. At the calendar's ends the conversion overflows:
+    # refused, not a traceback
+    m = re.fullmatch(r'(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}(?::?\d{2})?)?)?', text)
+    if not m:
+        raise ValueError(f'--since {text}: not a time it can use; give a date, then optionally a '
+                         f"time, then optionally a zone ('2026-12-04', '2026-12-04 16:35', "
+                         f"'2026-12-04T21:35Z', '2026-12-04T16:35-05:00'), or hours ago ('48h')")
+    date, clock, zone = m.groups()
+    iso = date + (f'T{clock}' if clock else '') + ('+00:00' if zone == 'Z' else zone or '')
     try:
         t = datetime.datetime.fromisoformat(iso)
         return t.astimezone() if t.tzinfo is None else t.astimezone(datetime.timezone.utc)
