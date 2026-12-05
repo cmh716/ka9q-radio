@@ -200,9 +200,12 @@ The tally comes from three kinds of line:
 
 - **Followed calls:** the follower's voice lines name the talker. A followed
   call also shows on status lines (its control channel's, or a lane's). A
-  status-line call is dropped only if a followed call has the same
-  destination and talker at the same time; any other is counted, such as
-  a call on the control channel's other slot that wasn't followed.
+  status-line call is dropped only if a followed call on the same system has
+  the same destination and talker at the same time; any other is counted,
+  such as a call on the control channel's other slot that wasn't followed.
+  A lane's status lines carry the lane's own channel name; radiod logs which
+  lane it is when it starts (`voice lane 2 on ssrc 454551`), and the tally
+  reads that.
 - **Grants:** the control channel names the talker of every call it grants,
   including those no lane was free to follow. A grant repeated within
   5 seconds (the same channel assignment) counts once.
@@ -241,7 +244,10 @@ systemctl --user enable --now freqs-talkers.timer
 The first update reads all the journal there is, which takes a while
 (20 minutes for two days); after that, each takes seconds. If the
 saved journal position can't be used, the update reads on from the time of
-the last line it read instead. Settings, in `~/Frequencies/freqs.conf`'s
+the last line it read instead. A tally with no record of where it stopped
+isn't updated (it would count again what it holds): `freqs radios --rebuild`
+starts it again from what the journal holds, keeping the old one beside it
+(`.old`). A rebuild is also how to take in a change to how calls are counted. Settings, in `~/Frequencies/freqs.conf`'s
 `[freqs]`: `talkers` (`~/talkers.csv`; the store is beside it,
 `talkers.json`), `radiod_unit` (`radiod@fobos-uhf`), `talkgroups`
 (`/var/lib/ka9q-radio/talkgroups.d`).

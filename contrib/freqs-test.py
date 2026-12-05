@@ -809,6 +809,7 @@ lines = [
     (102.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
     (130.0, dmr_status('dmr 424712', 2, '5009999', 'TG 509301')),   # not followed: counted
     (131.0, dmr_status('dmr 424712', 2, '-', '-')),
+    (139.0, 'nxdn 454550: voice lane 2 on ssrc 454551'),            # (radiod naming the lane's channel)
     (140.0, f'nxdn 454550-2 NXDN voice 454.4500 MHz TG 77 src 732 {V}'),
     (140.0, nxdn_status('nxdn 454551', '732', 'TG 77')),              # a lane's status line: the same call
     (141.0, f'nxdn 454550-2 NXDN voice 454.4500 MHz TG 77 src 732 {V}'),
@@ -825,6 +826,32 @@ check(got[('dmr 424712', 'TG 509301', '5009999', 'call')] == 1, "talkers: a foll
 check(got[('nxdn 454550', 'TG 77', '732', 'call')] == 1 and not any(e[1] == 'nxdn 454551' for e in ev),
       "talkers: an NXDN lane's status line repeating a followed call: not counted")
 check(not any(e[2] == 'TG 218' for e in ev), 'talkers: a call never naming its talker: not counted')
+
+# The same talkgroup and talker on another system at the same time: not a twin
+ev, _ = events([[(100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+                 (100.0, dmr_status('dmr 451988', 1, '5001042', 'TG 500123', 3)),
+                 (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}'),
+                 (101.0, dmr_status('dmr 451988', 1, '-', '-', 3)),
+                 (300.0, dmr_status('dmr 999999', 1, '-', '-'))]])
+got2 = count(ev)
+check(got2[('dmr 451988', 'TG 500123', '5001042', 'call')] == 1 and got2[('dmr 424712', 'TG 500123', '5001042', 'call')] == 1,
+      f'talkers: the same IDs on another system at the same time: both counted ({dict(got2)})')
+
+# A status-line copy ended while its followed twin goes on past the hold and
+# the update's end: kept waiting, the call counted once
+long = [(100.0 + i, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}') for i in range(40)]
+copy = [(100.0, dmr_status('dmr 424712', 2, '5001042', 'TG 500123')), (101.0, dmr_status('dmr 424712', 2, '-', '-'))]
+first = sorted(copy + long[:26], key=lambda x: x[0])                 # (the update ends at 125: the copy 24 s old)
+ev, st = events([first, long[26:] + [(300.0, dmr_status('dmr 999999', 1, '-', '-'))]])
+got2 = count(ev)
+check(got2[('dmr 424712', 'TG 500123', '5001042', 'call')] == 1,
+      f'talkers: a copy held while its followed twin is still open across updates: counted once ({dict(got2)})')
+
+# A quiet receiver: the last call ended by the scan's end, no line after it
+st = freqs.talker_state()
+ev = freqs.talker_events([(100.0, dmr_status('dmr 451988', 1, '77', 'TG 9', 3))], st)
+ev += freqs.talker_events([], st, until=200.0)
+check([e[2] for e in ev] == ['TG 9'], f'talkers: the last call on a quiet receiver ended by the next scan ({ev})')
 check(got[('ltr 451550', 'TG 3001', 'FleetSync 114-1058', 'unit')] == 1, "talkers: LTR's radio IDs counted")
 
 # A conventional channel: the same radio keying up twice, an idle line
@@ -872,6 +899,7 @@ case "$*" in
   *"--after-cursor c2"*) echo "1000000300.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"; echo "-- cursor: c3" ;;
   *"--since @1000000300.000000"*)
       echo "1000000300.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"
+      echo "1000000300.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 8 LCN 4 slot 1"
       echo "1000000400.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"; echo "-- cursor: c5" ;;
   *) echo "1000000100.000000 uhf radiod@x[1]: dmr 424712 DMR grant TG 7 src 9 LCN 3 slot 1"; echo "-- cursor: c1" ;;
 esac
@@ -900,8 +928,27 @@ check(st2.get('cursor') == 'c2' and t2[key][2] == 1, f"talkers: a run matching n
 check(t3[key][2] == 2, 'talkers: the next lines after the cursor added')
 check(t4[key][2] == 3 and freqs.read_store(s)['cursor'] == 'c5' and any('--since @1000000300.000000' in a for a in args),
       f"talkers: a cursor journalctl can't seek to: from the last line's time, nothing twice ({t4[key]})")
+check(t4.get(('dmr 424712', 'TG 7', '8'), [0, 0, 0])[2] == 1,
+      "talkers: ...and a line at that same moment not read before: counted")
 check(not s['talkers'].with_name(s['talkers'].name + '.state').exists() and freqs.read_talkers_csv(s['talkers']) == t4,
       'talkers: one store (no separate cursor file); talkers.csv written from it')
+
+# A tally with no record of where it stopped: refused, until --rebuild
+s['talkers'].with_suffix('.json').unlink()
+try:
+    freqs.read_store(s)
+    check(False, 'talkers: a tally with no checkpoint refused')
+except ValueError as e:
+    check('--rebuild' in str(e), f'talkers: a tally with no checkpoint refused, --rebuild named ({e})')
+os.environ['PATH'] = f'{fake}:{os.environ["PATH"]}'
+os.environ['FAKE_JOURNAL_LOG'] = str(jlog)
+try:
+    r = quiet(freqs.talkers_rebuild, s)
+finally:
+    os.environ.clear()
+    os.environ.update(old_env)
+check(s['talkers'].with_name('talkers.csv.old').exists() and r.get(key, [0, 0, 0])[2] == 1,
+      'talkers: --rebuild: the old tally kept aside, a new one from the journal')
 # (the report's own tally)
 t = {('dmr 424712', 'TG 500123', '5001042'): [1, 3.0, 0, 100.0, 100.0],
      ('dmr 424712', 'TG 511401', '5114123'): [0, 0.0, 3, 300.0, 320.0],
