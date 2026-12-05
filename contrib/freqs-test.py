@@ -966,13 +966,37 @@ raw['followed'] = [['TG 7', '9', 1000000300.0, 1000000301.0]]
 raw['cursor'], raw['last_time'] = 'c2', 1000000300.0
 freqs.store_path(s).write_text(json.dumps(raw))
 st = freqs.read_store(s)
-check(st['followed'] == [] and st['last_lines'] == [] and st['version'] == freqs.TALKER_STORE_VERSION,
-      'talkers: a store from before the version taken in (old followed calls left out, last_lines added)')
+check(st['followed'] == [] and st['last_lines'] is None and st['version'] == freqs.TALKER_STORE_VERSION,
+      'talkers: a store from before the version taken in (old followed calls left out; the boundary\'s lines unknown, not none)')
 try:
     with_fake(freqs.talkers_update, s, True)      # (c2: a line at the store's last_time)
     check(True, '')
 except Exception as e:
     check(False, f'talkers: an update from a store before the version: no crash ({type(e).__name__}: {e})')
+
+# An older store: its lanes, owned by no radiod it knows of, dropped; its held
+# calls given their system from those lanes first
+raw = json.loads(freqs.store_path(s).read_text())
+saved = json.dumps(raw)
+raw.pop('version', None)
+raw.pop('pid', None)
+raw['lanes'] = {'dmr 424713': 'dmr 424712'}
+raw['held'] = [[100.0, 101.0, 'dmr 424713', 'TG 1', '2', 1.0]]
+freqs.store_path(s).write_text(json.dumps(raw))
+st = freqs.read_store(s)
+check(st['lanes'] == {} and st['held'] == [[100.0, 101.0, 'dmr 424713', 'TG 1', '2', 1.0, 'dmr 424712']],
+      f"talkers: an older store's unowned lanes dropped, its held calls' systems from them first ({st['lanes']}, {st['held']})")
+# ...and its boundary unknown: recovering by time takes nothing at that moment
+raw = json.loads(saved)
+raw.pop('version', None)
+raw.pop('last_lines', None)
+raw['cursor'], raw['last_time'] = 'bad', 1000000300.0
+freqs.store_path(s).write_text(json.dumps(raw))
+before = freqs.read_talkers(s)
+after = with_fake(freqs.talkers_update, s, True)
+diff = {k: (after[k][2] - before.get(k, [0, 0, 0])[2]) for k in after if after[k][2] != before.get(k, [0, 0, 0])[2]}
+check(diff == {key: 1}, f'talkers: an unknown boundary: none of the lines at that moment taken, the later one is ({diff})')
+freqs.store_path(s).write_text(saved)
 
 # A tally with no record of where it stopped: refused, until --rebuild
 current = freqs.store_path(s).read_text()
@@ -997,6 +1021,35 @@ r = with_fake(freqs.talkers_rebuild, s)
 kept = sorted(p.name for p in d.glob('talkers.json.2*'))
 check(len(kept) == 2 and len(set(kept)) == 2 and r.get(key, [0, 0, 0])[2] == 1,
       f'talkers: two rebuilds: two old tallies kept, neither over the other, a new one from the journal ({kept})')
+
+# A rebuild whose new store can't be written: the current one still in place
+real_write = freqs.catalog.write_together
+def failing_write(files):
+    raise OSError('No space left on device')
+current = freqs.store_path(s).read_text()
+freqs.catalog.write_together = failing_write
+try:
+    with_fake(freqs.talkers_rebuild, s)
+    check(False, 'talkers: a rebuild failing to write reported')
+except OSError:
+    pass
+finally:
+    freqs.catalog.write_together = real_write
+check(freqs.store_path(s).exists() and freqs.store_path(s).read_text() == current,
+      'talkers: a rebuild failing to write its store: the current one still in place')
+
+# A radiod restart with calls open: the old radiod's calls ended first, judged
+# with its lanes (a lane's status-line copy of a followed call not counted)
+st = freqs.talker_state()
+ev = freqs.talker_events([(10.0, 'dmr 424712: voice lane 2 on ssrc 424713', '100'),
+    (100.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}', '100'),
+    (100.0, dmr_status('dmr 424713', 1, '5001042', 'TG 500123'), '100'),
+    (101.0, f'dmr 424712-2 DMR voice 424.6250 MHz TG 500123 src 5001042 {V}', '100'),
+    (101.0, dmr_status('dmr 424713', 1, '5001042', 'TG 500123'), '100'),
+    (102.0, dmr_status('dmr 999998', 1, '-', '-'), '200'),           # (radiod restarted: both calls still open)
+    (300.0, dmr_status('dmr 999999', 1, '-', '-'), '200')], st)
+check([e[1] for e in ev if e[5] == 'call'] == ['dmr 424712'],
+      f"talkers: calls open when radiod restarts ended with its lanes: the lane's copy not counted ({[e[1] for e in ev]})")
 
 # Lanes belong to the radiod that assigned them: after a restart, an SSRC
 # that was a lane is another channel, its calls its own
