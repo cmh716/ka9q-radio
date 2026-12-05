@@ -507,10 +507,13 @@ int main()
     r.send(t);
     uint64_t const serial = r.stats().call_serial;
     r.fade(0.6);
+    uint64_t const muted = r.stats().voice_muted;
     t.voice(0, 1, true, TG, SRC, false, 4); // (resumed mid-call, A-D: no LC yet)
     r.send(t);
     dv_stats const s = r.stats();
     check(s.call_serial == serial, "a 0.6 s fade: the call not ended");
+    check(s.voice_muted >= muted + 9, "...the resumed bursts reacquired and their voice muted (" +
+          std::to_string(s.voice_muted - muted) + " frames)");
     check(s.m17_encrypted && s.voice_decoded == 0, "...still encrypted after the resync, before any new LC, nothing played (" +
           std::to_string(s.voice_decoded) + " played)");
   }
