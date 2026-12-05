@@ -1364,8 +1364,9 @@ def rotate(s, keep_days=3, keep_weeks=4, now=None, check_running=True):
 # --- intermodulation, on its own ---
 
 def parse_since(text):
-    """'2026-12-04 16:35' (local time), '2026-12-04 21:35Z' (UTC), or a
-    number of hours ago ('48h'): an aware datetime"""
+    """'2026-12-04 16:35' (local time), '2026-12-04 21:35Z' (UTC),
+    '2026-12-04T21:35+01:00' (an offset), or a number of hours ago ('48h'):
+    an aware datetime"""
     text = text.strip()
     m = re.fullmatch(r'(\d+(?:\.\d+)?)h', text)
     if m:
@@ -1373,13 +1374,14 @@ def parse_since(text):
             return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(m.group(1)))
         except OverflowError:
             raise ValueError(f'--since {text}: too long ago') from None
-    utc = text.endswith('Z')
+    # (Python's own parser: a single Z or an offset as ISO 8601 has them, a
+    # malformed suffix refused, "ZZ" or "+02:00Z" not taken for UTC. With an
+    # offset, made UTC; without, local. A time at the calendar's ends
+    # overflows converted: refused as a bad --since, not a traceback)
     try:
-        t = datetime.datetime.fromisoformat(text.rstrip('Z').replace('T', ' '))
-        return t.replace(tzinfo=datetime.timezone.utc) if utc else t.astimezone()
+        t = datetime.datetime.fromisoformat(text)
+        return t.astimezone() if t.tzinfo is None else t.astimezone(datetime.timezone.utc)
     except (ValueError, OverflowError) as e:
-        # (a time at the ends of the calendar overflows converted to local
-        # time: refused as a bad --since, as a garbled one is, not a traceback)
         raise ValueError(f'--since {text}: not a time it can use ({e})') from None
 
 

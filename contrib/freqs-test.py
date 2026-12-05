@@ -746,7 +746,9 @@ try:
     check(False, 'an out-of-range --since refused')
 except ValueError:
     pass
-for bad in ('0001-01-01T00:00:00+01:00', '9999-12-31T23:30-01:00', '0001-01-01 00:00', 'garbage'):
+check(freqs.parse_since('2026-12-05T03:00:00+02:00') == freqs.parse_since('2026-12-05 01:00Z'), 'since: an offset honoured')
+for bad in ('0001-01-01T00:00:00+01:00', '9999-12-31T23:30-01:00', '0001-01-01 00:00', 'garbage',
+            '2026-12-05T01:00:00ZZ', '2026-12-05T01:00:00+02:00Z'):  # (a malformed suffix: not taken for UTC)
     try:
         freqs.parse_since(bad)
         check(False, f'--since {bad}: refused')
