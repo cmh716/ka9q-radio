@@ -14,6 +14,9 @@
 #include <stdbool.h>
 #include <ctype.h>
 #include <spawn.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/wait.h>
 #include "misc.h"
 #include "avahi.h"
 
@@ -68,12 +71,40 @@ int avahi_start(char const *service_name,char const *service_type,int const serv
   return 0;
 }
 
+// A publisher's output, logged a whole line at a time with its name (its
+// stdout and stderr were radiod's, and its writes spliced into radiod's
+// lines); at its end (it exited: the pipe closed) it's reaped, that pid only
+// (sig_gen's popen() child is pclose()'s to wait for)
+struct publisher {
+  pid_t pid;
+  int fd;
+  char name[32];
+};
+static void *publisher_output(void *arg){
+  struct publisher * const p = arg;
+  pthread_setname("avahi-out");
+  FILE * const f = fdopen(p->fd,"r");
+  if(f != NULL){
+    char line[512];
+    while(fgets(line,sizeof line,f) != NULL){
+      size_t const n = strcspn(line,"\n");
+      line[n] = '\0';
+      fprintf(stderr,"%s: %s\n",p->name,line); // (one call: one line)
+    }
+    fclose(f);
+  } else
+    close(p->fd);
+  waitpid(p->pid,NULL,0);
+  free(p);
+  return NULL;
+}
+
 // Start a publisher, logged here. posix_spawnp(), not fork() and exec: radiod
 // is threaded, and a forked child ran its code until the exec (allocating,
 // writing to the shared stderr, a copy of another thread's part-written log
 // line coming out twice or spliced), and on a failed exec went back into
-// radiod's start-up as a second radiod. A spawned child runs nothing of ours
-// (it isn't waited for: it runs as long as radiod, as before)
+// radiod's start-up as a second radiod. A spawned child runs nothing of ours.
+// Its output comes through publisher_output(), which reaps it when it ends
 static void run(char *const argv[]){
   flockfile(stderr); // (one line: other threads are logging too)
   fprintf(stderr,"%s",argv[0]);
@@ -81,10 +112,44 @@ static void run(char *const argv[]){
     fprintf(stderr," %s",argv[i]);
   fputc('\n',stderr);
   funlockfile(stderr);
+  // Its stdout and stderr a pipe, both ends close-on-exec: no other child
+  // (a later publisher, sig_gen's) holds the write end open, so its end is
+  // seen when it exits. (dup2 to 1 and 2 in the child clears the flag there)
+  int fds[2];
+  bool const piped = pipe2(fds,O_CLOEXEC) == 0;
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  if(piped){
+    posix_spawn_file_actions_adddup2(&actions,fds[1],STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions,fds[1],STDERR_FILENO);
+  }
   pid_t child;
-  int const r = posix_spawnp(&child,argv[0],NULL,NULL,argv,environ);
-  if(r != 0)
+  int const r = posix_spawnp(&child,argv[0],&actions,NULL,argv,environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if(piped)
+    close(fds[1]);
+  if(r != 0){
     fprintf(stderr,"can't run %s: %s\n",argv[0],strerror(r));
+    if(piped)
+      close(fds[0]);
+    return;
+  }
+  if(!piped)
+    return; // (no pipe: its output radiod's, and not reaped, as before)
+  struct publisher * const p = calloc(1,sizeof *p);
+  pthread_t thread;
+  if(p != NULL){
+    p->pid = child;
+    p->fd = fds[0];
+    snprintf(p->name,sizeof p->name,"%s",argv[0]);
+    if(pthread_create(&thread,NULL,publisher_output,p) == 0){
+      pthread_detach(thread);
+      return;
+    }
+    free(p);
+  }
+  fprintf(stderr,"%s: its output not logged\n",argv[0]);
+  close(fds[0]); // (it may then die of SIGPIPE writing: it was only to say something)
 }
 
 // Publish service in static avahi directory
