@@ -261,6 +261,16 @@ for DMR, D-STAR and YSF.
     waits without bound on a lock another process holds, stalling the one
     writer (and shutdown's join): a bounded wait (LOCK_NB with retries),
     then skip that sample.
+  - contrib/radio-mqtt alert sources (Codex on fed37d99): a source's
+    journal cursor is saved once its alert is in the sender's memory
+    queue, not once the broker has it: a stop with alerts still queued
+    (the broker away), or the queue full, loses them. Advance the cursor
+    on delivery (the sender reporting each published message back), or
+    keep queued alerts on disk.
+  - contrib/home-assistant "Radio new talker": an alert announced again
+    (freqs stopped between printing it and clearing it) notifies twice;
+    remember recent event IDs (an input_text or a template sensor's
+    attribute) and skip a repeat.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.

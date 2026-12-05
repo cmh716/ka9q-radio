@@ -618,6 +618,19 @@ def save_cursor(path, cursor):
         print(f'radio-mqtt: {path}: {e}', file=sys.stderr, flush=True)
 
 
+def journal_end(argv):
+    """The journal's end (a cursor) for follow's journalctl arguments, or None"""
+    args = [x for x in argv if x != '-f'] + ['--show-cursor', '--no-pager']
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, errors='replace', timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in reversed(r.stdout.splitlines()):
+        if line.startswith('-- cursor: '):
+            return line[len('-- cursor: '):].strip() or None
+    return None
+
+
 def follow(argv, source, q, cursor_file=None):
     """journalctl -f's lines (JSON), as (source, time, message, cursor), into
     q. With cursor_file (an alert's source: its lines mustn't be lost while
@@ -627,6 +640,12 @@ def follow(argv, source, q, cursor_file=None):
     while True:
         args = list(argv)
         cursor = read_cursor(cursor_file) if cursor_file is not None else None
+        if cursor_file is not None and not cursor:
+            # (none kept yet: the journal's end now, kept at once and followed
+            # from, so a restart before this source's first line misses none)
+            cursor = journal_end(argv)
+            if cursor:
+                save_cursor(cursor_file, cursor)
         if cursor and '-n' in args:
             i = args.index('-n')
             args[i:i + 2] = ['--after-cursor', cursor]

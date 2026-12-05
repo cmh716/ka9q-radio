@@ -489,6 +489,8 @@ fdir = Path(tempfile.mkdtemp())
 (fdir / 'journalctl').write_text("""#!/bin/sh
 echo "$@" >> "$FAKE_JLOG"
 case "$*" in
+  *"--show-cursor"*) echo "-- cursor: c0" ;;
+  *"--after-cursor c0"*) echo '{"MESSAGE":"after the start","__REALTIME_TIMESTAMP":"1500000","__CURSOR":"c1"}' ;;
   *"--after-cursor bad"*) echo "Failed to seek to cursor: Invalid argument" >&2; exit 1 ;;
   *"--after-cursor c2"*) echo '{"MESSAGE":"new talker: {}","__REALTIME_TIMESTAMP":"3000000","__CURSOR":"c3"}' ;;
   *) echo '{"MESSAGE":"one","__REALTIME_TIMESTAMP":"1000000","__CURSOR":"c1"}'
@@ -505,6 +507,19 @@ def items(cursor_file, n):
     threading.Thread(target=rm.follow, args=(['journalctl', '--user', '-f', '-n', '0', '-o', 'json'], 'talkers', q, cursor_file),
                      daemon=True).start()
     return [q.get(timeout=15) for _ in range(n)]  # (a failed journalctl: retried after 5 s)
+got = items(cf, 1)
+check(got[0][2] == 'after the start' and rm.read_cursor(cf) == 'c0',
+      f'an alert source with no cursor yet: the journal\'s end kept at once, followed from there ({got})')
+cf.unlink()
+cf2 = fdir / 'state' / 'other.cursor'
+q2 = qmod.Queue()
+threading.Thread(target=rm.follow, args=(['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', 'x'], 'talkers', q2, None),
+                 daemon=True).start()
+got = [q2.get(timeout=15) for _ in range(2)]
+check([(g[2], g[3]) for g in got] == [('one', None), ('two', None)], 'a live source: from now, no cursor')
+rm.save_cursor(cf, 'c0')
+got = items(cf, 1)
+rm.save_cursor(cf, 'c1')
 got = items(cf, 2)
 check([(g[2], g[3]) for g in got] == [('one', 'c1'), ('two', 'c2')], f'an alert source: each line with its cursor ({got})')
 rm.save_cursor(cf, 'c2')
@@ -515,7 +530,8 @@ check(got[0][2] == 'new talker: {}' and '--after-cursor c2' in args and '-n 0' n
       f'...after a restart, from just after its cursor ({args.strip()})')
 rm.save_cursor(cf, 'bad')
 got = items(cf, 1)
-check(got[0][2] == 'one' and rm.read_cursor(cf) is None, 'a cursor journalctl can\'t seek to: dropped, from now')
+check(got[0][2] == 'after the start' and rm.read_cursor(cf) == 'c0',
+      f"a cursor journalctl can't seek to: dropped, the journal's end kept in its place, followed from there ({got})")
 got = items(None, 1)
 check(got[0][3] is None, 'a live source: no cursor kept')
 
