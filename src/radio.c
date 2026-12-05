@@ -150,6 +150,18 @@ static int tcompare(void const *ap,void const *bp); // Lookup frequency in sorte
 static uint32_t round2(uint32_t v);
 static char *ensure_suffix(char const *str, char const *suffix);
 
+// Sections' fixed SSRCs ("ssrc = 461352": the channel's name, "dmr 461352",
+// whatever starts first). Read before any section starts and never changed
+// after: numbering from a frequency, and voice lanes, pass over them, so only
+// their own section takes them (sections start in parallel, lanes later)
+#define MAX_FIXED_SSRCS 256
+static uint32_t Fixed_ssrcs[MAX_FIXED_SSRCS];
+static char const *Fixed_owners[MAX_FIXED_SSRCS]; // its section (the first in the config to give it)
+static int Nfixed_ssrcs;
+static char const *ssrc_owner(uint32_t ssrc);
+static bool parse_ssrc(char const *text,uint32_t *ssrc);
+bool ssrc_fixed(uint32_t ssrc);
+
 
 // Load the radiod config file, e.g., /etc/radio/radiod@rx888-ka9q-hf.conf
 // Called from main(), concatenates sections of config file (if in a directory)
@@ -476,6 +488,21 @@ int loadconfig(char const *file){
   }
   // Process individual demodulator sections in parallel for speed
   int const nsect = iniparser_getnsec(Configtable);
+  // Their fixed SSRCs first, held for them (see Fixed_ssrcs)
+  for(int sect = 0; sect < nsect; sect++){
+    char const * const sname = iniparser_getsecname(Configtable,sect);
+    char const * const text = config_getstring(Configtable,sname,"ssrc",NULL);
+    uint32_t ssrc;
+    if(text == NULL || config_getboolean(Configtable,sname,"disable",false) || !parse_ssrc(text,&ssrc))
+      continue; // (a bad one is reported by its section)
+    if(ssrc_fixed(ssrc))
+      continue; // the first section's (the others are told so)
+    if(Nfixed_ssrcs < MAX_FIXED_SSRCS){
+      Fixed_owners[Nfixed_ssrcs] = sname;
+      Fixed_ssrcs[Nfixed_ssrcs++] = ssrc;
+    } else
+      fprintf(stderr,"[%s] more than %d fixed SSRCs: ssrc %u not held for it\n",sname,MAX_FIXED_SSRCS,ssrc);
+  }
   pthread_t startup_threads[nsect];
   int nthreads = 0;
   for(int sect = 0; sect < nsect; sect++){
@@ -842,18 +869,43 @@ static void *process_section(void *arg){
     }
     FREE(elist_copy);
   }
+  // ssrc = N: the section's one channel has that SSRC, and so a name that
+  // stays the same ("dmr 461352"); without it, its frequency in kHz, the next
+  // one up when that's taken (and which of two channels on a frequency gets
+  // which can change from start to start)
+  uint32_t fixed_ssrc = 0;
+  char const * const ssrc_text = config_getstring(Configtable,sname,"ssrc",NULL);
+  if(ssrc_text != NULL){
+    int valid = 0;
+    for(size_t i = 0; i < nchan; i++)
+      valid += freq_table[i].valid;
+    char const *owner = NULL;
+    if(!parse_ssrc(ssrc_text,&fixed_ssrc))
+      fprintf(stderr,"[%s] ssrc %s isn't an SSRC (1 to 4294967294): numbered from the frequency\n",sname,ssrc_text);
+    else if((owner = ssrc_owner(fixed_ssrc)) == NULL || strcmp(owner,sname) != 0){
+      if(owner != NULL)
+	fprintf(stderr,"[%s] ssrc %u is [%s]'s (earlier in the config): numbered from the frequency\n",sname,fixed_ssrc,owner);
+      else
+	fprintf(stderr,"[%s] ssrc %u not held for it: numbered from the frequency\n",sname,fixed_ssrc);
+      fixed_ssrc = 0;
+    } else if(valid != 1){
+      fprintf(stderr,"[%s] ssrc = is for a section of one frequency (it has %d): numbered from the frequency\n",sname,valid);
+      fixed_ssrc = 0;
+    }
+  }
   // Finally spawn the demods from the list
-  // No manual ssrcs for now, maybe add back in later?
   for(size_t i = 0; i < nchan; i++){
-    // Generate default ssrc from frequency
     if(!freq_table[i].valid)
       continue;
 
-    uint32_t ssrc = (uint32_t)lrint(freq_table[i].f / 1000.0); // Kilohertz
+    uint32_t ssrc = fixed_ssrc != 0 ? fixed_ssrc : (uint32_t)lrint(freq_table[i].f / 1000.0); // Kilohertz
     chan_t *chan = NULL;
-    // Try to create it, incrementing in case of collision
-    int const max_collisions = 100;
+    // Try to create it, incrementing in case of collision (a fixed SSRC: that
+    // one only; others' fixed ones passed over)
+    int const max_collisions = fixed_ssrc != 0 ? 1 : 100;
     for(int i=0; i < max_collisions; i++,ssrc++){
+      if(fixed_ssrc == 0 && ssrc_fixed(ssrc))
+	continue; // held for its own section
       chan = lookup_or_create_chan(ssrc,&chan_template); // this locks the entry if successful
       if(chan == NULL && errno == EBUSY)
 	continue; // being made by another thread: the next
@@ -868,7 +920,10 @@ static void *process_section(void *arg){
     if(chan == NULL){
       // Every SSRC tried is another channel's (or being made): this
       // frequency gets none
-      fprintf(stderr,"[%s] no free SSRC from %u for %'.3lf Hz\n",sname,ssrc - max_collisions,freq_table[i].f);
+      if(fixed_ssrc != 0)
+	fprintf(stderr,"[%s] ssrc %u is already another channel's: no channel for %'.3lf Hz\n",sname,fixed_ssrc,freq_table[i].f);
+      else
+	fprintf(stderr,"[%s] no free SSRC from %u for %'.3lf Hz\n",sname,ssrc - max_collisions,freq_table[i].f);
       continue;
     }
     // Set channel-specific fields
@@ -950,6 +1005,8 @@ int open_follow_lanes(chan_t *chan){
     int const k = chan->p25.nlanes;
     chan_t *lane = NULL;
     for(int tries = 0; tries < 100; tries++,ssrc++){
+      if(ssrc_fixed(ssrc))
+	continue; // a section's own (Fixed_ssrcs)
       lane = lookup_or_create_chan(ssrc,template); // locks it
       if(lane == NULL && errno == EBUSY)
 	continue; // being made by another thread: the next
@@ -981,6 +1038,34 @@ int open_follow_lanes(chan_t *chan){
       fprintf(stderr,"%s: voice lane %d on ssrc %u\n",chan->name,k + 2,lane->output.rtp.ssrc);
   }
   return chan->p25.nlanes;
+}
+
+// A section's "ssrc =": decimal, 1 to 0xfffffffe (0xffffffff is "none")
+static bool parse_ssrc(char const *text,uint32_t *ssrc){
+  while(isspace((unsigned char)*text))
+    text++;
+  if(!isdigit((unsigned char)*text))
+    return false; // (strtoul would take a sign)
+  char *end = NULL;
+  errno = 0;
+  unsigned long long const v = strtoull(text,&end,10);
+  while(end != NULL && isspace((unsigned char)*end))
+    end++;
+  if(errno != 0 || end == NULL || *end != '\0' || v == 0 || v >= 0xffffffffULL)
+    return false;
+  *ssrc = (uint32_t)v;
+  return true;
+}
+// Whether a section holds this SSRC (Fixed_ssrcs: set before any section
+// starts, read only after)
+bool ssrc_fixed(uint32_t ssrc){
+  return ssrc_owner(ssrc) != NULL;
+}
+static char const *ssrc_owner(uint32_t ssrc){
+  for(int i = 0; i < Nfixed_ssrcs; i++)
+    if(Fixed_ssrcs[i] == ssrc)
+      return Fixed_owners[i];
+  return NULL;
 }
 
 // Atomically find chan by ssrc, or create and initialize if it doesn't already exist

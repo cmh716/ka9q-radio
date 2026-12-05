@@ -169,6 +169,7 @@ char const *Channel_keys[] = {
   "p25-control-channels",
   "follow",
   "voice-channels",
+  "ssrc",
   "system",
   "talkgroups",
   "control-channels",

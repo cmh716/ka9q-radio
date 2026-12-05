@@ -759,8 +759,9 @@ somewhere in the section.
 
 No default. Set the channel carrier frequency.  If a
 list is specified, a receiver channel will be created for each
-one. Automatically sets the RTP SSRC if not otherwise specified to the
-number formed by removing all letters from the frequency string.
+one. Each channel's RTP SSRC, unless **ssrc** sets it, is its frequency in
+kilohertz (461.350 MHz: 461350), or the next free number up when another
+channel has that one.
 
 Frequencies are specified either as pure decimal numbers, or with a SI scale factor as follows:
 
@@ -785,6 +786,24 @@ necessary because many streams may share the same IP multicast group
 from the same originating host.
 
 Normally the SSRC is set automatically from the frequency, as described above.
+The SSRC is also the channel's name, its mode and SSRC (`dmr 461350`), as in
+the -v log, monitor, radio-mqtt's messages and what's built on them. When
+two channels are on one frequency (a follower and a plain channel, say), or
+a follower's voice lanes take the numbers after its own, which channel gets
+which number depends on which starts first, and sections start in parallel:
+it can change from one start of radiod to the next. **ssrc = N** fixes it,
+in a section of one frequency, for example:
+
+    [Cleveland-Hill]
+    mode = dmr
+    freq = "461m35"
+    ssrc = 461352
+
+N is 1 to 4294967294. radiod holds a fixed SSRC for its section from the
+start: no channel numbered from its frequency, and no voice lane, takes it.
+Two sections giving the same one: the first in the config gets it, and the
+other is numbered from its frequency (and told so in the log), as is a
+section of more than one frequency, or a number that isn't an SSRC.
 
 Note that once the SSRC is set for a stream it cannot be changed even
 if the channel is tuned to a different radio frequency, making this
