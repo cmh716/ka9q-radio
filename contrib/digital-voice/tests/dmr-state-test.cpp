@@ -8,10 +8,17 @@
 // state kept through a short fade and dropped after a long one; a followed
 // talkgroup's slot taken by another call with its terminator missed: that
 // call not played. Each part built from the standard (ETSI TS 102 361-1),
-// independently of dmr_rx.cpp, except the vendored FEC primitives.
+// independently of dmr_rx.cpp, except the vendored FEC primitives. Two
+// synthetic departures from it, deliberately: idle bursts carry all-zero
+// information (7.3 and Annex D give a fixed pseudo-random fill; the
+// receiver only reads their slot type), and one case sets the EMB's PI bit
+// on bursts that still carry this call's embedded LC (9.3.2: PI marks
+// reverse-channel signalling, for the other logical channel), to catch a
+// false encryption flag, not to model a conforming reverse-channel burst.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dv.h"
 #include "../dmr_data.h"
+#include "../upstream/bptc19696.h"
 #include "../upstream/dmr_const.h"
 #include "../upstream/ezpwd/rs"
 #include "../upstream/frame_sync_magics.h"
@@ -167,7 +174,8 @@ static bits pi_header(int slot, unsigned group, bool good)
   h[11] = crc & 0xff;
   return data_burst(slot, 0, bptc(bytes_to_bits(h, 12)));
 }
-// An idle burst (data type 9), for the slot not in use
+// An idle burst (data type 9), for the slot not in use (its information all
+// zero: synthetic, see the top)
 static bits idle(int slot)
 {
   bits info(96, 0);
@@ -276,12 +284,13 @@ struct tx {
     if (s == 0) { add(b); add(idle(1)); }
     else { add(idle(0)); add(b); }
   }
-  // n superframes of a call's voice on slot s
-  void voice(int s, int n, bool privacy, unsigned group, unsigned source, bool emb_pi = false)
+  // n superframes of a call's voice on slot s; with last < 6, the last one
+  // cut after burst last - 1 (A-D: last 4, before E completes its embedded LC)
+  void voice(int s, int n, bool privacy, unsigned group, unsigned source, bool emb_pi = false, int last = 6)
   {
     bits const frag = embedded_lc(privacy, group, source);
     for (int f = 0; f < n; f++)
-      for (int k = 0; k < 6; k++)
+      for (int k = 0; k < (f == n - 1 ? last : 6); k++)
         slot(s, voice_burst(s, k, frag, emb_pi));
   }
 };
@@ -356,21 +365,63 @@ static void lead_in(tx& t)
     t.slot(0, idle(0));
 }
 
+// A data burst's 96 bits back through the vendored BPTC decoder, then its
+// LC through Reed-Solomon with a mask removed: whether it checks, and the
+// talkgroup and source in it
+static bool unmasked_lc(bits const& burst, uint8_t mask, unsigned& group, unsigned& source)
+{
+  unsigned char in[264], out[96];
+  for (int i = 0; i < 264; i++)
+    in[i] = burst[24 + i];
+  CBPTC19696 dec;
+  if (!dec.decode(in, out))
+    return false;
+  std::vector<uint8_t> v(12, 0);
+  for (int i = 0; i < 96; i++)
+    v[i / 8] = static_cast<uint8_t>(v[i / 8] << 1 | out[i]);
+  for (int i = 9; i < 12; i++)
+    v[i] ^= mask;
+  ezpwd::RS<255, 252> rs;
+  if (rs.decode(v) != 0)
+    return false; // (corrections made, or failed: a clean burst needs none)
+  group = v[3] << 16 | v[4] << 8 | v[5];
+  source = v[6] << 16 | v[7] << 8 | v[8];
+  return true;
+}
+
 int main()
 {
   unsigned const TG = 101, SRC = 2004, OTHER = 202;
   std::string const tg = "TG 101";
+
+  { // The encoders checked apart from the receiver (which acts on a
+    // terminator's slot type alone): header and terminator decode through
+    // BPTC and Reed-Solomon with their own masks (0x96, 0x99), not each
+    // other's, the IDs intact
+    unsigned g = 0, src = 0, g2, s2;
+    bool const h = unmasked_lc(header(0, false, TG, SRC), 0x96, g, src) && g == TG && src == SRC;
+    bool const h_other = unmasked_lc(header(0, false, TG, SRC), 0x99, g2, s2);
+    check(h && !h_other, "the voice LC header: BPTC and RS check with mask 0x969696, not 0x999999");
+    g = src = 0;
+    bool const t = unmasked_lc(terminator(0, TG, SRC), 0x99, g, src) && g == TG && src == SRC;
+    bool const t_other = unmasked_lc(terminator(0, TG, SRC), 0x96, g2, s2);
+    check(t && !t_other, "the terminator: BPTC and RS check with mask 0x999999, not 0x969696");
+  }
 
   { // A clear call with its header: IDs, played, its end
     rx r; tx t;
     lead_in(t);
     t.slot(0, header(0, false, TG, SRC));
     t.slot(0, header(0, false, TG, SRC));
+    t.voice(0, 1, false, TG, SRC, false, 4); // (A-D: no embedded LC complete yet)
+    r.send(t);
+    dv_stats const h = r.stats();
+    check(h.dst_call == tg && std::string(h.src_call) == "2004" && h.dmr_lc_flcos == 0,
+          "clear call: its IDs from the header, before any embedded LC (" + std::string(h.dst_call) + " from " + h.src_call + ")");
+    check(!h.m17_encrypted, "clear call with a header: not encrypted");
     t.voice(0, 4, false, TG, SRC);
     r.send(t);
     dv_stats const s = r.stats();
-    check(s.dst_call == tg && std::string(s.src_call) == "2004", "clear call with a header: its IDs (" + std::string(s.dst_call) + " from " + s.src_call + ")");
-    check(!s.m17_encrypted, "clear call with a header: not encrypted");
     check(s.voice_decoded >= 60 && s.voice_muted == 0,
           "clear call: its voice played (" + std::to_string(s.voice_decoded) + " played, " + std::to_string(s.voice_muted) + " muted)");
     uint64_t const serial = s.call_serial;
@@ -390,15 +441,16 @@ int main()
     check(!s.m17_encrypted && s.voice_decoded > 0, "late join: clear, played");
   }
 
-  { // Encrypted by the header's privacy bit: nothing played
+  { // Encrypted by the header's privacy bit: nothing played (checked
+    // before any embedded LC could say so too)
     rx r; tx t;
     lead_in(t);
     t.slot(0, header(0, true, TG, SRC));
-    t.voice(0, 3, true, TG, SRC);
+    t.voice(0, 1, true, TG, SRC, false, 4);
     r.send(t);
     dv_stats const s = r.stats();
-    check(s.m17_encrypted && s.voice_decoded == 0 && s.voice_muted > 0,
-          "header's privacy bit: encrypted, muted (" + std::to_string(s.voice_decoded) + " played)");
+    check(s.m17_encrypted && s.dmr_lc_flcos == 0 && s.voice_decoded == 0 && s.voice_muted > 0,
+          "header's privacy bit alone: encrypted, muted (" + std::to_string(s.voice_decoded) + " played)");
   }
 
   { // Encrypted, joined late, followed: the embedded LC's privacy bit, and
@@ -444,20 +496,22 @@ int main()
           std::to_string(s.voice_decoded) + ")");
   }
 
-  { // A short fade inside an encrypted call: still encrypted after it
-    // (state isn't dropped on a resync)
+  { // A fade long enough to lose sync (0.36 s, 1728 dibits) but short of
+    // the call's end (1 s) inside an encrypted call: still encrypted after
+    // it, checked before a new embedded LC could restore it (state isn't
+    // dropped on a resync)
     rx r(1, TG); tx t;
     lead_in(t);
     t.slot(0, header(0, true, TG, SRC));
     t.voice(0, 2, true, TG, SRC);
     r.send(t);
-    r.fade(0.3);
-    // (resumed mid-call: no header; the first superframe's voice comes
-    // before its embedded LC)
-    t.voice(0, 2, true, TG, SRC);
+    uint64_t const serial = r.stats().call_serial;
+    r.fade(0.6);
+    t.voice(0, 1, true, TG, SRC, false, 4); // (resumed mid-call, A-D: no LC yet)
     r.send(t);
     dv_stats const s = r.stats();
-    check(s.m17_encrypted && s.voice_decoded == 0, "a 0.3 s fade in an encrypted call: still encrypted, nothing played (" +
+    check(s.call_serial == serial, "a 0.6 s fade: the call not ended");
+    check(s.m17_encrypted && s.voice_decoded == 0, "...still encrypted after the resync, before any new LC, nothing played (" +
           std::to_string(s.voice_decoded) + " played)");
   }
 

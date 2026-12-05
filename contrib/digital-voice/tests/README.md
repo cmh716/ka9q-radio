@@ -87,19 +87,32 @@ inverted CC10 idle interval (at least 50 bursts, no voice after acquisition).
 public API. It builds a repeater's transmissions from the standard (ETSI TS
 102 361-1), using only the vendored FEC primitives: CACH, voice LC headers
 (BPTC, Reed-Solomon), PI headers, terminators, and superframes with their EMBs,
-embedded LCs and valid AMBE voice, on both timeslots, FM modulated. It checks:
-- a call's IDs from its header, or from the embedded LC on a late join;
+embedded LCs and valid AMBE voice, on both timeslots, FM modulated. Two parts
+depart from the standard on purpose: idle bursts carry all-zero information
+(not Annex D's fill), and the EMB-PI case sets PI on bursts that still carry
+the call's own embedded LC. It checks:
+- the header and terminator encodings themselves, through the vendored BPTC
+  decoder and Reed-Solomon with their own masks and not each other's (the
+  receiver acts on a terminator's slot type alone);
+- a call's IDs and privacy from its header, checked before any embedded LC
+  arrives, and from the embedded LC on a late join;
 - encryption from the LC's privacy bit, or from a PI header whose CRC checks;
   not from a PI header that fails, nor from the EMB's PI bit (the pre-emption
   and power control indicator);
 - a followed call muted until its IDs are known;
-- encryption kept through a 0.3 s fade, and the call ended by a 1.5 s one;
+- encryption kept through a 0.6 s fade (long enough to lose sync, 0.36 s;
+  short of the 1 s that ends a call), checked before a new embedded LC; and
+  the call ended by a 1.5 s fade;
 - a followed talkgroup's slot given to another call with the terminator
   missed: that call not played;
 - the other timeslot's call not played.
 
-The decoder from before 5ea0f04c fails the PI and EMB checks, and disabling
-the muting or the talkgroup check in dmr_rx.cpp fails theirs.
+Each fails as it should: the decoder from before 5ea0f04c fails the PI and
+EMB checks; in dmr_rx.cpp, disabling the muting or the talkgroup check, clearing
+the calls on a resync, or ignoring the header's privacy bit fails theirs; a
+terminator encoded with the header's mask fails the encoding check. The PI
+header's CRC comes from dmr_data.h's helper, checked bit by bit in
+dmr-data-test.
 
 Automatic-mode tests also verify recent sync/frame protocol masks independently
 of voice ownership: a data-only DMR receiver and a competing sync-only NXDN
