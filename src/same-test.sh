@@ -149,6 +149,13 @@ if [ -f "$log" ]; then
   five && [ "$(alerts '"event":"TOR".*"repeat":true')" = 1 ] && [ "$(grep -c '"type":"recorded"' "$log")" = 5 ] && json_ok "$log" \
     && ok "over RTP multicast: the same five alerts, the repeat, five recordings" \
     || { bad "over RTP multicast: alerts wrong"; cat "$dir/net.stdout" "$dir/net.stderr"; }
+  python3 -I -c 'import json, sys, datetime
+for line in open(sys.argv[1]):
+    p = json.loads(line)
+    if p["type"] == "alert" and p["event"] == "TOR":
+        issued = datetime.datetime.strptime(p["issued"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+        assert p["until"] == issued + 30 * 60 + 300, p' "$log" \
+    && ok "...until: the TOR's issue time, its 30 minutes and 5 minutes of grace" || bad "...until wrong"
   [ "$(alerts '"event":"RWT".*"expired":true')" = 1 ] && [ "$(alerts '"expired":true')" = 1 ] \
     && ! ls "$dir/netcmd" | grep -q '^RWT-' && ls "$dir/netcmd" | grep -q '^TOR-header-' \
     && ok "...the weekly test issued long ago expired, the command not run for it (the TOR's run)" \

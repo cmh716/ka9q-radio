@@ -118,6 +118,7 @@ struct session {
   bool tell;                           // the command's, when the recording is done
   bool repeat;
   bool expired;                        // heard after its purge time
+  time_t until;                        // in force until (Unix seconds)
 };
 static struct session Sessions[MAX_SESSIONS];
 
@@ -464,7 +465,8 @@ static void log_json(struct session const *sp,char const *type,char const *file,
 	fputc(',',fp);
       json_string(fp,m->locations[i]);
     }
-    fprintf(fp,"],\"purge_minutes\":%d,\"issued\":",m->purge_minutes);
+    fprintf(fp,"],\"purge_minutes\":%d,\"until\":%lld,\"issued\":",m->purge_minutes,
+	    (long long)sp->until);
     json_string(fp,iss);
     fprintf(fp,",\"sender\":");
     json_string(fp,m->sender);
@@ -553,7 +555,8 @@ static void header(struct session *sp,struct same_message const *m){
   char stamp[32];
   strftime(sp->when,sizeof sp->when,"%Y-%m-%d %H:%M:%S",&tm);
   strftime(stamp,sizeof stamp,"%Y%m%dT%H%M%S",&tm);
-  sp->expired = now > in_force_until(m,now); // (heard after its time: logged and recorded, nobody told)
+  sp->until = in_force_until(m,now);
+  sp->expired = now > sp->until; // (heard after its time: logged and recorded, nobody told)
   sp->repeat = !sp->expired && repeat(m,now);
   sp->tell = !sp->repeat && !sp->expired && wanted(m);
   m = &sp->msg;

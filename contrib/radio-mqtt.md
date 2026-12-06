@@ -26,7 +26,7 @@ Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
 | `callsign` | a Morse ID is heard | `frequency`, `callsign`, `licensee` (name, city, state: with fcc-uls's database) |
 | `sample` | tone-survey (`-S`) has kept a voice sample of a radio | `frequency`, `id`, `number` (1: the radio's first), `path` |
 | `newtalker` | the hourly talker tally (freqs-talkers) found a radio new on a talkgroup in freqs.conf's `watch` | `event` (an ID, the same if announced again), `system`, `section`, `channel`, `frequency`, `talkgroup`, `name`, `source`, `first` (or `unit` for a private call) |
-| `same` | a weather radio alert (SAME) is decoded (`type` alert), and its message recorded (`type` recorded), by same (`same(1)`), from its `alerts.jsonl` (`--same`, default `~/same/alerts.jsonl`) | as same logs it: `text` (the header), `originator`, `event` (TOR, SVR, RWT...), `event_name`, `locations` (PSSCCC codes), `purge_minutes`, `issued` (UTC), `sender`, `agreed` (two of its three bursts the same), `bursts`, `repeat` (heard already while in force), `expired` (heard after its time), `wanted` (for a location in same's `-L`), `frequency`, `time`; and `file`, `seconds` once recorded |
+| `same` | a weather radio alert (SAME) is decoded (`type` alert), and its message recorded (`type` recorded), by same (`same(1)`), from its `alerts.jsonl` (`--same`, default `~/same/alerts.jsonl`) | as same logs it: `text` (the header), `originator`, `event` (TOR, SVR, RWT...), `event_name`, `locations` (PSSCCC codes), `purge_minutes`, `issued` (UTC), `sender`, `agreed` (two of its three bursts the same), `bursts`, `repeat` (heard already while in force), `until` (when it stops being in force: issued, its purge time and 5 minutes' grace; Unix seconds), `expired` (heard after its time, or past `until` when the bridge sent it), `wanted` (for a location in same's `-L`), `frequency`, `time`; and `file`, `seconds` once recorded |
 | `event` | Capacity Plus's rest channel moving and private activity, a control channel found or lost, an LTR repeater naming itself | `channel`, `text` |
 | `status` | `online` (retained); `offline` when the bridge goes (the broker sends it) | |
 
@@ -36,11 +36,14 @@ talkgroup or talker changes, when the channel says nothing's on, or after
 5 s without a word of it. A conventional P25 channel's calls aren't in
 radiod's log yet: only its trunked calls are.
 
-The three alerts, `sample`, `newtalker` and `same`, aren't lost while the
-bridge is down: it keeps where it got to in their journals, and in same's
-log (`--state`, `~/.local/state/radio-mqtt/`), moving it on only once the
-alerts before it have been sent to the broker, and carries on from there
-when it starts. The
+The three alerts, `sample`, `newtalker` and `same`, aren't skipped while
+the bridge is down: it keeps where it got to in their journals, and in
+same's log (`--state`, `~/.local/state/radio-mqtt/`), moving it on only once
+the alerts before it have been sent, and carries on from there when it
+starts (same's log moved aside meanwhile, in the same directory: the rest
+of it first). Messages go at QoS 0, though: "sent" is handed to the
+connection, not acknowledged by the broker, so one sent just as the
+connection drops can still be lost. The
 rest is live: what was heard while it was down isn't sent later. A
 `newtalker` can come twice (freqs stopped between announcing it and
 recording that it did): its `event` is the same both times.
@@ -48,7 +51,9 @@ recording that it did): its `event` is the same both times.
 For a weather alert worth waking someone for, act on a `same` message with
 `type` alert, `wanted`, `agreed` (47 CFR 11.33 asks a decoder for two bursts
 the same), and neither `repeat` nor `expired`; its `recorded` message, a
-couple of minutes later, has the recording's `file`.
+couple of minutes later, has the recording's `file`. `expired` is set again
+when the bridge sends it, from `until`: an alert sent late, after the bridge
+was down, isn't taken for a current one.
 
 To watch them (with mosquitto's clients):
 

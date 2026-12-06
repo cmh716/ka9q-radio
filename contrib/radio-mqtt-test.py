@@ -618,17 +618,34 @@ st = slog.stat()
 rm.save_cursor(scur, rm.file_cursor((st.st_dev, st.st_ino), st.st_size + 100))
 got, _ = follow_alerts_items(slog, scur, 4)
 check([g[2] for g in got] == ['{"old":1}\n', '{"a":1}\n', '{"b":2}\n', '{"c":3}\n'], f'a cursor past the end (begun again): from the start ({len(got)})')
+rm.save_cursor(scur, rm.file_cursor((st.st_dev, st.st_ino), st.st_size - len('{"c":3}\n')))
+with open(slog, 'a') as f:
+    f.write('{"c2":3}\n')
+_os.rename(slog, sdir / 'alerts-old.jsonl')   # (rotated while the bridge was down, two lines unread)
+slog.write_text('{"d":4}\n')
+got, _ = follow_alerts_items(slog, scur, 3)
+check([g[2] for g in got] == ['{"c":3}\n', '{"c2":3}\n', '{"d":4}\n'],
+      f"rotated while down: the old file's unread lines (found by its inode), then the new from its start ({got})")
+(sdir / 'alerts-old.jsonl').unlink()
 rm.save_cursor(scur, rm.file_cursor((st.st_dev, st.st_ino), 5))
-_os.rename(slog, sdir / 'alerts-old.jsonl')
-slog.write_text('{"d":4}\n')            # (another file while the bridge was down)
 got, _ = follow_alerts_items(slog, scur, 1)
-check([g[2] for g in got] == ['{"d":4}\n'], f"a file not the cursor's: from its start ({got})")
+check([g[2] for g in got] == ['{"d":4}\n'], f"the cursor's file gone: the new one from its start ({got})")
 new, ncur = sdir / 'new.jsonl', sdir / 'state' / 'new.cursor'
 nq = qmod.Queue()
 threading.Thread(target=rm.follow_alerts, args=(new, 'same', nq, ncur, 0.05), daemon=True).start()
 _t.sleep(0.3)
 new.write_text('{"e":5}\n')             # (same's first alert: the log begun)
 check(nq.get(timeout=2)[2] == '{"e":5}\n', 'no cursor and no log yet: when it comes, from its start (its first alert not missed)')
+nst = new.stat()
+check(rm.parse_file_cursor(rm.read_cursor(ncur)) == (nst.st_dev, nst.st_ino, 0), '...its start kept at once')
+got, _ = follow_alerts_items(new, ncur, 1)   # (a restart before that alert was sent)
+check([g[2] for g in got] == ['{"e":5}\n'], f'...a restart before its first alert is sent: that alert again, not skipped ({got})')
+
+# An alert sent late (the bridge down meanwhile): expired by now, whatever was logged
+got = []
+rm.same_line('{"type":"alert","text":"ZCZC","expired":false,"until":1000}', lambda k, p: got.append(p), now=2000)
+rm.same_line('{"type":"alert","text":"ZCZC","expired":false,"until":3000}', lambda k, p: got.append(p), now=2000)
+check([g['expired'] for g in got] == [True, False], f'an alert past its until when sent: expired; one still in force: not ({got})')
 
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
