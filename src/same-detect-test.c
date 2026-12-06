@@ -60,17 +60,21 @@ static void byte(struct gen *g,int c){
 // A burst: the preamble and the text; flip: bits to invert (their index in
 // the text's bits, -1 ends the list)
 static bool High_bit; // (11.31(a)(1): a character's eighth bit either way: set, if this is)
+static int Fade_at = -1;  // a character sent at a quarter of the level (a fade), -1 none
 static void burst(struct gen *g,char const *text,int const *flip){
   for(int k = 0; k < 16; k++)
     byte(g,0xAB);
   size_t const len = strlen(text);
+  double const amp = g->amp;
   for(size_t i = 0; i < len; i++){
+    g->amp = (int)i == Fade_at ? amp / 4 : amp;
     int c = (unsigned char)text[i] | (High_bit ? 0x80 : 0);
     for(int f = 0; flip != NULL && flip[f] >= 0; f++)
       if(flip[f] / 8 == (int)i)
 	c ^= 1 << (flip[f] % 8);
     byte(g,c);
   }
+  g->amp = amp;
 }
 // Three bursts a second apart (flips[k]: burst k's, or NULL), silence after
 static void message(struct gen *g,char const *text,int const *const *flips,int bursts){
@@ -241,6 +245,47 @@ int main(void){
     message(&g,Header,flips,3);
     int const n = decode(&g,m,8);
     check(n == 1 && strcmp(m[0].text,Header) == 0 && !m[0].agreed,"three characters damaged in a row, elsewhere in each burst: the header");
+    free(g.x);
+  }
+
+  // A short fade (one character at a quarter of the level), somewhere else
+  // in each burst: the burst not ended there, the header
+  {
+    struct gen g = make(8000);
+    silence(&g,0.5);
+    int const at[3] = {16,30,44};
+    for(int k = 0; k < 3; k++){
+      Fade_at = at[k];
+      burst(&g,Header,NULL);
+      silence(&g,1.0);
+    }
+    Fade_at = -1;
+    silence(&g,1.0);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0,"a short fade, elsewhere in each burst: the header");
+    free(g.x);
+  }
+  // Two of ZCZC damaged in one burst (it can't be told on its own), a
+  // location in each of the others: every position has two good copies
+  {
+    int const z0[] = {8 * 1 + 0,8 * 1 + 1,8 * 2 + 0,8 * 2 + 1,-1};
+    int const z1[] = {8 * 14 + 0,-1};
+    int const z2[] = {8 * 22 + 1,-1};
+    int const *const flips[3] = {z0,z1,z2};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0,"two of ZCZC damaged in one burst, locations in the others: the header");
+    free(g.x);
+  }
+  // NNNN with a different character damaged in each burst: the end of message
+  {
+    int const e0[] = {8 * 0 + 1,-1},e1[] = {8 * 1 + 1,-1},e2[] = {8 * 2 + 1,-1};
+    int const *const flips[3] = {e0,e1,e2};
+    struct gen g = make(8000);
+    message(&g,"NNNN",flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && m[0].kind == SAME_EOM && !m[0].agreed,"NNNN damaged differently in each burst: the end of message (the majority)");
     free(g.x);
   }
 
