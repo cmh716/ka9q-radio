@@ -65,7 +65,18 @@ for DMR, D-STAR and YSF.
    `frequency-survey.py --unknowns`.
 9. [ ] **NOAA weather radio alerts (SAME)**, 162.400-162.550 MHz: decode
    the alert headers (event, counties, times); the weekly test is a ready
-   source.
+   source. Decoder done (src/same-detect.h, same-detect-test; 2026-12-06):
+   three bursts voted, damage and fades mended where two copies agree,
+   checked against 47 CFR 11.31. Validated on a real NWS recording (the
+   Grand Forks RWT on Wikimedia Commons, Required_Weekly_Test_NOAA.ogg):
+   ZCZC-WXR-RWT-027000-...+0015-1371700-KLT     - and NNNN, all three
+   bursts agreeing, at 8, 16 and 22.05 kHz; the header still read with
+   white noise of sd 0.3 against the bursts' rms 0.33. Next: the program
+   on radiod's weather channels (alerts logged, the message recorded),
+   radio-mqtt's same messages, Home Assistant notifying agreed headers for
+   chosen counties (Erie 036029). Buffalo's seven transmitters (KEB-98
+   162.550 the strongest here) test Wednesdays about 11 AM: the first
+   live check once a VHF receiver is up.
 10. [ ] **Watchlist alerts**: notify, log or record when a talkgroup,
     callsign, radio ID or tone is heard. Two-tone paging (3) is one
     trigger: design them together. Mostly met by radio-mqtt (13) and Home
