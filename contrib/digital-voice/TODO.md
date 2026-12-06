@@ -114,9 +114,16 @@ for DMR, D-STAR and YSF.
     ~20; none of the 50 catalog channels approved from unknowns is one.
     Gain test running from 2026-12-04 16:48 UTC (lna_gain 1, vga_gain 10,
     AGC off; baseline 73 products in 6.9 days): `freqs intermod --since
-    '2026-12-04 16:48:51Z'` after a few days. Early sign: 435.31875 barely
-    weaker, so the products form after the LNA (or outside): a notch at
-    451.9875 the likely fix.
+    '2026-12-04 16:48:51Z'` after a few days. Result (2026-12-06, 1.4
+    days): unchanged, 15 products of 451.9875 (10.7 a day; the baseline
+    10.6), 435.31875 still -103 dBFS. The LNA cut 16 dB with the total
+    gain about the same (lna 2 vga 3, ~22 dB, to lna 1 vga 10, ~20 dB):
+    so not made in the LNA or mixer; the A/D converter or outside the
+    receiver (the antenna system, or radiated from the transmitter
+    sites). Next: vga_gain 5 (10 dB less) for a day, comparing each
+    product to 451.9875's own level: down ~20 dB more, the A/D (less
+    gain or a notch helps); down the same 10 dB, from outside (no notch
+    here helps; the triage marking them is the treatment).
 20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
     (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
 21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus. The biggest gap; a project on the scale
@@ -251,7 +258,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | activity (logging, audit channels) | src/activity.c | 2026-11-30 17:30 | 12-21 |
 | Frequency catalog, rr2radiod | contrib/frequency-catalog.py, rr2radiod.py | 2026-11-26 | 12-17 |
 | freqs (review, config, radios, talkers, intermod, rotate) | contrib/freqs | 2026-12-05 (the hourly timer's next run after 15:38) | 12-26 |
-| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | to confirm: a freqs review or freqs intermod run since 12-05 01:23 (the hourly update only imports it; the two intermod runs on 12-05 didn't finish) | three weeks after |
+| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | 2026-12-06 (freqs intermod --since run by hand, the first since 12-05 01:23) | 12-27 |
 | radio-mqtt | contrib/radio-mqtt | 2026-12-05 16:04 | 12-26 |
 | Home Assistant package | contrib/home-assistant/ | 2026-12-05 evening (the 16:06 package, 4fe1f481, copied in) | 12-26 |
 | rtl433-feed | contrib/rtl433-feed | 2026-12-03 | 12-24 |
