@@ -233,7 +233,7 @@ confirmed live. As of 2026-12-06:
 | DMR Capacity Plus following | src/dv_follow.c, dmr_capplus.h | 2026-12-04 | 2026-12-04 | 12-25 |
 | Voice lanes (voice-channels) | src/radio.c, dv.c | 2026-11-24 | 2026-12-05 (fixed SSRCs passed over) | 12-26 |
 | `ssrc =` fixed channel names | src/radio.c | 2026-12-05 | 2026-12-05 | 12-26 |
-| avahi publishers spawned, output logged, reaped | src/avahi.c | not yet: installed 12-05 16:04, radiod running since 14:12 (restart it) | 2026-12-05 | 3 weeks after the restart |
+| avahi publishers spawned, output logged, reaped | src/avahi.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested only (ssrc-test.sh with avahi, a missing avahi) | 2026-12-05 | needs a receiver using publishers (the default) |
 | Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-21 | 2026-11-22 | 12-13 |
 | monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-13 | 2026-11-24 | 12-15 |
 | Talkgroup names; pcmrecord --by-talkgroup, --call-log | src/talkgroup.c, pcmrecord.c | 2026-11-13 | 2026-11-30 | 12-21 |
