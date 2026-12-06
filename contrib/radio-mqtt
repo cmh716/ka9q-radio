@@ -38,7 +38,9 @@ Home Assistant (or Node-RED, or anything) acts on them: an automation
 triggered by an MQTT topic, eg ka9q/uhf/emergency, or ka9q/uhf/call with
 a template on the payload's talkgroup. See contrib/radio-mqtt.md.
 
-Speaks MQTT 3.1.1 itself (QoS 0): no library to install.
+Speaks MQTT 3.1.1 itself: no library to install. The alerts (sample,
+newtalker, same) go at QoS 1, each acknowledged by the broker before the
+bridge moves on past it; the rest at QoS 0.
 
   radio-mqtt [--broker HOST[:PORT]] [--prefix ka9q/HOST] [--radiod radiod@fobos-uhf]
              [--tone-survey freqs-tone-survey]
@@ -94,6 +96,10 @@ class Mqtt:
         self.ping_sent = None   # when a PINGREQ went unanswered so far (any reply from the broker answers it)
         self.last_ping = 0.0    # when the last PINGREQ went (or the connection was made): pings on their own clock
         self.ping_deadline = 15.0
+        self.rx = b''           # what the broker sent, not yet a whole packet
+        self.acked = set()      # PUBACKs' packet IDs, not yet looked for
+        self.next_id = 0
+        self.ack_timeout = 10.0
 
     def _connect(self):
         sock = socket.create_connection((self.host, self.port), timeout=10)
@@ -120,27 +126,74 @@ class Mqtt:
         self.sock = sock
         self.last_sent = self.last_ping = time.monotonic()
         self.ping_sent = None
+        self.rx = b''
+        self.acked.clear()
         self._publish('status', self.status_topic, 'online', retain=True)
 
-    def _publish(self, _, topic, payload, retain=False):
+    def _publish(self, _, topic, payload, retain=False, qos=0):
+        """Sent; at QoS 1 its packet ID (to wait for its PUBACK)"""
         data = payload.encode() if isinstance(payload, str) else payload
-        body = _string(topic) + data
-        self.sock.sendall(bytes([0x30 | (1 if retain else 0)]) + _length(len(body)) + body)
+        pid = None
+        if qos:
+            self.next_id = self.next_id % 65535 + 1  # (1..65535: 0 isn't an ID)
+            pid = self.next_id
+            body = _string(topic) + struct.pack('!H', pid) + data
+        else:
+            body = _string(topic) + data
+        self.sock.sendall(bytes([0x30 | (0x02 if qos else 0) | (1 if retain else 0)]) + _length(len(body)) + body)
         self.last_sent = time.monotonic()
+        return pid
 
-    def _alive(self):
-        """Whether the connection is still open: what the broker sent (its
-        ping replies) read and dropped; nothing to read when it has closed
-        it. (A write to a connection the far end has closed succeeds the
-        first time: the message would be lost unnoticed)"""
+    def _packets(self):
+        """The whole packets in what the broker sent: a PUBACK's ID kept;
+        anything at all answers a PINGREQ"""
+        while len(self.rx) >= 2:
+            n, mult, i = 0, 1, 1
+            while True:
+                if i >= len(self.rx):
+                    return  # (its length not all here yet)
+                b = self.rx[i]
+                n += (b & 0x7f) * mult
+                mult *= 128
+                i += 1
+                if not b & 0x80 or i > 4:
+                    break
+            if len(self.rx) < i + n:
+                return
+            kind, body, self.rx = self.rx[0], self.rx[i:i + n], self.rx[i + n:]
+            self.ping_sent = None
+            if kind & 0xf0 == 0x40 and n == 2:
+                self.acked.add(struct.unpack('!H', body)[0])
+
+    def _alive(self, wait=0.0):
+        """Whether the connection is still open: what the broker sent (ping
+        replies, PUBACKs) read, waiting up to wait seconds for some; nothing
+        to read when it has closed it. (A write to a connection the far end
+        has closed succeeds the first time: the message would be lost
+        unnoticed)"""
         try:
-            while select.select([self.sock], [], [], 0)[0]:
-                if not self.sock.recv(4096):
+            while select.select([self.sock], [], [], wait)[0]:
+                data = self.sock.recv(4096)
+                if not data:
                     return False
-                self.ping_sent = None  # (it answered: a PINGRESP, or anything)
+                self.rx += data
+                self._packets()
+                wait = 0.0
             return True
         except OSError:
             return False
+
+    def _acknowledged(self, pid):
+        """A QoS 1 message's PUBACK waited for (ack_timeout): True once it
+        comes; False if it doesn't, or the connection goes (then closed: the
+        message is sent again on the next, perhaps twice)"""
+        deadline = time.monotonic() + self.ack_timeout
+        while pid not in self.acked:
+            left = deadline - time.monotonic()
+            if left <= 0 or not self._alive(min(left, 0.5)):
+                return False
+        self.acked.discard(pid)
+        return True
 
     def _healthy(self):
         """Still usable: not closed by the broker, and no PINGREQ unanswered
@@ -159,8 +212,10 @@ class Mqtt:
             self.sock.sendall(b'\xc0\x00')
             self.last_sent = self.last_ping = self.ping_sent = now
 
-    def publish(self, topic, payload, retain=False):
-        """Sent, connecting first if need be; False if the broker can't be reached (the message is lost)"""
+    def publish(self, topic, payload, retain=False, qos=0):
+        """Sent, connecting first if need be (at QoS 1: acknowledged by the
+        broker); False if the broker can't be reached, or (QoS 1) didn't
+        acknowledge it in time"""
         with self.lock:
             if self.sock is not None and not self._healthy():
                 self.sock.close()
@@ -175,8 +230,16 @@ class Mqtt:
                 try:
                     if self.sock is None:
                         self._connect()
-                    self._publish(None, topic, payload, retain)
-                    return True
+                    pid = self._publish(None, topic, payload, retain, qos)
+                    if pid is None:
+                        return True
+                    if self._acknowledged(pid):
+                        return True
+                    print(f'radio-mqtt: {self.host}:{self.port}: no acknowledgement of {topic}: sent again later',
+                          file=sys.stderr, flush=True)
+                    self.sock.close()
+                    self.sock = None
+                    return False
                 except OSError as e:
                     if self.sock is not None:
                         self.sock.close()
@@ -230,8 +293,8 @@ class Sender:
     put back online whenever it is"""
 
     # An alert source's journal cursor is kept only once the alerts before it
-    # are sent: mark() puts a checkpoint in the queue behind them, saved when
-    # the sender reaches it. An alert dropped (the queue full) stops its
+    # are sent, at QoS 1, and acknowledged by the broker: mark() puts a
+    # checkpoint in the queue behind them, saved when the sender reaches it. An alert dropped (the queue full) stops its
     # source's checkpoints for the rest of the run: a restart then sends
     # again from before it (perhaps some twice: never one lost)
 
@@ -309,8 +372,8 @@ class Sender:
             if head[0] == 'mark':
                 self.checkpoint(head)  # (everything before it sent)
                 head = None
-            elif self.mqtt.publish(head[1], head[2]):
-                head = None
+            elif self.mqtt.publish(head[1], head[2], qos=1 if head[3] is not None else 0):
+                head = None  # (an alert at QoS 1: the broker has it)
             else:
                 self.failed()
 

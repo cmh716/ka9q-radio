@@ -41,9 +41,10 @@ the bridge is down: it keeps where it got to in their journals, and in
 same's log (`--state`, `~/.local/state/radio-mqtt/`), moving it on only once
 the alerts before it have been sent, and carries on from there when it
 starts (same's log moved aside meanwhile, in the same directory: the rest
-of it first). Messages go at QoS 0, though: "sent" is handed to the
-connection, not acknowledged by the broker, so one sent just as the
-connection drops can still be lost. The
+of it first). The alerts go at QoS 1: sent means the broker has
+acknowledged it (a PUBACK within 10 s; without one the connection is made
+again and the alert sent again, so one can come twice, never be lost on
+the way). The rest go at QoS 0. The
 rest is live: what was heard while it was down isn't sent later. A
 `newtalker` can come twice (freqs stopped between announcing it and
 recording that it did): its `event` is the same both times.

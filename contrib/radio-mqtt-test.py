@@ -253,7 +253,7 @@ class Flaky:
     def connect_now(self):
         return True
 
-    def publish(self, topic, payload):
+    def publish(self, topic, payload, retain=False, qos=0):
         if self.fail:
             self.fail -= 1
             return False
@@ -539,9 +539,10 @@ check(got[0][3] is None, 'a live source: no cursor kept')
 class FakeMqtt:
     def __init__(self):
         self.sock, self.ok, self.sent = object(), True, []
-    def publish(self, topic, payload, retain=False):
+    def publish(self, topic, payload, retain=False, qos=0):
         if self.ok:
             self.sent.append(payload)
+            self.qos = qos
         return self.ok
     def ping(self):
         pass
@@ -557,6 +558,7 @@ for _ in range(50):
         break
     _t.sleep(0.05)
 check(fm.sent == ['alert 1'] and rm.read_cursor(cdir / 'talkers.cursor') == 'k1', 'an alert sent: then its cursor kept')
+check(fm.qos == 1, 'an alert: at QoS 1')
 fm.ok = False   # (the broker away)
 snd2.put('ka9q/t/newtalker', 'alert 2', 'talkers')
 snd2.mark('talkers', cdir / 'talkers.cursor', 'k2')
@@ -646,6 +648,80 @@ got = []
 rm.same_line('{"type":"alert","text":"ZCZC","expired":false,"until":1000}', lambda k, p: got.append(p), now=2000)
 rm.same_line('{"type":"alert","text":"ZCZC","expired":false,"until":3000}', lambda k, p: got.append(p), now=2000)
 check([g['expired'] for g in got] == [True, False], f'an alert past its until when sent: expired; one still in force: not ({got})')
+
+# QoS 1: an alert acknowledged by the broker (PUBACK) before it counts as sent
+qos_seen = []
+def qos_broker(sock, acks):
+    """One connection per entry of acks: whether it acknowledges QoS 1 PUBLISHes"""
+    for ack in acks:
+        c, _ = sock.accept()
+        buf = b''
+        with c:
+            while True:
+                try:
+                    data = c.recv(4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                buf += data
+                while len(buf) >= 2:
+                    kind, ln = buf[0], buf[1]   # (lengths under 128 here)
+                    if len(buf) < 2 + ln:
+                        break
+                    body, buf = buf[2:2 + ln], buf[2 + ln:]
+                    if kind == 0x10:
+                        c.sendall(b'\x20\x02\x00\x00')
+                    elif kind == 0xc0:
+                        c.sendall(b'\xd0\x00')
+                    elif kind & 0xf0 == 0x30:
+                        tl = int.from_bytes(body[:2], 'big')
+                        q = (kind >> 1) & 3
+                        pid = int.from_bytes(body[2 + tl:4 + tl], 'big') if q else None
+                        qos_seen.append((ack, q, pid, body[2:2 + tl].decode(), body[2 + tl + (2 if q else 0):].decode()))
+                        if q and ack:
+                            c.sendall(b'\x40\x02' + pid.to_bytes(2, 'big'))
+qs = socket.socket()
+qs.bind(('127.0.0.1', 0))
+qs.listen(4)
+threading.Thread(target=qos_broker, args=(qs, [True, False, True, True]), daemon=True).start()
+qm = rm.Mqtt('127.0.0.1', qs.getsockname()[1], 'test', 'ka9q/t/status')
+qm.ack_timeout = 0.5
+check(qm.publish('ka9q/t/same', 'alert A', qos=1) is True, 'QoS 1: acknowledged, True')
+check(qm.publish('ka9q/t/call', 'call', qos=0) is True, '...QoS 0 alongside: no acknowledgement waited for')
+_t.sleep(0.2)  # (the broker reading it)
+a_pub = [x for x in qos_seen if x[4] == 'alert A']
+check(a_pub and a_pub[0][1] == 1 and a_pub[0][2] >= 1 and [x[1] for x in qos_seen if x[4] == 'call'] == [0],
+      f'...the alert sent at QoS 1 with a packet ID, the call at QoS 0 ({qos_seen})')
+qm.sock.close()                        # (on to the broker's second connection: one that doesn't acknowledge)
+qm.sock = None
+t0 = _t.monotonic()
+check(qm.publish('ka9q/t/same', 'alert B', qos=1) is False and qm.sock is None and _t.monotonic() - t0 < 3,
+      'no PUBACK in time: False, the connection dropped (to be sent again)')
+check(qm.publish('ka9q/t/same', 'alert B', qos=1) is True, '...sent again on a new connection: acknowledged')
+# The sender: an alert's cursor kept only once the broker acknowledges it
+sdir2 = Path(tempfile.mkdtemp())
+qs2 = socket.socket()
+qs2.bind(('127.0.0.1', 0))
+qs2.listen(4)
+qos_seen.clear()
+threading.Thread(target=qos_broker, args=(qs2, [False, True]), daemon=True).start()
+qm2 = rm.Mqtt('127.0.0.1', qs2.getsockname()[1], 'test', 'ka9q/t/status')
+qm2.ack_timeout = 0.5
+qsnd = rm.Sender(qm2)
+qsnd.put('ka9q/t/same', 'alert C', 'same')
+qsnd.mark('same', sdir2 / 'same.cursor', 'q1')
+seen_unacked_cursor = False
+for _ in range(100):
+    if [x for x in qos_seen if x[4] == 'alert C' and not x[0]] and rm.read_cursor(sdir2 / 'same.cursor') == 'q1' \
+            and not [x for x in qos_seen if x[4] == 'alert C' and x[0]]:
+        seen_unacked_cursor = True
+    if [x for x in qos_seen if x[4] == 'alert C' and x[0]] and rm.read_cursor(sdir2 / 'same.cursor'):
+        break
+    _t.sleep(0.05)
+sends = [x[0] for x in qos_seen if x[4] == 'alert C']
+check(sends[:1] == [False] and True in sends and rm.read_cursor(sdir2 / 'same.cursor') == 'q1' and not seen_unacked_cursor,
+      f'the sender: an alert not acknowledged sent again, its cursor kept only after the PUBACK ({sends})')
 
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
