@@ -240,7 +240,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | DMR Capacity Plus following (Cleveland Hill) | src/dv_follow.c, dv.c, dmr_rx.cpp, dmr_capplus.h | 2026-12-06 02:10 | 12-27 |
 | Voice lanes (voice-channels): assignment, preemption | src/radio.c, dv.c, dv_follow.c | 2026-12-06 02:10 | 12-27 |
 | `ssrc =` fixed channel names | src/radio.c, radio_status.c, modes.c | 2026-12-06 02:10 | 12-27 |
-| avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; manual smoke tests only (a copy of ssrc-test.sh with advertise = yes, 60 starts; a config run with no avahi on the PATH; zombies counted), no checked-in test | needs a receiver using publishers (the default) |
+| avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested by src/avahi-test.sh (stand-in publishers on the PATH: lines logged whole and named, no zombies; none on the PATH: one radiod), which the code before fails (39 radiods, 10 zombies) | needs a receiver using publishers (the default) |
 | Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-22 (no change since; radiod restarts since don't reset it) | 12-13 |
 | monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-24 | 12-15 |
 | waterfall (spectrum web page) | src/waterfall.c and its page | 2026-11-30 12:41 (running since, on the 11-24 code) | 12-21 |
