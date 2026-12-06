@@ -1,0 +1,25 @@
+# same: NOAA Weather Radio (SAME) alerts decoded, logged, recorded and
+# announced (see same(1)). Its settings in ~/.config/same.conf, eg
+#   SAME_GROUPS=weather.local
+#   SAME_OPTIONS=-L 036029 -c /home/me/bin/weather-alert.sh
+# its recordings and log (alerts.jsonl, which radio-mqtt publishes) in ~/same.
+#   cp same.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now same
+#   sudo loginctl enable-linger $USER      # (to start at boot, logged in or not)
+# Alerts are in the journal: journalctl --user -u same -f
+[Unit]
+Description=same: weather radio alerts decoded, logged, recorded and announced
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=%E/same.conf
+WorkingDirectory=%h
+# A -d in SAME_OPTIONS replaces this one
+ExecStart=/usr/local/bin/same -d %h/same $SAME_OPTIONS $SAME_GROUPS
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

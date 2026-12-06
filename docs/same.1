@@ -1,0 +1,110 @@
+.TH "SAME" "1" "December 6, 2026" "ka9q-radio" "ka9q-radio Manual"
+.SH NAME
+same \- decode NOAA Weather Radio and EAS alerts (SAME) on radiod streams, log, record and announce them
+.SH SYNOPSIS
+.B same
+.RI "[options] group ..."
+.br
+.B same
+.RI "[options] \-i recording.wav [\-f MHz]"
+.SH DESCRIPTION
+same listens to radiod audio streams (Opus, or PCM: 16-bit or float, any
+rate) on the multicast groups given, normally NOAA Weather Radio's channels
+(162.400\-162.550 MHz), and decodes their Specific Area Message Encoding
+(SAME) headers, the alerts' digital headers (47 CFR 11.31): the originator,
+the event (TOR, a tornado warning; RWT, the weekly test...), the locations
+(PSSCCC: part of county, state and county FIPS codes), how long it's in
+force, when it was issued and who sent it.
+.P
+Each header is sent three times. same votes them: two the same make it
+(agreed); failing that, a character is taken where two copies agree, at
+every position, or the header isn't. One burst alone (the others not
+heard) is taken if it's whole and well formed. Whether the bursts agreed is
+logged, and given to the command, as 47 CFR 11.33 asks a decoder to require
+two the same.
+.P
+Each alert is written to standard output and, as a line of JSON, to the log
+(alerts.jsonl in the recordings' directory), which radio\-mqtt publishes. It
+is recorded, as 8 kHz Ogg Opus (or WAV, with \-F wav), from a few seconds
+before its header (its bursts) to its end of message (NNNN), or the longest
+a recording may be, or the channel going quiet; named by its time, event and
+frequency, eg 20261209T160012_RWT_162.550.ogg; the Ogg file's tags the header
+and its fields (SAME, SAME_EVENT, SAME_LOCATIONS...). A header heard again,
+the same text on any channel, while it's still in force is a repeat: logged
+and recorded, marked so, but the command isn't run again (a county covered
+by two transmitters, or a warning rebroadcast, is one alert).
+.P
+The command is run (by /bin/sh) for an alert for one of the \-L locations
+(or every alert, without \-L), twice: as soon as the header is decoded,
+without the recording (a warning shouldn't wait for the message's end), and
+once the recording is complete. The alert is in its environment:
+SAME_STAGE (header, recorded), SAME_TEXT (the header), SAME_ORIGINATOR,
+SAME_EVENT, SAME_EVENT_NAME, SAME_LOCATIONS (space separated),
+SAME_PURGE_MINUTES, SAME_ISSUED (ISO 8601, UTC; the header has no year: the
+year it was heard), SAME_SENDER, SAME_AGREED (yes or no), SAME_BURSTS,
+SAME_REPEAT, SAME_FREQ, SAME_TIME (when it was heard, local time) and
+SAME_FILE (empty at the header; and if the recording failed, SAME_ERROR
+says why).
+.SH OPTIONS
+.TP
+.B "\-d dir, \-\-dir dir"
+Where the recordings and the log go (made if need be). Default ./same.
+.TP
+.B "\-l file, \-\-log file"
+The JSON log. Default alerts.jsonl in the recordings' directory.
+.TP
+.B "\-c command, \-\-command command"
+Run for each alert for the \-L locations, at its header and when recorded.
+.TP
+.B "\-L codes, \-\-locations codes"
+PSSCCC codes, separated by commas: the command is run only for alerts
+covering one. An alert's 000000 covers the whole country, a county of 000
+the whole state, a part of 0 the whole county; a code given with a part of
+0 (eg 036029, Erie County, New York) matches an alert for any part of the
+county.
+.TP
+.B "\-m seconds, \-\-max seconds"
+The longest recording. Default 300 (a message is at most two minutes; the
+attention signal and the header before it).
+.TP
+.B "\-q seconds, \-\-quiet seconds"
+How long the channel must be quiet to end a recording. Default 10 (weather
+radio broadcasts continuously: its end of message normally ends it).
+.TP
+.B "\-F ogg|wav, \-\-format ogg|wav"
+The recordings' format: Ogg Opus (16 kb/s; the default) or WAV (16-bit, 8
+kHz; without the tags).
+.TP
+.B "\-i file, \-\-input file"
+Decode a recording (WAV, 16-bit PCM or 32-bit float, any rate, the first
+channel), not streams: its alerts logged and recorded as from a stream, the
+times when it's decoded.
+.TP
+.B "\-f MHz, \-\-frequency MHz"
+With \-i, the frequency the recording is of, for the log and the names.
+.TP
+.B "\-v, \-\-verbose"
+Say which streams are heard.
+.SH EXAMPLES
+The seven channels in a radiod section (narrow FM, its own group):
+.PP
+.nf
+[weather]
+mode = fm
+data = weather.local
+freq = "162m400 162m425 162m450 162m475 162m500 162m525 162m550"
+.fi
+.PP
+Every alert logged and recorded; the command for Erie County's:
+.PP
+.nf
+same \-d ~/same \-L 036029 \-c ~/bin/weather\-alert.sh weather.local
+.fi
+.SH SERVICE
+contrib/systemd/same.service runs same as a systemd user service, its
+settings (SAME_GROUPS, SAME_OPTIONS, and anything its command needs) in
+~/.config/same.conf, its recordings and log in ~/same.
+.SH SEE ALSO
+radiod(8), tones(1), radio\-mqtt (contrib/radio\-mqtt.md)
+.br
+47 CFR 11.31; NWS's event codes, https://www.weather.gov/nwr/eventcodes

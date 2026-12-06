@@ -110,7 +110,53 @@ static struct gen make(double fs){
 
 static char const *const Header = "ZCZC-WXR-TOR-036029-036037+0030-3401945-KBUF/NWS-";
 
-int main(void){
+// A tone (the attention signal, or a stand-in for speech)
+static void tone(struct gen *g,double hz,double seconds,double amp){
+  for(long k = 0; k < (long)(seconds * g->fs); k++)
+    put(g,(float)(amp * sin(2 * M_PI * hz * (double)k / g->fs)));
+}
+// A broadcast for same-test.sh, as a 16-bit mono WAV at 44.1 kHz: a
+// tornado warning for Erie County (header, attention signal, message,
+// NNNN); the same again (a repeat); a severe thunderstorm warning for
+// another county; a flood watch for all of New York with no NNNN (ended by
+// its length, or the file's end)
+static int write_broadcast(char const *path){
+  struct gen g = make(44100);
+  silence(&g,1.0);
+  char const *const tor = "ZCZC-WXR-TOR-036029-036037+0030-3401945-KBUF/NWS-";
+  for(int pass = 0; pass < 2; pass++){
+    message(&g,tor,NULL,3);
+    tone(&g,1050,8,0.3);
+    tone(&g,440,6,0.2);
+    message(&g,"NNNN",NULL,3);
+    tone(&g,300,3,0.1);
+  }
+  message(&g,"ZCZC-WXR-SVR-036063+0100-3401950-KBUF/NWS-",NULL,3);
+  tone(&g,440,4,0.2);
+  message(&g,"NNNN",NULL,3);
+  message(&g,"ZCZC-WXR-FFA-036000+0600-3401955-KBUF/NWS-",NULL,3);
+  tone(&g,440,50,0.2);
+  FILE *fp = fopen(path,"wb");
+  if(fp == NULL)
+    return 1;
+  uint32_t const rate = 44100,byterate = 88200,data = (uint32_t)g.n * 2,riff = 36 + data,fmt = 16;
+  uint16_t const pcm = 1,channels = 1,align = 2,bits = 16;
+  fwrite("RIFF",1,4,fp); fwrite(&riff,4,1,fp); fwrite("WAVE",1,4,fp);
+  fwrite("fmt ",1,4,fp); fwrite(&fmt,4,1,fp); fwrite(&pcm,2,1,fp); fwrite(&channels,2,1,fp);
+  fwrite(&rate,4,1,fp); fwrite(&byterate,4,1,fp); fwrite(&align,2,1,fp); fwrite(&bits,2,1,fp);
+  fwrite("data",1,4,fp); fwrite(&data,4,1,fp);
+  for(long k = 0; k < g.n; k++){
+    float v = g.x[k] * 32767;
+    int16_t const s = (int16_t)lrintf(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    fwrite(&s,2,1,fp);
+  }
+  free(g.x);
+  return fclose(fp) != 0;
+}
+
+int main(int argc,char *argv[]){
+  if(argc == 3 && strcmp(argv[1],"-w") == 0)
+    return write_broadcast(argv[2]);
   struct same_message m[8];
   char what[256];
 
