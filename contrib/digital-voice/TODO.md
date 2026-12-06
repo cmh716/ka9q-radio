@@ -122,12 +122,17 @@ for DMR, D-STAR and YSF.
     a measured level at the stage making them, and the LNA's state may
     change its linearity too (Codex on 86f23b38). Next: the LNA fixed,
     the VGA alternated (10, then 5, over comparable stretches), each
-    product's level against both its parents'. Down ~20 dB relative to
-    the parents with the VGA 10 dB lower: made after the VGA (the later
-    analog stages or the A/D), where less gain or a notch would help.
-    Down with the parents: there before the VGA, which still includes
-    the LNA and mixer as well as outside the receiver: then another test
-    (the LNA setting alone, its level measured) to tell those apart.
+    product's level against both its parents'. Evidence, not a verdict
+    (Codex on 6df6e18b): a product falling ~20 dB relative to both parents
+    (they falling ~10 dB) is consistent with cubic distortion in a stage
+    whose input falls with the VGA, after it (later analog stages or the
+    A/D), where less gain or a notch would likely help; one falling with
+    its parents is consistent with its being there before the VGA (the
+    LNA, the mixer, or outside the receiver). An LNA-only test would
+    narrow that, though its setting can change its linearity as well as
+    its gain. Running: lna_gain 1 throughout; vga_gain 10 from 2026-12-04
+    16:48:51 to 2026-12-06 12:36:49 UTC, vga_gain 5 from then (radiod's
+    restarts at 12-06 02:10 and 12:36 aside); back to 10 after a day.
 20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
     (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
 21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus. The biggest gap; a project on the scale
@@ -309,6 +314,14 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
+  - src/avahi-test.sh (Codex on f63fa003): stop() waits for radiod
+    before checking for survivors, so one stuck in the kernel hangs the
+    test: check the group first, fail with the PIDs at the deadline; the
+    reaping check counts zombies only, so a stand-in that prints and then
+    hangs passes: before stopping, require the group to be radiod alone
+    (live publishers and zombies counted); each logged command searches
+    the whole log, so two identical commands pass on one response:
+    compare the sorted expected and actual lines, duplicates kept.
   - contrib/home-assistant "Radio new talker" (Codex on 4fe1f481): two
     copies of one alert arriving within one notification's time both
     notify (each copy's repeat judged on arrival, before the first is
