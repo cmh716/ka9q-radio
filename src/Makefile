@@ -314,6 +314,9 @@ activity: activity.o libstatus.a libradio.a
 tone-survey.o: voice-detect.h cw-detect.h unitid-detect.h clip.h
 dv.o: unitid-detect.h
 
+same-detect-test: same-detect-test.c same-detect.h
+	$(CC) $(CFLAGS) -o $@ same-detect-test.c -lm
+
 clip-test: clip-test.c clip.h
 	$(CC) $(CFLAGS) -o $@ clip-test.c -lopus -logg -lm
 

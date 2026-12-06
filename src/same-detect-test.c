@@ -1,0 +1,261 @@
+// same-detect-test: SAME headers (same-detect.h) made here from the
+// standard (47 CFR 11.31: 520.83 bit/s AFSK, 2083.3 Hz a 1, 1562.5 Hz a 0,
+// sixteen 0xAB bytes of preamble, ASCII least significant bit first, three
+// bursts a second apart) and decoded: at 8, 16 and 24 kHz; in noise; with
+// a bit rate 0.3% off; one burst damaged; each burst damaged in a different
+// place (the majority); one burst alone; the end of message; a header and
+// its end in turn; the longest header (31 locations); noise alone (nothing);
+// malformed headers refused. Run from src/ after make same-detect-test.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "same-detect.h"
+#include <stdlib.h>
+
+static int Failures;
+static void check(bool ok,char const *what){
+  printf("%s %s\n",ok ? "ok  " : "FAIL",what);
+  Failures += !ok;
+}
+
+static unsigned Seed = 7;
+static double uniform(void){ Seed = Seed * 1103515245u + 12345u; return (double)(Seed >> 8) / 16777216.0; }
+static double gauss(void){
+  double u = uniform(),v = uniform();
+  if(u < 1e-12)
+    u = 1e-12;
+  return sqrt(-2 * log(u)) * cos(2 * M_PI * v);
+}
+
+struct gen {
+  float *x;
+  long n,cap;
+  double fs,phase,baud,amp,noise;
+};
+static void put(struct gen *g,float v){
+  if(g->n == g->cap){
+    g->cap = g->cap ? 2 * g->cap : 1 << 16;
+    g->x = realloc(g->x,sizeof *g->x * (size_t)g->cap);
+  }
+  g->x[g->n++] = v + (float)(g->noise * gauss());
+}
+static void silence(struct gen *g,double seconds){
+  for(long k = 0; k < (long)(seconds * g->fs); k++)
+    put(g,0);
+}
+// Bits as tones, phase continuous, each bit's length from the (perhaps
+// wrong) bit rate
+static double Bit_clock;
+static void bit(struct gen *g,int b){
+  double const f = b ? SAME_MARK : SAME_SPACE;
+  Bit_clock += g->fs / g->baud;
+  while(Bit_clock >= 1){
+    Bit_clock -= 1;
+    g->phase += 2 * M_PI * f / g->fs;
+    put(g,(float)(g->amp * sin(g->phase)));
+  }
+}
+static void byte(struct gen *g,int c){
+  for(int k = 0; k < 8; k++)
+    bit(g,(c >> k) & 1);
+}
+// A burst: the preamble and the text; flip: bits to invert (their index in
+// the text's bits, -1 ends the list)
+static void burst(struct gen *g,char const *text,int const *flip){
+  for(int k = 0; k < 16; k++)
+    byte(g,0xAB);
+  size_t const len = strlen(text);
+  for(size_t i = 0; i < len; i++){
+    int c = (unsigned char)text[i];
+    for(int f = 0; flip != NULL && flip[f] >= 0; f++)
+      if(flip[f] / 8 == (int)i)
+	c ^= 1 << (flip[f] % 8);
+    byte(g,c);
+  }
+}
+// Three bursts a second apart (flips[k]: burst k's, or NULL), silence after
+static void message(struct gen *g,char const *text,int const *const *flips,int bursts){
+  silence(g,0.5);
+  for(int k = 0; k < bursts; k++){
+    burst(g,text,flips != NULL ? flips[k] : NULL);
+    silence(g,1.0);
+  }
+  silence(g,1.0);
+}
+
+// Decoded: every message made, in order
+static int decode(struct gen *g,struct same_message *out,int max){
+  struct same_detect *s = malloc(sizeof *s);
+  same_init(s,g->fs);
+  int n = 0;
+  for(long k = 0; k < g->n; k++){
+    same_sample(s,g->x[k]);
+    while(n < max && same_take(s,&out[n]))
+      n++;
+  }
+  same_flush(s);
+  while(n < max && same_take(s,&out[n]))
+    n++;
+  free(s);
+  return n;
+}
+static struct gen make(double fs){
+  struct gen g = {.fs = fs,.baud = SAME_BAUD,.amp = 0.5};
+  Bit_clock = 0;
+  return g;
+}
+
+static char const *const Header = "ZCZC-WXR-TOR-036029-036037+0030-3401945-KBUF/NWS-";
+
+int main(void){
+  struct same_message m[8];
+  char what[256];
+
+  // Clean, at three rates: one message, the three bursts agreeing, its fields
+  double const rates[] = {8000,16000,24000};
+  for(int r = 0; r < 3; r++){
+    struct gen g = make(rates[r]);
+    message(&g,Header,NULL,3);
+    int const n = decode(&g,m,8);
+    snprintf(what,sizeof what,"%.0f Hz: the header, from three bursts agreeing",rates[r]);
+    check(n == 1 && m[0].kind == SAME_HEADER && strcmp(m[0].text,Header) == 0 && m[0].bursts == 3 && m[0].agreed,what);
+    free(g.x);
+  }
+  {
+    struct gen g = make(8000);
+    message(&g,Header,NULL,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].originator,"WXR") == 0 && strcmp(m[0].event,"TOR") == 0 && m[0].nlocations == 2
+	  && strcmp(m[0].locations[0],"036029") == 0 && strcmp(m[0].locations[1],"036037") == 0
+	  && m[0].purge_minutes == 30 && m[0].issued_day == 340 && m[0].issued_hour == 19 && m[0].issued_minute == 45
+	  && strcmp(m[0].sender,"KBUF/NWS") == 0,
+	  "its fields: originator, event, locations, purge, issued, sender");
+    check(same_event_name("TOR") && strcmp(same_event_name("TOR"),"Tornado Warning") == 0 && same_event_name("ZZZ") == NULL,
+	  "event names");
+    free(g.x);
+  }
+
+  // Noise, and a bit rate 0.3% off (each way)
+  {
+    struct gen g = make(8000);
+    g.noise = 0.25; // (the tones 0.5: about 6 dB above the noise in the whole band)
+    message(&g,Header,NULL,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0,"in noise: the header");
+    free(g.x);
+  }
+  for(int sign = -1; sign <= 1; sign += 2){
+    struct gen g = make(8000);
+    g.baud = SAME_BAUD * (1 + sign * 0.003);
+    message(&g,Header,NULL,3);
+    int const n = decode(&g,m,8);
+    snprintf(what,sizeof what,"a bit rate %s0.3%%: the header",sign > 0 ? "+" : "-");
+    check(n == 1 && strcmp(m[0].text,Header) == 0,what);
+    free(g.x);
+  }
+
+  // One burst damaged: the other two agree
+  {
+    int const bad[] = {120,121,122,130,200,-1};
+    int const *const flips[3] = {NULL,bad,NULL};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0 && m[0].agreed,"one burst damaged: the header (two agreeing)");
+    free(g.x);
+  }
+  // Each burst damaged somewhere else: the majority, character by character
+  {
+    int const b0[] = {41,-1},b1[] = {170,-1},b2[] = {300,-1}; // (characters 5, 21 and 37: a location, the time, the sender)
+    int const *const flips[3] = {b0,b1,b2};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0 && !m[0].agreed,"each burst damaged elsewhere: the header (the majority)");
+    free(g.x);
+  }
+  // One burst alone (the others lost)
+  {
+    struct gen g = make(8000);
+    message(&g,Header,NULL,1);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0 && m[0].bursts == 1,"one burst alone: the header");
+    free(g.x);
+  }
+  // One burst alone and damaged so it doesn't parse: nothing
+  {
+    int const bad[] = {8 * 9 + 1,-1}; // ('T' of TOR made 'V'... still a letter: make a digit a letter)
+    int const bad2[] = {8 * 13 + 6,-1}; // (a location's first digit: '0' to 'p', not a header character)
+    int const *const flips[1] = {bad2};
+    (void)bad;
+    struct gen g = make(8000);
+    message(&g,Header,flips,1);
+    int const n = decode(&g,m,8);
+    check(n == 0,"one burst alone, damaged: nothing taken from it");
+    free(g.x);
+  }
+
+  // The end of message; a header and its end in turn
+  {
+    struct gen g = make(8000);
+    message(&g,"NNNN",NULL,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && m[0].kind == SAME_EOM && m[0].bursts == 3,"the end of message (NNNN)");
+    free(g.x);
+  }
+  {
+    struct gen g = make(8000);
+    message(&g,Header,NULL,3);
+    silence(&g,20); // (the voice message, here silence)
+    message(&g,"NNNN",NULL,3);
+    int const n = decode(&g,m,8);
+    check(n == 2 && m[0].kind == SAME_HEADER && m[1].kind == SAME_EOM,"a header, then its end of message, in turn");
+    free(g.x);
+  }
+
+  // The longest header: 31 locations
+  {
+    char longest[SAME_MAXLEN + 1] = "ZCZC-WXR-SVR-";
+    for(int k = 0; k < 31; k++){
+      char loc[8];
+      snprintf(loc,sizeof loc,"0360%02d%c",k + 1,k == 30 ? '+' : '-');
+      strcat(longest,loc);
+    }
+    strcat(longest,"0100-3402010-KBUF/NWS-");
+    struct gen g = make(8000);
+    message(&g,longest,NULL,3);
+    int const n = decode(&g,m,8);
+    snprintf(what,sizeof what,"the longest header (31 locations, %zu characters)",strlen(longest));
+    check(n == 1 && m[0].nlocations == 31 && strcmp(m[0].text,longest) == 0,what);
+    free(g.x);
+  }
+
+  // Noise alone, a minute: nothing
+  {
+    struct gen g = make(8000);
+    g.noise = 0.5;
+    silence(&g,60);
+    int const n = decode(&g,m,8);
+    check(n == 0,"a minute of noise: nothing");
+    free(g.x);
+  }
+
+  // Malformed headers refused
+  {
+    struct same_message t;
+    char const *const bad[] = {
+      "ZCZC-WXR-TOR-03602-+0030-3401945-KBUF/NWS-",     // a location short
+      "ZCZC-WXR-TOR-036029+0060-3401945-KBUF/NWS-",     // 60 minutes
+      "ZCZC-WXR-TOR-036029+0030-3672345-KBUF/NWS-",     // day 367
+      "ZCZC-WXR-TOR-036029+0030-3401945-KBUF/NW-",      // a sender of 7
+      "ZCZC-WXR-TOR-036029+0030-3401945-KBUF/NWS",      // no final '-'
+      "ZCZC-WXR-TOR+0030-3401945-KBUF/NWS-",            // no location
+      "XCZC-WXR-TOR-036029+0030-3401945-KBUF/NWS-",
+    };
+    bool none = true;
+    for(size_t k = 0; k < sizeof bad / sizeof bad[0]; k++)
+      none &= !same_parse(bad[k],&t);
+    check(none && same_parse(Header,&t),"malformed headers refused, a good one taken");
+  }
+
+  puts(Failures ? "SAME tests FAILED" : "SAME tests passed");
+  return Failures != 0;
+}
