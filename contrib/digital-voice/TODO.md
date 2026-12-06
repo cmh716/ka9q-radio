@@ -71,7 +71,13 @@ for DMR, D-STAR and YSF.
    Grand Forks RWT on Wikimedia Commons, Required_Weekly_Test_NOAA.ogg):
    ZCZC-WXR-RWT-027000-...+0015-1371700-KLT     - and NNNN, all three
    bursts agreeing, at 8, 16 and 22.05 kHz; the header still read with
-   white noise of sd 0.3 against the bursts' rms 0.33. Next: the program
+   white noise of sd 0.3 against the bursts' rms 0.33. A damaged
+   character read as '+' ended a burst early before the vote could mend
+   it (Codex on 239f11ed): now a '+' is the delimiter only where a
+   location can end. Still: a location's '-' damaged into '+' (where one
+   can be) ends that burst's own reading there plus 23 characters; the
+   positions after are then voted from the other two copies alone, which
+   must both be right. Next: the program
    on radiod's weather channels (alerts logged, the message recorded),
    radio-mqtt's same messages, Home Assistant notifying agreed headers for
    chosen counties (Erie 036029). Buffalo's seven transmitters (KEB-98

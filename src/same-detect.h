@@ -186,12 +186,25 @@ static inline enum same_kind same_looks(char const *t){
   return z >= 3 ? SAME_HEADER : nn >= 3 ? SAME_EOM : SAME_NONE;
 }
 
+// Where a header's '+' can be: a location's end, at 19, 26, 33... (after
+// "ZCZC-ORG-EEE-" each location is 6 digits and a delimiter). A '+'
+// anywhere else is a damaged character, not the delimiter
+static inline bool same_plus_at(size_t i){
+  return i >= 19 && (i - 19) % 7 == 0;
+}
+// The first '+' where one can be, within len (its index), or -1
+static inline long same_plus(char const *t,size_t len){
+  for(size_t i = 19; i < len; i += 7)
+    if(t[i] == '+')
+      return (long)i;
+  return -1;
+}
 // A header's end, where the format puts it: 23 characters from its '+'
 // (+TTTT-JJJHHMM-LLLLLLLL-), else its length as read
 static inline size_t same_end(char const *t){
-  char const *plus = strchr(t,'+');
   size_t const len = strlen(t);
-  return plus != NULL && (size_t)(plus - t) + 23 <= len ? (size_t)(plus - t) + 23 : len;
+  long const plus = same_plus(t,len);
+  return plus >= 0 && (size_t)plus + 23 <= len ? (size_t)plus + 23 : len;
 }
 
 // The bursts of one message combined, and queued if they make one:
@@ -329,8 +342,8 @@ static inline void same_bit(struct same_detect *s,int bit,double power){
   if(!done && s->len == 4 && same_looks(s->text) == SAME_EOM)
     done = true;
   if(!done && s->len > 23){
-    char const *plus = memchr(s->text,'+',(size_t)s->len);
-    done = plus != NULL && s->text + s->len - plus == 23;
+    long const plus = same_plus(s->text,(size_t)s->len);
+    done = plus >= 0 && s->len - plus == 23;
   }
   if(done)
     same_end_burst(s);

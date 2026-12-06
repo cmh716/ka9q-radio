@@ -278,6 +278,21 @@ int main(void){
     check(n == 1 && strcmp(m[0].text,Header) == 0,"two of ZCZC damaged in one burst, locations in the others: the header");
     free(g.x);
   }
+  // A location digit damaged into '+' in one burst (not where a '+' can
+  // be), a sender character in each of the others: not taken for the
+  // delimiter, the burst read whole, the header
+  {
+    int const q0[] = {8 * 16 + 0,8 * 16 + 1,8 * 16 + 3,8 * 16 + 4,-1}; // ('0' 0x30 at 16 made '+' 0x2B)
+    int const p1[] = {8 * 44 + 1,-1},p2[] = {8 * 46 + 1,-1};          // (sender characters)
+    int const *const flips[3] = {q0,p1,p2};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(Header[16] == '0' && (('0' ^ 0x01 ^ 0x02 ^ 0x08 ^ 0x10) == '+')
+	  && n == 1 && strcmp(m[0].text,Header) == 0,
+	  "a location digit damaged into '+' in one burst, sender characters in the others: the header");
+    free(g.x);
+  }
   // NNNN with a different character damaged in each burst: the end of message
   {
     int const e0[] = {8 * 0 + 1,-1},e1[] = {8 * 1 + 1,-1},e2[] = {8 * 2 + 1,-1};
