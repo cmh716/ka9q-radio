@@ -115,15 +115,25 @@ static void tone(struct gen *g,double hz,double seconds,double amp){
   for(long k = 0; k < (long)(seconds * g->fs); k++)
     put(g,(float)(amp * sin(2 * M_PI * hz * (double)k / g->fs)));
 }
-// A broadcast for same-test.sh, as a 16-bit mono WAV at 44.1 kHz: a
-// tornado warning for Erie County (header, attention signal, message,
-// NNNN); the same again (a repeat); a severe thunderstorm warning for
-// another county; a flood watch for all of New York with no NNNN (ended by
-// its length, or the file's end)
-static int write_broadcast(char const *path){
+// A broadcast for same-test.sh, as a 16-bit mono WAV at 44.1 kHz, its
+// alerts issued at when (JJJHHMM): a tornado warning for Erie County
+// (header, attention signal, message, NNNN); the same again (a repeat); a
+// severe thunderstorm warning for 31 counties, not Erie, with no NNNN,
+// then 15 s of silence; a weekly test for Erie issued long ago (day 1,
+// 00:00), expired; a flood watch for all of New York with no NNNN (ended
+// by its length)
+static int write_broadcast(char const *path,char const *when){
+  if(strlen(when) != 7 || strspn(when,"0123456789") != 7)
+    return 2;
   struct gen g = make(44100);
   silence(&g,1.0);
-  char const *const tor = "ZCZC-WXR-TOR-036029-036037+0030-3401945-KBUF/NWS-";
+  char tor[128],svr[SAME_MAXLEN + 1],ffa[128];
+  snprintf(tor,sizeof tor,"ZCZC-WXR-TOR-036029-036037+0030-%s-KBUF/NWS-",when);
+  snprintf(ffa,sizeof ffa,"ZCZC-WXR-FFA-036000+0600-%s-KBUF/NWS-",when);
+  int o = snprintf(svr,sizeof svr,"ZCZC-WXR-SVR");
+  for(int k = 0; k < 31; k++)
+    o += snprintf(svr + o,sizeof svr - (size_t)o,"-036%03d",101 + 2 * k);
+  snprintf(svr + o,sizeof svr - (size_t)o,"+0100-%s-KBUF/NWS-",when);
   for(int pass = 0; pass < 2; pass++){
     message(&g,tor,NULL,3);
     tone(&g,1050,8,0.3);
@@ -131,10 +141,13 @@ static int write_broadcast(char const *path){
     message(&g,"NNNN",NULL,3);
     tone(&g,300,3,0.1);
   }
-  message(&g,"ZCZC-WXR-SVR-036063+0100-3401950-KBUF/NWS-",NULL,3);
+  message(&g,svr,NULL,3);
   tone(&g,440,4,0.2);
+  silence(&g,15);
+  message(&g,"ZCZC-WXR-RWT-036029+0015-0010000-KBUF/NWS-",NULL,3);
+  tone(&g,440,2,0.2);
   message(&g,"NNNN",NULL,3);
-  message(&g,"ZCZC-WXR-FFA-036000+0600-3401955-KBUF/NWS-",NULL,3);
+  message(&g,ffa,NULL,3);
   tone(&g,440,50,0.2);
   FILE *fp = fopen(path,"wb");
   if(fp == NULL)
@@ -155,8 +168,8 @@ static int write_broadcast(char const *path){
 }
 
 int main(int argc,char *argv[]){
-  if(argc == 3 && strcmp(argv[1],"-w") == 0)
-    return write_broadcast(argv[2]);
+  if(argc == 4 && strcmp(argv[1],"-w") == 0)
+    return write_broadcast(argv[2],argv[3]);
   struct same_message m[8];
   char what[256];
 

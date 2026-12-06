@@ -25,14 +25,18 @@ two the same.
 .P
 Each alert is written to standard output and, as a line of JSON, to the log
 (alerts.jsonl in the recordings' directory), which radio\-mqtt publishes. It
-is recorded, as 8 kHz Ogg Opus (or WAV, with \-F wav), from a few seconds
-before its header (its bursts) to its end of message (NNNN), or the longest
-a recording may be, or the channel going quiet; named by its time, event and
+is recorded, as 8 kHz Ogg Opus (or WAV, with \-F wav), from 16 seconds
+before its header is decoded (all three bursts of the longest header) to
+its end of message (NNNN), or the longest a recording may be, or the
+channel going quiet; named by its time, event and
 frequency, eg 20261209T160012_RWT_162.550.ogg; the Ogg file's tags the header
-and its fields (SAME, SAME_EVENT, SAME_LOCATIONS...). A header heard again,
-the same text on any channel, while it's still in force is a repeat: logged
-and recorded, marked so, but the command isn't run again (a county covered
-by two transmitters, or a warning rebroadcast, is one alert).
+and its fields (SAME, SAME_EVENT, SAME_LOCATIONS...). An alert is in force
+from its issue time for its purge time (and five minutes' grace, for
+clocks). A header heard again, the same text on any channel, while it's
+still in force is a repeat: logged and recorded, marked so, but the command
+isn't run again (a county covered by two transmitters, or a warning
+rebroadcast, is one alert). A header heard after its time is logged and
+recorded, marked expired, and the command isn't run.
 .P
 The command is run (by /bin/sh) for an alert for one of the \-L locations
 (or every alert, without \-L), twice: as soon as the header is decoded,
@@ -77,8 +81,11 @@ kHz; without the tags).
 .TP
 .B "\-i file, \-\-input file"
 Decode a recording (WAV, 16-bit PCM or 32-bit float, any rate, the first
-channel), not streams: its alerts logged and recorded as from a stream, the
-times when it's decoded.
+channel), not streams: its alerts logged and recorded as from a stream, by
+the recording's own clock (\-q's quiet is its audio's), the times from when
+it's decoded. A recording is of the past: its alerts are taken as in force
+from when they're heard in it, not from their issue time, so none is
+expired. A WAV whose audio is shorter than its header says is an error.
 .TP
 .B "\-f MHz, \-\-frequency MHz"
 With \-i, the frequency the recording is of, for the log and the names.

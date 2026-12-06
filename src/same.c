@@ -58,8 +58,11 @@
 #define SAMPRATE 8000           // the decoder's and the recordings' rate
 #define HOP 160                 // 20 ms
 #define MAX_GROUPS 16
-#define MAX_SESSIONS 32
-#define PREROLL_SECONDS 8       // audio kept, to start a recording before its header
+#define MAX_SESSIONS 16
+// Audio kept, to start a recording before its header: the three bursts
+// of the longest header (each 16 preamble bytes and 268 characters, 4.4 s,
+// a second between) are 14.4 s; with a margin
+#define PREROLL_SECONDS 16
 #define MAX_RECENT 64           // alerts remembered, to tell repeats
 
 int Verbose;
@@ -109,10 +112,12 @@ struct session {
   char path[512];
   uint64_t rec_samples;
   double last_audio;                   // monotonic seconds, the last time it wasn't quiet
+  uint64_t last_audio_at;              // and the audio's sample then (decoding a recording: its clock)
   struct same_message msg;             // its header
   char when[32];                       // when it was heard
   bool tell;                           // the command's, when the recording is done
   bool repeat;
+  bool expired;                        // heard after its purge time
 };
 static struct session Sessions[MAX_SESSIONS];
 
@@ -187,15 +192,20 @@ static bool wanted(struct same_message const *m){
 }
 
 // When it was issued (JJJHHMM, UTC, no year: the year it was heard, or the
-// one before if that day is still to come), ISO 8601
-static void issued(struct same_message const *m,time_t heard,char *out,size_t size){
+// one before if that day is still to come)
+static time_t issued_time(struct same_message const *m,time_t heard){
   struct tm tm;
   gmtime_r(&heard,&tm);
   int year = tm.tm_year + 1900;
   if(m->issued_day > tm.tm_yday + 1 + 1) // (a day's grace: clocks)
     year--;
   struct tm t = {.tm_year = year - 1900,.tm_mon = 0,.tm_mday = m->issued_day,.tm_hour = m->issued_hour,.tm_min = m->issued_minute};
-  time_t const when = timegm(&t); // (mday past the month's end normalized: the day of the year)
+  return timegm(&t); // (mday past the month's end normalized: the day of the year)
+}
+// The same, ISO 8601
+static void issued(struct same_message const *m,time_t heard,char *out,size_t size){
+  time_t const when = issued_time(m,heard);
+  struct tm t;
   gmtime_r(&when,&t);
   strftime(out,size,"%Y-%m-%dT%H:%M:00Z",&t);
 }
@@ -458,8 +468,8 @@ static void log_json(struct session const *sp,char const *type,char const *file,
     json_string(fp,iss);
     fprintf(fp,",\"sender\":");
     json_string(fp,m->sender);
-    fprintf(fp,",\"agreed\":%s,\"bursts\":%d,\"repeat\":%s,\"wanted\":%s",m->agreed ? "true" : "false",m->bursts,
-	    sp->repeat ? "true" : "false",wanted(m) ? "true" : "false");
+    fprintf(fp,",\"agreed\":%s,\"bursts\":%d,\"repeat\":%s,\"expired\":%s,\"wanted\":%s",m->agreed ? "true" : "false",m->bursts,
+	    sp->repeat ? "true" : "false",sp->expired ? "true" : "false",wanted(m) ? "true" : "false");
   }
   if(file != NULL){
     fprintf(fp,",\"file\":");
@@ -506,8 +516,17 @@ static void safe_name(char *out,size_t size,char const *in){
   out[o] = '\0';
 }
 
-// Whether a header was heard already and is still in force: and it's
-// remembered (until its purge time, at least an hour) if not
+// Until when a header is in force: its issue time and its purge time (a
+// few minutes' grace: clocks). A recording decoded (-i) is of the past:
+// from when it's heard in it, as if then issued
+static time_t in_force_until(struct same_message const *m,time_t heard){
+  if(Input != NULL)
+    return heard + m->purge_minutes * 60;
+  return issued_time(m,heard) + m->purge_minutes * 60 + 5 * 60;
+}
+
+// Whether a header was heard already while in force (a repeat); if not,
+// it's remembered until it expires
 static bool repeat(struct same_message const *m,time_t now){
   int oldest = 0;
   for(int i = 0; i < MAX_RECENT; i++){
@@ -516,9 +535,8 @@ static bool repeat(struct same_message const *m,time_t now){
     if(Recent[i].until < Recent[oldest].until)
       oldest = i;
   }
-  int const minutes = m->purge_minutes > 60 ? m->purge_minutes : 60;
   snprintf(Recent[oldest].text,sizeof Recent[oldest].text,"%s",m->text);
-  Recent[oldest].until = now + minutes * 60;
+  Recent[oldest].until = in_force_until(m,now);
   return false;
 }
 
@@ -535,8 +553,9 @@ static void header(struct session *sp,struct same_message const *m){
   char stamp[32];
   strftime(sp->when,sizeof sp->when,"%Y-%m-%d %H:%M:%S",&tm);
   strftime(stamp,sizeof stamp,"%Y%m%dT%H%M%S",&tm);
-  sp->repeat = repeat(m,now);
-  sp->tell = !sp->repeat && wanted(m);
+  sp->expired = now > in_force_until(m,now); // (heard after its time: logged and recorded, nobody told)
+  sp->repeat = !sp->expired && repeat(m,now);
+  sp->tell = !sp->repeat && !sp->expired && wanted(m);
   m = &sp->msg;
   char at[32],locs[256],iss[32];
   where(sp,at,sizeof at,false);
@@ -546,7 +565,7 @@ static void header(struct session *sp,struct same_message const *m){
   printf("%s  %s  %s %s  %s  +%02d%02d  issued %s  %s  [%s, %d burst%s%s]\n",sp->when,at,m->event,
 	 name != NULL ? name : "",locs,m->purge_minutes / 60,m->purge_minutes % 60,iss,m->sender,
 	 m->agreed ? "agreed" : m->bursts > 1 ? "majority" : "one alone",m->bursts,m->bursts == 1 ? "" : "s",
-	 sp->repeat ? ", repeat" : "");
+	 sp->repeat ? ", repeat" : sp->expired ? ", expired" : "");
   fflush(stdout);
   log_json(sp,"alert",NULL,NULL);
   if(sp->tell)
@@ -592,6 +611,7 @@ static void header(struct session *sp,struct same_message const *m){
   }
   sp->rec_samples = 0;
   sp->last_audio = monotonic();
+  sp->last_audio_at = sp->written;
   // From the ring: the header's bursts, as far back as it reaches
   uint64_t const ring = sizeof sp->ring / sizeof sp->ring[0];
   uint64_t const from = sp->written > ring ? sp->written - ring : 0;
@@ -640,10 +660,15 @@ static void audio(struct session *sp,float const *x,int n){
     if(sp->det.qcount > 0)
       messages(sp); // (a header's recording begins with the ring, this sample in it)
   }
-  if(sp->rec != NULL && n > 0 && energy / n > 1e-6)
+  if(sp->rec != NULL && n > 0 && energy / n > 1e-6){
     sp->last_audio = monotonic();
+    sp->last_audio_at = sp->written;
+  }
   if(sp->rec != NULL && (double)sp->rec_samples / SAMPRATE > Max_seconds)
     finish_recording(sp,"the longest");
+  // A recording decoded: quiet by its own clock (streams: by the wall's, in main)
+  if(Input != NULL && sp->rec != NULL && (double)(sp->written - sp->last_audio_at) / SAMPRATE > Quiet_seconds)
+    finish_recording(sp,"the channel quiet");
 }
 
 // The stream has gone quiet (radiod sends nothing while squelched): a
@@ -939,6 +964,7 @@ static int decode_file(char const *path,double freq){
     return EX_DATAERR;
   }
   int format = 0,channels = 0,rate = 0,bits = 0;
+  uint32_t data_len = 0;
   for(;;){
     uint8_t c[8];
     if(fread(c,1,8,fp) != 8){
@@ -960,15 +986,17 @@ static int decode_file(char const *path,double freq){
 	format = le16(f + 24); // (WAVE_FORMAT_EXTENSIBLE: the subformat's)
       if(len & 1)
 	fgetc(fp);
-    } else if(memcmp(c,"data",4) == 0)
+    } else if(memcmp(c,"data",4) == 0){
+      data_len = len;
       break;
+    }
     else {
       for(uint32_t k = 0; k < len + (len & 1); k++)
 	if(fgetc(fp) == EOF)
 	  break;
     }
   }
-  if(!((format == 1 && bits == 16) || (format == 3 && bits == 32)) || channels < 1 || rate < 8000 || rate > 384000){
+  if(!((format == 1 && bits == 16) || (format == 3 && bits == 32)) || channels < 1 || channels > 8 || rate < 8000 || rate > 384000){
     fprintf(stderr,"%s: 16-bit PCM or 32-bit float WAV, 8 kHz or more, please\n",path);
     return EX_DATAERR;
   }
@@ -980,7 +1008,13 @@ static int decode_file(char const *path,double freq){
   float in[4096];
   size_t n;
   sp->quiet = false;
-  while((n = fread(buf,(size_t)frame,sizeof buf / (size_t)frame < 4096 ? sizeof buf / (size_t)frame : 4096,fp)) > 0){
+  // The data chunk's length bounds the audio (chunks after it aren't); 0 or
+  // 0xffffffff, a stream's writer not knowing it, to the file's end
+  bool const to_end = data_len == 0 || data_len == 0xffffffffu;
+  uint64_t left = data_len / (uint32_t)frame;
+  size_t const most = sizeof buf / (size_t)frame < 4096 ? sizeof buf / (size_t)frame : 4096;
+  while((to_end || left > 0) && (n = fread(buf,(size_t)frame,to_end || left > most ? most : (size_t)left,fp)) > 0){
+    left -= to_end ? 0 : n;
     for(size_t i = 0; i < n; i++){
       uint8_t const *p = buf + i * (size_t)frame;
       if(bits == 16)
@@ -994,11 +1028,14 @@ static int decode_file(char const *path,double freq){
     }
     pcm(sp,in,(int)n,rate);
   }
+  bool const truncated = !to_end && left > 0;
+  if(truncated)
+    fprintf(stderr,"%s: the audio ends early (%llu samples short of its length)\n",path,(unsigned long long)left);
   if(fp != stdin)
     fclose(fp);
   quiet(sp); // (what was still being read)
   end_session(sp);
-  return EX_OK;
+  return truncated ? EX_DATAERR : EX_OK;
 }
 
 static volatile sig_atomic_t Stop;
@@ -1027,6 +1064,7 @@ static void usage(void){
 int main(int argc,char *argv[]){
   App_path = argv[0];
   setlocale(LC_ALL,"");
+  setlocale(LC_NUMERIC,"C"); // (the log's numbers are JSON's: a decimal point, whatever the locale)
   double input_freq = 0;
   int c;
   while((c = getopt_long(argc,argv,"d:l:c:L:m:q:F:i:f:vV",Options,NULL)) != -1){
