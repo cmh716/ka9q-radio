@@ -214,6 +214,45 @@ for DMR, D-STAR and YSF.
       following: this decides which grants the decoder can see at all.
 - [ ] NXDN Type-D (no control channel), if a local system uses it.
 
+## Soak: ready for upstream?
+
+Before anything goes to Phil (ka9q/ka9q-radio), each feature should have
+run live, unchanged, for a stretch: **three weeks with no fix** is the bar
+here. Until then the branch keeps its working history; for upstream, each
+ready feature becomes one or a few clean commits on a branch from his
+current main, the review rounds folded in. Small standalone fixes can go
+first. Update a row when its code changes (the clock starts again) or it's
+confirmed live. As of 2026-12-06:
+
+| Feature | Code | Live since | Last changed | Ready |
+|---|---|---|---|---|
+| Decoders: P25 1/2, DMR, YSF, D-STAR, NXDN | contrib/digital-voice | 2026-11-13 | 2026-12-05 (DMR encryption, IMBE clamp) | 12-26 |
+| P25 following (Phase 2 voice), control channel search | src/dv_follow.c | 2026-11-13 | 2026-12-04 (shared follower) | 12-25 |
+| NXDN Type-C following | src/dv_follow.c | 2026-11-24 | 2026-12-04 | 12-25 |
+| DMR Connect Plus following (SaiaNet) | src/dv_follow.c, dmr_rx.cpp | 2026-12-04 | 2026-12-05 | 12-26 |
+| DMR Capacity Plus following | src/dv_follow.c, dmr_capplus.h | 2026-12-04 | 2026-12-04 | 12-25 |
+| Voice lanes (voice-channels) | src/radio.c, dv.c | 2026-11-24 | 2026-12-05 (fixed SSRCs passed over) | 12-26 |
+| `ssrc =` fixed channel names | src/radio.c | 2026-12-05 | 2026-12-05 | 12-26 |
+| avahi publishers spawned, output logged, reaped | src/avahi.c | not yet: installed 12-05 16:04, radiod running since 14:12 (restart it) | 2026-12-05 | 3 weeks after the restart |
+| Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-21 | 2026-11-22 | 12-13 |
+| monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-13 | 2026-11-24 | 12-15 |
+| Talkgroup names; pcmrecord --by-talkgroup, --call-log | src/talkgroup.c, pcmrecord.c | 2026-11-13 | 2026-11-30 | 12-21 |
+| tones (two-tone paging) | src/tones.c, tone-detect | 2026-11-23 | 2026-11-22 | 12-13 |
+| tone-survey: tones, codes, radio IDs, Morse IDs | src/tone-survey.c, unitid/cw/voice-detect.h | 2026-11-24 | 2026-12-05 | 12-26 |
+| tone-survey voice samples (-S) | src/clip.h, tone-survey.c | 2026-12-05 | 2026-12-05 | 12-26 |
+| activity (logging, audit channels) | src/activity.c | 2026-11-24 | 2026-11-30 | 12-21 |
+| Frequency catalog, rr2radiod | contrib/frequency-catalog.py, rr2radiod.py | 2026-11-14 | 2026-11-26 | 12-17 |
+| freqs (review, config, radios, talkers, intermod, rotate) | contrib/freqs | 2026-11-26 | 2026-12-05 | 12-26 |
+| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | 2026-11-24 | 2026-12-05 | 12-26 |
+| radio-mqtt; Home Assistant package | contrib/radio-mqtt, home-assistant/ | 2026-12-03 | 2026-12-05 | 12-26 |
+| rtl433-feed | contrib/rtl433-feed | 2026-11-29 | 2026-12-03 | 12-24 |
+| trunk-map | contrib/trunk-map | 2026-11-30 | 2026-12-04 | 12-25 |
+| fcc-uls | contrib/fcc-uls | 2026-11-29 | 2026-11-29 | 12-20 |
+| iq_file front end (tests) | src/iq_file.c | 2026-11-12 | 2026-11-13 | ready (12-04) |
+
+Not yet live, so not on the clock: following Phase 1 voice grants (recordings
+only), M17 (recordings only), Capacity Plus moving with the rest channel.
+
 ## Done, and confirmed on the air
 
 - [x] Decoders P25 Phase 1/2, DMR, YSF, D-STAR, NXDN48/96, DV_AUTO, heard
