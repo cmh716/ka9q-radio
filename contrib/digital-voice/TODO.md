@@ -128,8 +128,9 @@ for DMR, D-STAR and YSF.
     periodic broadcast (unknown). The LCN-to-frequency plan isn't
     broadcast: worked out from grants and the voice channels' TGs (LCN
     2 424.425, 3 424.625, 5 424.900, 6 424.6625, 7 424.575, 10 424.675;
-    4 still unknown). Following written (dmr-channels, follow = yes on
-    mode = dmr): checked in follow-test, not yet live. Capacity Plus
+    4 still unknown). Following (dmr-channels, follow = yes on mode =
+    dmr): live on Seneca One since 2026-12-03 (followed calls in radiod's
+    journal from its start, 12-03 07:36), and Grand Island since 12-04. Capacity Plus
     (2026-12-02): its channel status (FID 0x10, opcode 0x3E,
     dmr_capplus.h) read: the rest channel (a logical slot), group calls
     as grants, private voice or data; heard from Cleveland Hill (461.350,
@@ -221,34 +222,42 @@ run live, unchanged, for a stretch: **three weeks with no fix** is the bar
 here. Until then the branch keeps its working history; for upstream, each
 ready feature becomes one or a few clean commits on a branch from his
 current main, the review rounds folded in. Small standalone fixes can go
-first. Update a row when its code changes (the clock starts again) or it's
-confirmed live. As of 2026-12-06:
+first.
 
-| Feature | Code | Live since | Last changed | Ready |
-|---|---|---|---|---|
-| Decoders: P25 1/2, DMR, YSF, D-STAR, NXDN | contrib/digital-voice | 2026-11-13 | 2026-12-05 (DMR encryption, IMBE clamp) | 12-26 |
-| P25 following (Phase 2 voice), control channel search | src/dv_follow.c | 2026-11-13 | 2026-12-04 (shared follower) | 12-25 |
-| NXDN Type-C following | src/dv_follow.c | 2026-11-24 | 2026-12-04 | 12-25 |
-| DMR Connect Plus following (SaiaNet) | src/dv_follow.c, dmr_rx.cpp | 2026-12-04 | 2026-12-05 | 12-26 |
-| DMR Capacity Plus following | src/dv_follow.c, dmr_capplus.h | 2026-12-04 | 2026-12-04 | 12-25 |
-| Voice lanes (voice-channels) | src/radio.c, dv.c | 2026-11-24 | 2026-12-05 (fixed SSRCs passed over) | 12-26 |
-| `ssrc =` fixed channel names | src/radio.c | 2026-12-05 | 2026-12-05 | 12-26 |
-| avahi publishers spawned, output logged, reaped | src/avahi.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested only (ssrc-test.sh with avahi, a missing avahi) | 2026-12-05 | needs a receiver using publishers (the default) |
-| Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-21 | 2026-11-22 | 12-13 |
-| monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-13 | 2026-11-24 | 12-15 |
-| Talkgroup names; pcmrecord --by-talkgroup, --call-log | src/talkgroup.c, pcmrecord.c | 2026-11-13 | 2026-11-30 | 12-21 |
-| tones (two-tone paging) | src/tones.c, tone-detect | 2026-11-23 | 2026-11-22 | 12-13 |
-| tone-survey: tones, codes, radio IDs, Morse IDs | src/tone-survey.c, unitid/cw/voice-detect.h | 2026-11-24 | 2026-12-05 | 12-26 |
-| tone-survey voice samples (-S) | src/clip.h, tone-survey.c | 2026-12-05 | 2026-12-05 | 12-26 |
-| activity (logging, audit channels) | src/activity.c | 2026-11-24 | 2026-11-30 | 12-21 |
-| Frequency catalog, rr2radiod | contrib/frequency-catalog.py, rr2radiod.py | 2026-11-14 | 2026-11-26 | 12-17 |
-| freqs (review, config, radios, talkers, intermod, rotate) | contrib/freqs | 2026-11-26 | 2026-12-05 | 12-26 |
-| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | 2026-11-24 | 2026-12-05 | 12-26 |
-| radio-mqtt; Home Assistant package | contrib/radio-mqtt, home-assistant/ | 2026-12-03 | 2026-12-05 | 12-26 |
-| rtl433-feed | contrib/rtl433-feed | 2026-11-29 | 2026-12-03 | 12-24 |
-| trunk-map | contrib/trunk-map | 2026-11-30 | 2026-12-04 | 12-25 |
-| fcc-uls | contrib/fcc-uls | 2026-11-29 | 2026-11-29 | 12-20 |
-| iq_file front end (tests) | src/iq_file.c | 2026-11-12 | 2026-11-13 | ready (12-04) |
+**Live** is when the code as it is now started running here (installed,
+and its program restarted: radiod, tone-survey, radio-mqtt...; freqs and
+the Python tools run from the checkout, so at their next run), not when it
+was committed; **Ready** is three weeks after that. A change to any file in
+**Code** restarts the clock: update the row when it's running. As of
+2026-12-06:
+
+| Feature | Code | Live (this revision) | Ready |
+|---|---|---|---|
+| Decoders: P25 1/2, DMR, YSF, D-STAR, NXDN | contrib/digital-voice | 2026-12-06 02:10 (radiod restarted on the 12-05 16:04 install) | 12-27 |
+| P25 following (Phase 2 voice), control channel search | src/dv_follow.c, dv.c, p25_rx/p25_trunk | 2026-12-06 02:10 | 12-27 |
+| NXDN Type-C following | src/dv_follow.c, dv.c, nxdn_rx.cpp | 2026-12-06 02:10 | 12-27 |
+| DMR Connect Plus following (SaiaNet: Seneca One since 12-03, Grand Island since 12-04) | src/dv_follow.c, dv.c, dmr_rx.cpp | 2026-12-06 02:10 | 12-27 |
+| DMR Capacity Plus following (Cleveland Hill) | src/dv_follow.c, dv.c, dmr_rx.cpp, dmr_capplus.h | 2026-12-06 02:10 | 12-27 |
+| Voice lanes (voice-channels): assignment, preemption | src/radio.c, dv.c, dv_follow.c | 2026-12-06 02:10 | 12-27 |
+| `ssrc =` fixed channel names | src/radio.c, radio_status.c, modes.c | 2026-12-06 02:10 | 12-27 |
+| avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested only (ssrc-test.sh with avahi, a missing avahi) | needs a receiver using publishers (the default) |
+| Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-22 (no change since; radiod restarts since don't reset it) | 12-13 |
+| monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-24 | 12-15 |
+| waterfall (spectrum web page) | src/waterfall.c and its page | 2026-11-30 12:41 (running since, on the 11-24 code) | 12-21 |
+| Talkgroup names; pcmrecord --by-talkgroup, --call-log | src/talkgroup.c, pcmrecord.c | 2026-12-03 02:21 (pcmrecord running since, on the 11-30 code) | 12-24 |
+| tones (two-tone paging) | src/tones.c, tone-detect.c/.h | 2026-11-23 (tones@fire running since 11-30, the same code) | 12-14 |
+| tone-survey: tones, codes, radio IDs, Morse IDs | src/tone-survey.c, unitid/cw/voice-detect.h, dcs.c | 2026-12-05 16:04 | 12-26 |
+| tone-survey voice samples (-S) | src/clip.h, tone-survey.c | 2026-12-05 16:04 | 12-26 |
+| activity (logging, audit channels) | src/activity.c | 2026-11-30 17:30 | 12-21 |
+| Frequency catalog, rr2radiod | contrib/frequency-catalog.py, rr2radiod.py | 2026-11-26 | 12-17 |
+| freqs (review, config, radios, talkers, intermod, rotate) | contrib/freqs | 2026-12-05 (the hourly timer's next run after 15:38) | 12-26 |
+| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | 2026-12-05 (freqs loads it) | 12-26 |
+| radio-mqtt | contrib/radio-mqtt | 2026-12-05 16:04 | 12-26 |
+| Home Assistant package | contrib/home-assistant/ | when the 12-05 16:06 package (4fe1f481) was copied in: to confirm | three weeks after |
+| rtl433-feed | contrib/rtl433-feed | 2026-12-03 | 12-24 |
+| trunk-map | contrib/trunk-map | 2026-12-04 (used for Grand Island, 21:46) | 12-25 |
+| fcc-uls | contrib/fcc-uls | 2026-11-29 | 12-20 |
+| iq_file front end (tests) | src/iq_file.c | 2026-11-13 | ready (12-04) |
 
 Not yet live, so not on the clock: following Phase 1 voice grants (recordings
 only), M17 (recordings only), Capacity Plus moving with the rest channel.
