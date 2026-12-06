@@ -81,9 +81,10 @@ for DMR, D-STAR and YSF.
    2026-12-06): radiod's weather channels decoded, each alert logged
    (alerts.jsonl) and recorded (Ogg, tagged) to its NNNN, repeats marked,
    a command for chosen locations at the header and when recorded; the
-   real recording decoded by it too (same -i). Next: radio-mqtt's same
-   messages (from alerts.jsonl), Home Assistant notifying agreed headers
-   for chosen counties (Erie 036029). Buffalo's seven transmitters (KEB-98
+   real recording decoded by it too (same -i). radio-mqtt publishes
+   alerts.jsonl as ka9q/<host>/same (resumed from a cursor: none lost).
+   Next: Home Assistant notifying agreed, wanted, new alerts for chosen
+   counties (Erie 036029). Buffalo's seven transmitters (KEB-98
    162.550 the strongest here) test Wednesdays about 11 AM: the first
    live check once a VHF receiver is up.
 10. [ ] **Watchlist alerts**: notify, log or record when a talkgroup,

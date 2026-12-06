@@ -576,5 +576,59 @@ while not snd3.q.empty():
 check('talkers' in snd3.lost and rm.read_cursor(cdir / 'drop.cursor') is None,
       "an alert dropped from a full queue: its source's later cursors not kept (a restart sends again from before it)")
 
+# same's alerts.jsonl: each alert, and its recording, a same message as logged
+alert = ('{"type":"alert","time":"2026-12-09 11:00:12","frequency":"162.5500","text":"ZCZC-WXR-RWT-036029+0015-3431600-KBUF/NWS-",'
+         '"event":"RWT","event_name":"Required Weekly Test","locations":["036029"],"agreed":true,"repeat":false,"wanted":true}')
+got = []
+rm.same_line(alert + '\n', lambda k, p: got.append((k, p)))
+rm.same_line('{"type":"other","text":"x"}', lambda k, p: got.append((k, p)))
+rm.same_line('not json', lambda k, p: got.append((k, p)))
+check(len(got) == 1 and got[0][0] == 'same' and got[0][1]['event'] == 'RWT' and got[0][1]['locations'] == ['036029']
+      and got[0][1]['agreed'] is True, f'a same alert: as logged; other lines nothing ({got})')
+
+# ...its log followed as an alert source: resumed from a cursor, none lost
+sdir = Path(tempfile.mkdtemp())
+def follow_alerts_items(path, cursor_file, n, wait=1.0):
+    q = qmod.Queue()
+    threading.Thread(target=rm.follow_alerts, args=(path, 'same', q, cursor_file, 0.05), daemon=True).start()
+    got = []
+    try:
+        for _ in range(n):
+            got.append(q.get(timeout=wait))
+    except qmod.Empty:
+        pass
+    return got, q
+slog, scur = sdir / 'alerts.jsonl', sdir / 'state' / 'same.cursor'
+slog.write_text('{"old":1}\n')
+got, sq = follow_alerts_items(slog, scur, 0, 0)
+_t.sleep(0.3)
+first = rm.read_cursor(scur)
+with open(slog, 'a') as f:
+    f.write('{"a":1}\n')
+_t.sleep(0.3)
+got = [sq.get(timeout=2)]
+check(first is not None and got[0][2] == '{"a":1}\n' and rm.parse_file_cursor(got[0][3])[2] == slog.stat().st_size,
+      f"no cursor yet: from the log's end (kept at once), each line with its cursor ({first}, {got})")
+rm.save_cursor(scur, got[0][3])          # (sent: kept)
+with open(slog, 'a') as f:               # (written while the bridge was down)
+    f.write('{"b":2}\n{"c":3}\n')
+got, _ = follow_alerts_items(slog, scur, 2)
+check([g[2] for g in got] == ['{"b":2}\n', '{"c":3}\n'], f'after a restart: from just after its cursor ({got})')
+st = slog.stat()
+rm.save_cursor(scur, rm.file_cursor((st.st_dev, st.st_ino), st.st_size + 100))
+got, _ = follow_alerts_items(slog, scur, 4)
+check([g[2] for g in got] == ['{"old":1}\n', '{"a":1}\n', '{"b":2}\n', '{"c":3}\n'], f'a cursor past the end (begun again): from the start ({len(got)})')
+rm.save_cursor(scur, rm.file_cursor((st.st_dev, st.st_ino), 5))
+_os.rename(slog, sdir / 'alerts-old.jsonl')
+slog.write_text('{"d":4}\n')            # (another file while the bridge was down)
+got, _ = follow_alerts_items(slog, scur, 1)
+check([g[2] for g in got] == ['{"d":4}\n'], f"a file not the cursor's: from its start ({got})")
+new, ncur = sdir / 'new.jsonl', sdir / 'state' / 'new.cursor'
+nq = qmod.Queue()
+threading.Thread(target=rm.follow_alerts, args=(new, 'same', nq, ncur, 0.05), daemon=True).start()
+_t.sleep(0.3)
+new.write_text('{"e":5}\n')             # (same's first alert: the log begun)
+check(nq.get(timeout=2)[2] == '{"e":5}\n', 'no cursor and no log yet: when it comes, from its start (its first alert not missed)')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

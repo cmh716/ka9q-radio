@@ -19,6 +19,10 @@ publishes, as JSON, under a prefix (ka9q/<host>/ by default):
                number (which of its samples), path
   newtalker    a radio new on a watched trunked talkgroup (freqs-talkers,
                freqs.conf's watch): system, section, talkgroup, name, source
+  same         a weather radio (SAME) alert decoded, and its message
+               recorded (same's alerts.jsonl, --same): type (alert,
+               recorded), event, event_name, locations, agreed, repeat,
+               expired, wanted, issued, purge_minutes, file...
   event        anything else worth knowing: Capacity Plus rest channel and
                private activity, a control channel moving, an LTR repeater
   status       "online" (retained), "offline" when the bridge goes (the
@@ -625,6 +629,81 @@ def follow_file(path, source, q, poll=0.5):
         time.sleep(poll)
 
 
+# --- an alert program's JSON log (same's alerts.jsonl), resumed ---
+
+def file_cursor(ino, offset):
+    return f'{ino[0]} {ino[1]} {offset}'
+
+
+def parse_file_cursor(text):
+    """(dev, ino, offset), or None"""
+    try:
+        dev, ino, offset = (int(x) for x in (text or '').split())
+        return dev, ino, offset
+    except ValueError:
+        return None
+
+
+def follow_alerts(path, source, q, cursor_file, poll=0.5):
+    """A growing JSON log of alerts: its lines, as (source, time, line,
+    cursor), into q. The cursor ("dev ino offset": the file and how far in,
+    past the line) is kept by the main loop once the line's messages are
+    sent, so a restart carries on just after the last one sent. Where it
+    starts: just after the cursor kept, if it's this file (its start if the
+    file is shorter: begun again); a file not the cursor's (rotated while the
+    bridge was down) from its start; with no cursor, the file's end (kept at
+    once), or, if there's no file yet, its start when it comes (it's new:
+    none of it may be missed). Across a rotation while running, as
+    follow_file: the old to its end, the new from its start"""
+    f, ino, started = None, None, False
+    while True:
+        if f is None:
+            try:
+                f = open(path, 'rb')
+            except OSError:
+                started = True   # (no file yet: when it comes, all of it)
+                time.sleep(poll)
+                continue
+            st = os.fstat(f.fileno())
+            ino = (st.st_dev, st.st_ino)
+            cur = parse_file_cursor(read_cursor(cursor_file))
+            if cur is not None and cur[:2] == ino:
+                f.seek(cur[2] if cur[2] <= st.st_size else 0)
+            elif cur is None and not started:
+                f.seek(0, os.SEEK_END)
+                save_cursor(cursor_file, file_cursor(ino, f.tell()))
+            started = True
+        at = f.tell()
+        line = f.readline()
+        if line.endswith(b'\n'):
+            q.put((source, time.time(), line.decode(errors='replace'), file_cursor(ino, f.tell())))
+            continue
+        f.seek(at)
+        try:
+            st = os.stat(path)
+            if (st.st_dev, st.st_ino) != ino or st.st_size < at:
+                new = open(path, 'rb')
+                f.close()
+                f = new
+                st = os.fstat(f.fileno())
+                ino = (st.st_dev, st.st_ino)
+                continue
+        except OSError:
+            pass
+        time.sleep(poll)
+
+
+def same_line(line, emit):
+    """same's alerts.jsonl: an alert decoded, or its message recorded, as it
+    was logged"""
+    try:
+        p = json.loads(line)
+    except ValueError:
+        return
+    if isinstance(p, dict) and p.get('type') in ('alert', 'recorded') and isinstance(p.get('text'), str):
+        emit('same', p)
+
+
 # --- the journal ---
 
 def read_cursor(path):
@@ -719,6 +798,9 @@ def main(argv=None):
                     help="rtl433-feed's JSON log, its readings published in rtl_433's MQTT layout "
                          "(default ~/rtl433.json, waited for if it isn't there yet; '' for none)")
     ap.add_argument('--rtl433-prefix', help='their topics under this (default rtl_433/<host>, as rtl_433 has them)')
+    ap.add_argument('--same', default='~/same/alerts.jsonl',
+                    help="same's JSON log: weather radio alerts (default ~/same/alerts.jsonl, as same.service "
+                         "keeps it, waited for if it isn't there yet; '' for none)")
     ap.add_argument('--print', action='store_true', help='print the messages too')
     a = ap.parse_args(argv)
     host, _, port = a.broker.partition(':')
@@ -750,7 +832,7 @@ def main(argv=None):
     # samples, from tone-survey's journal on their own, and new talkers; the
     # rest is live only)
     state = Path(os.path.expanduser(a.state))
-    cursors = {'samples': state / 'samples.cursor', 'talkers': state / 'talkers.cursor'}
+    cursors = {'samples': state / 'samples.cursor', 'talkers': state / 'talkers.cursor', 'same': state / 'same.cursor'}
     sources = [(['journalctl', '-f', '-n', '0', '-o', 'json', '-u', a.radiod], 'radiod')]
     if a.tone_survey:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.tone_survey], 'tone-survey'))
@@ -765,6 +847,9 @@ def main(argv=None):
         # (whether it's there yet or not: it waits for the file, eg the bridge
         # started before rtl433-feed, or during a rotation)
         threading.Thread(target=follow_file, args=(rtl433, 'rtl433', q), daemon=True).start()
+    if a.same:
+        same_log = Path(os.path.expanduser(a.same))
+        threading.Thread(target=follow_alerts, args=(same_log, 'same', q, cursors['same']), daemon=True).start()
     calls = Calls(emit)
     while True:
         try:
@@ -777,6 +862,8 @@ def main(argv=None):
                     emit_raw(topic, text)
             elif source == 'talkers':
                 talkers_line(msg, t, emit)
+            elif source == 'same':
+                same_line(msg, emit)
             elif source == 'samples':
                 tone_line(msg, t, emit, db)
             elif not TS_SAMPLE.match(msg):  # (samples: their own source's)

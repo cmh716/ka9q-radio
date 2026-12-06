@@ -24,7 +24,8 @@ logged, and given to the command, as 47 CFR 11.33 asks a decoder to require
 two the same.
 .P
 Each alert is written to standard output and, as a line of JSON, to the log
-(alerts.jsonl in the recordings' directory), which radio\-mqtt publishes. It
+(alerts.jsonl in the recordings' directory), which radio\-mqtt publishes
+(its same topic). It
 is recorded, as 8 kHz Ogg Opus (or WAV, with \-F wav), from 16 seconds
 before its header is decoded (all three bursts of the longest header) to
 its end of message (NNNN), or the longest a recording may be, or the
