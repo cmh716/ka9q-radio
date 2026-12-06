@@ -13,10 +13,30 @@
 set -eu
 export LANG=C LC_ALL=C
 dir=$(mktemp -d)
-# (every process this starts has $dir on its command line: those, and only
-# those, stopped at the end, however many there turned out to be)
+# Each radiod runs in a process group of its own (setsid): it and whatever
+# it forks or spawns are that group, stopped and checked as a group, and
+# nothing else is touched
+pgid=
+# (the group's processes still alive: a dead one not yet reaped isn't counted)
+group_left() {
+  [ -n "$pgid" ] || { echo 0; return; }
+  ps -eo pgid=,stat= | awk -v g="$pgid" '$1 == g && $2 !~ /^Z/' | wc -l
+}
+kill_group() {
+  [ -n "$pgid" ] || return 0
+  kill -TERM "-$pgid" 2>/dev/null || true
+  for t in $(seq 1 50); do
+    [ "$(group_left)" = 0 ] && return 0
+    sleep 0.1
+  done
+  kill -KILL "-$pgid" 2>/dev/null || true
+  for t in $(seq 1 50); do
+    [ "$(group_left)" = 0 ] && return 0
+    sleep 0.1
+  done
+}
 cleanup() {
-  pkill -9 -f "$dir/radiod.conf" 2>/dev/null || true
+  kill_group
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -60,48 +80,81 @@ fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
-# radiod started with a PATH; its pid in $pid once its channels are up
+# radiod started with a PATH, in a group of its own: its pid ($pid, the
+# group's too) once all three channels are up, or the test fails
 start() {
-  env -i PATH="$1" LANG=C ./radiod -v "$dir/radiod.conf" > "$dir/log" 2>&1 &
+  setsid env -i PATH="$1" LANG=C ./radiod -v "$dir/radiod.conf" > "$dir/log" 2>&1 &
   pid=$!
+  pgid=$pid
+  started=
   for t in $(seq 1 300); do
-    grep -q 'demodulators started' "$dir/log" && break
+    if grep -q '^3 static demodulators started$' "$dir/log"; then
+      started=yes
+      break
+    fi
     sleep 0.1
   done
+  if [ -z "$started" ]; then
+    echo "FAIL radiod didn't start its three channels in 30 s"
+    cat "$dir/log"
+    echo 'avahi test FAILED'
+    exit 1
+  fi
   sleep 2  # (the publishers run, print and exit meanwhile)
 }
 stop() {
-  kill "$pid" 2>/dev/null || true
+  kill_group
   wait "$pid" 2>/dev/null || true
-  pkill -9 -f "$dir/radiod.conf" 2>/dev/null || true
-  sleep 0.5
+  if [ "$(group_left)" != 0 ]; then
+    bad "radiod's group not stopped: $(group_left) left"
+  fi
+  pgid=
+}
+# Each publisher command radiod logged ("avahi-publish-service --no-fail
+# ..."), and the exact line its stand-in printed for it ("avahi-publish-
+# service: stand-in avahi-publish-service for --no-fail ..."): how many
+# commands of a kind, how many without their line
+commands() { grep -c "^$1 " "$dir/log" || true; }
+unanswered() {
+  n=0
+  grep "^$1 " "$dir/log" > "$dir/cmds" || true
+  while IFS= read -r cmd; do
+    args=${cmd#"$1 "}
+    grep -qxF "$1: stand-in $1 for $args" "$dir/log" || n=$((n + 1))
+  done < "$dir/cmds"
+  echo $n
 }
 
 # 1: publishers that print and exit at once
 start "$dir/bin:/usr/bin:/bin"
-radiods=$(pgrep -fc "radiod -v $dir/radiod.conf" || true)
+radiods=$(pgrep -g "$pgid" -x radiod | wc -l)
 zombies=$(ps --ppid "$pid" -o stat= 2>/dev/null | grep -c Z || true)
-services=$(grep -c '^avahi-publish-service: stand-in avahi-publish-service for ' "$dir/log" || true)
-addresses=$(grep -c '^avahi-publish-address: stand-in avahi-publish-address for ' "$dir/log" || true)
-spliced=$(grep -v '^avahi-publish-[a-z]*: stand-in ' "$dir/log" | grep -c 'stand-in' || true)
+svc=$(commands avahi-publish-service)
+adr=$(commands avahi-publish-address)
+svc_missing=$(unanswered avahi-publish-service)
+adr_missing=$(unanswered avahi-publish-address)
+spliced=$(grep 'stand-in' "$dir/log" | grep -cv '^avahi-publish-\(service\|address\): stand-in avahi-publish-\(service\|address\) for ' || true)
 stop
 [ "$radiods" = 1 ] && ok "publishers that exit at once: one radiod" || bad "publishers that exit at once: $radiods radiods"
 [ "$zombies" = 0 ] && ok "...each reaped: no zombie children" || bad "...$zombies zombie children (publishers not reaped)"
-# (a service for the global status and each section; an address for each group)
-[ "$services" -ge 4 ] && [ "$addresses" -ge 3 ] && ok "...their lines in the log whole, under their names ($services services, $addresses addresses)" \
-  || bad "...their lines not logged under their names ($services services, $addresses addresses)"
+# (a service for the global status and each section, an address for each)
+[ "$svc" -ge 4 ] && [ "$adr" -ge 3 ] && [ "$svc_missing" = 0 ] && [ "$adr_missing" = 0 ] \
+  && ok "...each publisher's line in the log exactly, under its name ($svc services, $adr addresses)" \
+  || bad "...publishers' lines missing or not whole: $svc_missing of $svc services, $adr_missing of $adr addresses"
 [ "$spliced" = 0 ] && ok "...none spliced into radiod's lines" || bad "...$spliced of their lines spliced or unprefixed"
 
 # 2: no publishers on the PATH
 start "$dir/empty"
-radiods=$(pgrep -fc "radiod -v $dir/radiod.conf" || true)
-cant=$(grep -c "can't run avahi-publish-" "$dir/log" || true)
+radiods=$(pgrep -g "$pgid" -x radiod | wc -l)
+svc=$(commands avahi-publish-service)
+adr=$(commands avahi-publish-address)
+cant_svc=$(grep -c "^can't run avahi-publish-service: No such file or directory$" "$dir/log" || true)
+cant_adr=$(grep -c "^can't run avahi-publish-address: No such file or directory$" "$dir/log" || true)
 stop
 [ "$radiods" = 1 ] && ok "no publishers on the PATH: one radiod" || bad "no publishers on the PATH: $radiods radiods (a failed exec back in radiod's start-up)"
-[ "$cant" -ge 7 ] && ok "...\"can't run\" said for each ($cant)" || bad "...\"can't run\" said $cant times"
-
-left=$(pgrep -fc "$dir/radiod.conf" || true)
-[ "$left" = 0 ] || bad "processes left: $left"
+[ "$svc" -ge 4 ] && [ "$cant_svc" = "$svc" ] && [ "$adr" -ge 3 ] && [ "$cant_adr" = "$adr" ] \
+  && ok "...\"can't run\" said for each service ($cant_svc of $svc) and each address ($cant_adr of $adr)" \
+  || bad "...\"can't run\": services $cant_svc of $svc, addresses $cant_adr of $adr"
 if [ $fail -ne 0 ]; then
   echo '--- the last log:'; cat "$dir/log"
   echo 'avahi test FAILED'; exit 1
