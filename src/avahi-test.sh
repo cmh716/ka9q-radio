@@ -17,10 +17,13 @@ dir=$(mktemp -d)
 # it forks or spawns are that group, stopped and checked as a group, and
 # nothing else is touched
 pgid=
-# (the group's processes still alive: a dead one not yet reaped isn't counted)
+# (the group's processes still alive: a dead one not yet reaped isn't
+# counted, but one whose main thread is gone with other threads still
+# running is: a zombie leader with threads, as the old radiod's forked
+# copies were, its command line empty)
 group_left() {
   [ -n "$pgid" ] || { echo 0; return; }
-  ps -eo pgid=,stat= | awk -v g="$pgid" '$1 == g && $2 !~ /^Z/' | wc -l
+  ps -eo pgid=,stat=,nlwp= | awk -v g="$pgid" '$1 == g && ($2 !~ /^Z/ || $3 > 1)' | wc -l
 }
 kill_group() {
   [ -n "$pgid" ] || return 0
