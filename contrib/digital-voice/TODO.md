@@ -240,7 +240,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | DMR Capacity Plus following (Cleveland Hill) | src/dv_follow.c, dv.c, dmr_rx.cpp, dmr_capplus.h | 2026-12-06 02:10 | 12-27 |
 | Voice lanes (voice-channels): assignment, preemption | src/radio.c, dv.c, dv_follow.c | 2026-12-06 02:10 | 12-27 |
 | `ssrc =` fixed channel names | src/radio.c, radio_status.c, modes.c | 2026-12-06 02:10 | 12-27 |
-| avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested only (ssrc-test.sh with avahi, a missing avahi) | needs a receiver using publishers (the default) |
+| avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; manual smoke tests only (a copy of ssrc-test.sh with advertise = yes, 60 starts; a config run with no avahi on the PATH; zombies counted), no checked-in test | needs a receiver using publishers (the default) |
 | Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-22 (no change since; radiod restarts since don't reset it) | 12-13 |
 | monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-24 | 12-15 |
 | waterfall (spectrum web page) | src/waterfall.c and its page | 2026-11-30 12:41 (running since, on the 11-24 code) | 12-21 |
@@ -253,7 +253,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | freqs (review, config, radios, talkers, intermod, rotate) | contrib/freqs | 2026-12-05 (the hourly timer's next run after 15:38) | 12-26 |
 | frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | 2026-12-05 (freqs loads it) | 12-26 |
 | radio-mqtt | contrib/radio-mqtt | 2026-12-05 16:04 | 12-26 |
-| Home Assistant package | contrib/home-assistant/ | when the 12-05 16:06 package (4fe1f481) was copied in: to confirm | three weeks after |
+| Home Assistant package | contrib/home-assistant/ | 2026-12-05 evening (the 16:06 package, 4fe1f481, copied in) | 12-26 |
 | rtl433-feed | contrib/rtl433-feed | 2026-12-03 | 12-24 |
 | trunk-map | contrib/trunk-map | 2026-12-04 (used for Grand Island, 21:46) | 12-25 |
 | fcc-uls | contrib/fcc-uls | 2026-11-29 | 12-20 |
