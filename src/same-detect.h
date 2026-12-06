@@ -186,15 +186,14 @@ static inline enum same_kind same_looks(char const *t){
   return z >= 3 ? SAME_HEADER : nn >= 3 ? SAME_EOM : SAME_NONE;
 }
 
-// Where a header's '+' can be: a location's end, at 19, 26, 33... (after
-// "ZCZC-ORG-EEE-" each location is 6 digits and a delimiter). A '+'
-// anywhere else is a damaged character, not the delimiter
-static inline bool same_plus_at(size_t i){
-  return i >= 19 && (i - 19) % 7 == 0;
-}
+// Where a header's '+' can be: a location's end, at 19, 26, 33... up to
+// the 31st's, 229 (after "ZCZC-ORG-EEE-" each location is 6 digits and a
+// delimiter). A '+' anywhere else is a damaged character, not the delimiter
+#define SAME_PLUS_FIRST 19
+#define SAME_PLUS_LAST (19 + 30 * 7)
 // The first '+' where one can be, within len (its index), or -1
 static inline long same_plus(char const *t,size_t len){
-  for(size_t i = 19; i < len; i += 7)
+  for(size_t i = SAME_PLUS_FIRST; i < len && i <= SAME_PLUS_LAST; i += 7)
     if(t[i] == '+')
       return (long)i;
   return -1;

@@ -349,6 +349,21 @@ int main(void){
     free(g.x);
   }
 
+  // The delimiter only at the 31 places one can be (19, 26... 229)
+  {
+    char t[SAME_MAXLEN + 1];
+    memset(t,'0',sizeof t - 1);
+    t[sizeof t - 1] = '\0';
+    t[236] = '+';                    // (past the 31st location: not one)
+    long const past = same_plus(t,strlen(t));
+    t[229] = '+';
+    long const last = same_plus(t,strlen(t));
+    t[229] = '0';
+    t[230] = '+';                    // (not on a boundary)
+    long const off = same_plus(t,strlen(t));
+    check(past == -1 && last == 229 && off == -1,"the delimiter only where a location can end, up to the 31st");
+  }
+
   // Malformed headers refused
   {
     struct same_message t;
