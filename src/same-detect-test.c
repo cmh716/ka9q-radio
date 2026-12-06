@@ -59,12 +59,13 @@ static void byte(struct gen *g,int c){
 }
 // A burst: the preamble and the text; flip: bits to invert (their index in
 // the text's bits, -1 ends the list)
+static bool High_bit; // (11.31(a)(1): a character's eighth bit either way: set, if this is)
 static void burst(struct gen *g,char const *text,int const *flip){
   for(int k = 0; k < 16; k++)
     byte(g,0xAB);
   size_t const len = strlen(text);
   for(size_t i = 0; i < len; i++){
-    int c = (unsigned char)text[i];
+    int c = (unsigned char)text[i] | (High_bit ? 0x80 : 0);
     for(int f = 0; flip != NULL && flip[f] >= 0; f++)
       if(flip[f] / 8 == (int)i)
 	c ^= 1 << (flip[f] % 8);
@@ -193,6 +194,56 @@ int main(void){
     free(g.x);
   }
 
+  // The eighth bit set in every character: the header (7-bit ASCII)
+  {
+    High_bit = true;
+    struct gen g = make(8000);
+    message(&g,Header,NULL,3);
+    High_bit = false;
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0,"each character's eighth bit set: the header");
+    free(g.x);
+  }
+  // Three different digits at one position: no majority there, nothing
+  {
+    // (Header[15] is a location's third digit, '6'; made '2', '4' and '7')
+    int const d0[] = {8 * 15 + 2,-1};               // '6' 0x36 -> 0x32 '2'
+    int const d1[] = {8 * 15 + 1,-1};               // '6' 0x36 -> 0x34 '4'
+    int const d2[] = {8 * 15 + 0,-1};               // '6' 0x36 -> 0x37 '7'
+    int const *const flips[3] = {d0,d1,d2};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 0,"three different digits at one position: no majority, nothing");
+    free(g.x);
+  }
+  // ZCZC damaged in one burst, a location in each of the others: two good
+  // copies of every position, the header
+  {
+    int const z0[] = {8 * 1 + 0,8 * 1 + 1,-1};       // the first C damaged
+    int const z1[] = {8 * 14 + 0,-1};                // a location digit
+    int const z2[] = {8 * 22 + 1,-1};                // another
+    int const *const flips[3] = {z0,z1,z2};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0,"ZCZC damaged in one burst, locations in the others: the header");
+    free(g.x);
+  }
+  // A run of three characters damaged, somewhere else in each burst: kept
+  // (the burst not ended there), the majority mends them
+  {
+    int const r0[] = {8 * 6 + 7,8 * 7 + 7,8 * 8 + 7,8 * 6 + 6,8 * 7 + 6,8 * 8 + 6,-1};      // made not of a header
+    int const r1[] = {8 * 20 + 7,8 * 21 + 7,8 * 22 + 7,8 * 20 + 6,8 * 21 + 6,8 * 22 + 6,-1};
+    int const r2[] = {8 * 35 + 7,8 * 36 + 7,8 * 37 + 7,8 * 35 + 6,8 * 36 + 6,8 * 37 + 6,-1};
+    int const *const flips[3] = {r0,r1,r2};
+    struct gen g = make(8000);
+    message(&g,Header,flips,3);
+    int const n = decode(&g,m,8);
+    check(n == 1 && strcmp(m[0].text,Header) == 0 && !m[0].agreed,"three characters damaged in a row, elsewhere in each burst: the header");
+    free(g.x);
+  }
+
   // The end of message; a header and its end in turn
   {
     struct gen g = make(8000);
@@ -249,11 +300,21 @@ int main(void){
       "ZCZC-WXR-TOR-036029+0030-3401945-KBUF/NWS",      // no final '-'
       "ZCZC-WXR-TOR+0030-3401945-KBUF/NWS-",            // no location
       "XCZC-WXR-TOR-036029+0030-3401945-KBUF/NWS-",
+      "ZCZC-XYZ-TOR-036029+0030-3401945-KBUF/NWS-",     // no such originator
+      "ZCZC-WXR-TOR-036029+0101-3401945-KBUF/NWS-",     // not a 30-minute step past an hour
+      "ZCZC-WXR-TOR-036029+0010-3401945-KBUF/NWS-",     // not a 15-minute step
+      "ZCZC-WXR-TOR-036029+0000-3401945-KBUF/NWS-",
     };
     bool none = true;
     for(size_t k = 0; k < sizeof bad / sizeof bad[0]; k++)
       none &= !same_parse(bad[k],&t);
     check(none && same_parse(Header,&t),"malformed headers refused, a good one taken");
+    char const *const good[] = {"ZCZC-EAS-RMT-036029+0015-3401945-KBUF/NWS-","ZCZC-CIV-CEM-036029+0045-3401945-KBUF/NWS-",
+                                "ZCZC-PEP-EAN-000000+0130-3401945-KBUF/NWS-","ZCZC-WXR-WSW-036029+1200-3401945-KBUF/NWS-"};
+    bool all = true;
+    for(size_t k = 0; k < sizeof good / sizeof good[0]; k++)
+      all &= same_parse(good[k],&t);
+    check(all,"the four originators, and durations in their steps, taken");
   }
 
   puts(Failures ? "SAME tests FAILED" : "SAME tests passed");

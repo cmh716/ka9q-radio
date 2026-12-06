@@ -65,17 +65,19 @@ struct same_detect {
   long long n;                     // samples in
   double phase;                    // in bits: a bit taken where it wraps
   bool last_sign;
+  double bit_power;                // the tones' power, averaged over the last bits
   // framing
   uint32_t w;                      // the last 32 bits, newest at the top
   int nbits;                       // bits into a character, or -1 (looking for the preamble)
-  char text[SAME_MAXLEN + 1];
+  double ref;                      // the tones' power in the preamble
+  double char_power;               // this character's, so far
+  char text[SAME_MAXLEN + 1];      // the burst's characters, '?' for one damaged
   int len;
   // the bursts of one message
   char burst[SAME_BURSTS][SAME_MAXLEN + 1];
   int nburst;
-  long long last_at;               // sample at which the group's last burst ended
+  enum same_kind group;            // what the group's bursts look like
   long long next_by;               // the next burst of the group due by this sample (its length and a gap)
-  int bad;                         // characters in a row not of a header (two: the burst's end)
   // messages made, waiting to be taken
   struct same_message queue[SAME_QUEUE];
   int qhead,qcount;
@@ -110,9 +112,9 @@ static inline bool same_parse(char const *t,struct same_message *m){
   if(strncmp(t,"ZCZC-",5) != 0)
     return false;
   char const *p = t + 5;
-  for(int k = 0; k < 3; k++)
-    if(!isupper((unsigned char)p[k]))
-      return false;
+  // (the four originators 47 CFR 11.31(d) lists)
+  if(strncmp(p,"EAS",3) != 0 && strncmp(p,"CIV",3) != 0 && strncmp(p,"WXR",3) != 0 && strncmp(p,"PEP",3) != 0)
+    return false;
   memcpy(m->originator,p,3);
   p += 3;
   if(*p++ != '-')
@@ -142,7 +144,8 @@ static inline bool same_parse(char const *t,struct same_message *m){
     if(!isdigit((unsigned char)p[k]))
       return false;
   int const hh = (p[0] - '0') * 10 + (p[1] - '0'),mm = (p[2] - '0') * 10 + (p[3] - '0');
-  if(mm > 59)
+  // (11.31(c): 15-minute steps up to an hour, 30-minute steps beyond)
+  if(hh == 0 ? (mm != 15 && mm != 30 && mm != 45) : (mm != 0 && mm != 30))
     return false;
   m->purge_minutes = 60 * hh + mm;
   p += 4;
@@ -170,112 +173,162 @@ static inline bool same_parse(char const *t,struct same_message *m){
   return true;
 }
 
-// The bursts of one message combined, and queued if they make one
+// What a burst looks like from its first four characters: most of them
+// ZCZC a header, NNNN an end of message (a damaged one still told)
+static inline enum same_kind same_looks(char const *t){
+  int z = 0,nn = 0;
+  for(int k = 0; k < 4 && t[k] != '\0'; k++){
+    z += t[k] == "ZCZC"[k];
+    nn += t[k] == 'N';
+  }
+  return z >= 3 ? SAME_HEADER : nn >= 3 ? SAME_EOM : SAME_NONE;
+}
+
+// A header's end, where the format puts it: 23 characters from its '+'
+// (+TTTT-JJJHHMM-LLLLLLLL-), else its length as read
+static inline size_t same_end(char const *t){
+  char const *plus = strchr(t,'+');
+  size_t const len = strlen(t);
+  return plus != NULL && (size_t)(plus - t) + 23 <= len ? (size_t)(plus - t) + 23 : len;
+}
+
+// The bursts of one message combined, and queued if they make one:
+//  - two the same, whole and well formed: that (agreed);
+//  - else, of three, character by character: two copies the same at every
+//    position (a damaged one, '?', a copy of nothing), the result cut where
+//    the format ends it and well formed;
+//  - else one alone (no other came), whole and well formed.
+// A position without two copies the same: nothing taken
 static inline void same_finish(struct same_detect *s){
   int const n = s->nburst;
+  enum same_kind const group = s->group;
   s->nburst = 0;
+  s->group = SAME_NONE;
   if(n == 0)
     return;
   struct same_message m;
   char best[SAME_MAXLEN + 1] = "";
   bool agreed = false;
-  // two the same (and well formed): that
-  for(int a = 0; a < n && !agreed; a++)
-    for(int b = a + 1; b < n && !agreed; b++)
-      if(strcmp(s->burst[a],s->burst[b]) == 0 && same_parse(s->burst[a],&m)){
-	snprintf(best,sizeof best,"%s",s->burst[a]);
-	agreed = true;
-      }
-  // else three: the majority, character by character (of the same length)
-  if(!agreed && n == 3 && strlen(s->burst[0]) == strlen(s->burst[1]) && strlen(s->burst[1]) == strlen(s->burst[2])){
-    size_t const len = strlen(s->burst[0]);
-    for(size_t k = 0; k < len; k++){
-      char const a = s->burst[0][k],b = s->burst[1][k],c = s->burst[2][k];
-      best[k] = (a == b || a == c) ? a : (b == c ? b : a);
+  if(group == SAME_EOM){
+    // (NNNN: two bursts with it whole, or one alone)
+    int whole = 0;
+    for(int k = 0; k < n; k++)
+      whole += strncmp(s->burst[k],"NNNN",4) == 0;
+    if(whole >= 2 || (n == 1 && whole == 1)){
+      snprintf(best,sizeof best,"NNNN");
+      agreed = whole >= 2;
     }
-    best[len] = '\0';
-    if(!same_parse(best,&m))
-      best[0] = '\0';
+  } else {
+    for(int a = 0; a < n && !agreed; a++)
+      for(int b = a + 1; b < n && !agreed; b++)
+	if(strcmp(s->burst[a],s->burst[b]) == 0 && same_parse(s->burst[a],&m)){
+	  snprintf(best,sizeof best,"%s",s->burst[a]);
+	  agreed = true;
+	}
+    if(!agreed && n >= 2){
+      size_t longest = 0;
+      for(int k = 0; k < n; k++)
+	if(strlen(s->burst[k]) > longest)
+	  longest = strlen(s->burst[k]);
+      for(size_t i = 0; i < longest; i++){
+	char c = '?';
+	for(int a = 0; a < n && c == '?'; a++){
+	  char const ca = i < strlen(s->burst[a]) ? s->burst[a][i] : '?';
+	  if(ca == '?')
+	    continue;
+	  for(int b = a + 1; b < n; b++)
+	    if(i < strlen(s->burst[b]) && s->burst[b][i] == ca){
+	      c = ca;
+	      break;
+	    }
+	}
+	best[i] = c;
+      }
+      best[longest] = '\0';
+      best[same_end(best)] = '\0';
+      if(strchr(best,'?') != NULL || !same_parse(best,&m))
+	best[0] = '\0';
+    }
+    if(best[0] == '\0' && n == 1 && strchr(s->burst[0],'?') == NULL && same_parse(s->burst[0],&m))
+      snprintf(best,sizeof best,"%s",s->burst[0]);
   }
-  // else one alone (no other came), if it's well formed
-  if(best[0] == '\0' && n == 1 && same_parse(s->burst[0],&m))
-    snprintf(best,sizeof best,"%s",s->burst[0]);
   if(best[0] == '\0' || !same_parse(best,&m))
     return;
   m.bursts = n;
   m.agreed = agreed;
-  if(s->qcount < SAME_QUEUE){
+  if(s->qcount < SAME_QUEUE)
     s->queue[(s->qhead + s->qcount++) % SAME_QUEUE] = m;
-  }
 }
 
-// A burst's text read: kept with the others of its message
+// A burst read (from its preamble to its end): kept with the others of its
+// message, if it looks like a header or an end of message
 static inline void same_burst(struct same_detect *s){
   s->text[s->len] = '\0';
-  bool const header = strncmp(s->text,"ZCZC",4) == 0,eom = strncmp(s->text,"NNNN",4) == 0;
-  if(!header && !eom)
+  enum same_kind const kind = same_looks(s->text);
+  if(kind == SAME_NONE)
     return;
-  if(eom)
-    s->text[4] = '\0'; // (NNNN, whatever followed)
-  if(s->nburst > 0 && (s->n > s->next_by || strncmp(s->burst[0],s->text,4) != 0))
+  if(kind == SAME_HEADER)
+    s->text[same_end(s->text)] = '\0';
+  else
+    s->text[4] = '\0';
+  if(s->nburst > 0 && (s->n > s->next_by || kind != s->group))
     same_finish(s); // (another message: the last one's bursts done)
+  s->group = kind;
   snprintf(s->burst[s->nburst++],sizeof s->burst[0],"%s",s->text);
   // The next of the three due within this one's length (preamble and
   // text) and a gap
-  s->last_at = s->n;
   s->next_by = s->n + (long long)(((16.0 + s->len) * 8 / SAME_BAUD + SAME_GAP_S) * s->fs);
   if(s->nburst == SAME_BURSTS)
     same_finish(s);
 }
 
-static inline void same_bit(struct same_detect *s,int bit){
+static inline void same_end_burst(struct same_detect *s){
+  same_burst(s);
+  s->nbits = -1;
+}
+
+// A bit, and the tones' power over it
+static inline void same_bit(struct same_detect *s,int bit,double power){
   s->w = (s->w >> 1) | ((uint32_t)bit << 31);
   if(s->nbits < 0){
     if(s->w == 0xABABABABu){ // (four preamble bytes in a row: characters from here)
       s->nbits = 0;
       s->len = 0;
-      s->bad = 0;
+      s->ref = s->bit_power; // (the preamble's power: the signal's)
+      s->char_power = 0;
     }
     return;
   }
+  s->char_power += power;
   if(++s->nbits < 8)
     return;
   s->nbits = 0;
-  int const c = (int)(s->w >> 24);
-  if(c == 0xAB && s->len == 0)
+  double const cp = s->char_power / 8;
+  s->char_power = 0;
+  int const byte = (int)(s->w >> 24);
+  if(byte == 0xAB && s->len == 0)
     return; // (the rest of the preamble)
-  // A character not of a header: a damaged one kept as '?' (so the burst
-  // keeps its length, for the majority to mend); two in a row, the end
-  if(!same_char_ok(c)){
-    if(++s->bad >= 2 || s->len >= SAME_MAXLEN){
-      s->len = s->len > 0 && s->text[s->len - 1] == '?' ? s->len - 1 : s->len;
-      same_burst(s);
-      s->nbits = -1;
-      s->bad = 0;
-      return;
-    }
-    s->text[s->len++] = '?';
+  // The signal gone (the tones' power well below the preamble's): the
+  // burst's end; whatever was read stands, for the vote
+  if(cp < 0.2 * s->ref){
+    same_end_burst(s);
     return;
   }
-  s->bad = 0;
-  if(s->len >= SAME_MAXLEN){
-    same_burst(s);
-    s->nbits = -1;
-    return;
-  }
-  s->text[s->len++] = (char)c;
-  // Its end, where the format puts it: NNNN's fourth character, or a
-  // header's 23rd after its '+' (+TTTT-JJJHHMM-LLLLLLLL-), not whatever
-  // noise follows
-  bool done = s->len == 4 && strncmp(s->text,"NNNN",4) == 0;
+  // 11.31(a)(1): seven-bit ASCII, its eighth bit either way; a character
+  // not of a header kept as '?' (damaged: the vote may mend it)
+  int const c = byte & 0x7f;
+  s->text[s->len++] = same_char_ok(c) ? (char)c : '?';
+  // Its end where the format puts it: NNNN's fourth character, or a
+  // header's 23rd after its '+'; or the longest a header can be
+  bool done = s->len >= SAME_MAXLEN;
+  if(!done && s->len == 4 && same_looks(s->text) == SAME_EOM)
+    done = true;
   if(!done && s->len > 23){
     char const *plus = memchr(s->text,'+',(size_t)s->len);
     done = plus != NULL && s->text + s->len - plus == 23;
   }
-  if(done){
-    same_burst(s);
-    s->nbits = -1;
-  }
+  if(done)
+    same_end_burst(s);
 }
 
 static inline void same_sample(struct same_detect *s,float x){
@@ -300,19 +353,21 @@ static inline void same_sample(struct same_detect *s,float x){
       s->mI += s->mi[k]; s->mQ += s->mq[k]; s->sI += s->si[k]; s->sQ += s->sq[k];
     }
   }
-  double const d = (s->mI * s->mI + s->mQ * s->mQ) - (s->sI * s->sI + s->sQ * s->sQ);
-  bool const sign = d > 0;
+  double const pm = s->mI * s->mI + s->mQ * s->mQ,ps = s->sI * s->sI + s->sQ * s->sQ;
+  bool const sign = pm > ps;
   // A change of bit: the window half over each, so the bit clock should be
   // half way; nudged towards it
   if(sign != s->last_sign){
-    double err = s->phase - 0.5;
+    double const err = s->phase - 0.5;
     s->phase -= 0.3 * err;
   }
   s->last_sign = sign;
   s->phase += s->step;
   if(s->phase >= 1){
     s->phase -= 1;
-    same_bit(s,sign);
+    double const power = pm > ps ? pm : ps;
+    s->bit_power += (power - s->bit_power) / 16;
+    same_bit(s,sign,power);
   }
   // A group's next burst overdue: done with what came
   if(s->nburst > 0 && s->n > s->next_by)
