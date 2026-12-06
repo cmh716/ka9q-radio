@@ -243,7 +243,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested by src/avahi-test.sh (stand-in publishers on the PATH: lines logged whole and named, no zombies; none on the PATH: one radiod), which the code before fails (39 radiods, 10 zombies) | needs a receiver using publishers (the default) |
 | Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-22 (no change since; radiod restarts since don't reset it) | 12-13 |
 | monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-24 | 12-15 |
-| waterfall (spectrum web page) | src/waterfall.c and its page | 2026-11-30 12:41 (running since, on the 11-24 code) | 12-21 |
+| waterfall (spectrum web page) | src/waterfall.c and its page; radiod's spectrum replies (src/spectrum.c, radio_status.c) | 2026-12-06 02:10 (radio_status.c changed 12-05; the waterfall itself running since 11-30 on its 11-24 code) | 12-27 |
 | Talkgroup names; pcmrecord --by-talkgroup, --call-log | src/talkgroup.c, pcmrecord.c | 2026-12-03 02:21 (pcmrecord running since, on the 11-30 code) | 12-24 |
 | tones (two-tone paging) | src/tones.c, tone-detect.c/.h | 2026-11-23 (tones@fire running since 11-30, the same code) | 12-14 |
 | tone-survey: tones, codes, radio IDs, Morse IDs | src/tone-survey.c, unitid/cw/voice-detect.h, dcs.c | 2026-12-05 16:04 | 12-26 |
@@ -251,7 +251,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | activity (logging, audit channels) | src/activity.c | 2026-11-30 17:30 | 12-21 |
 | Frequency catalog, rr2radiod | contrib/frequency-catalog.py, rr2radiod.py | 2026-11-26 | 12-17 |
 | freqs (review, config, radios, talkers, intermod, rotate) | contrib/freqs | 2026-12-05 (the hourly timer's next run after 15:38) | 12-26 |
-| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | 2026-12-05 (freqs loads it) | 12-26 |
+| frequency-survey (unknowns, intermod) | contrib/frequency-survey.py | to confirm: a freqs review or freqs intermod run since 12-05 01:23 (the hourly update only imports it; the two intermod runs on 12-05 didn't finish) | three weeks after |
 | radio-mqtt | contrib/radio-mqtt | 2026-12-05 16:04 | 12-26 |
 | Home Assistant package | contrib/home-assistant/ | 2026-12-05 evening (the 16:06 package, 4fe1f481, copied in) | 12-26 |
 | rtl433-feed | contrib/rtl433-feed | 2026-12-03 | 12-24 |
