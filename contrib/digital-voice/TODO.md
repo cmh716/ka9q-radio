@@ -115,15 +115,19 @@ for DMR, D-STAR and YSF.
     Gain test running from 2026-12-04 16:48 UTC (lna_gain 1, vga_gain 10,
     AGC off; baseline 73 products in 6.9 days): `freqs intermod --since
     '2026-12-04 16:48:51Z'` after a few days. Result (2026-12-06, 1.4
-    days): unchanged, 15 products of 451.9875 (10.7 a day; the baseline
-    10.6), 435.31875 still -103 dBFS. The LNA cut 16 dB with the total
-    gain about the same (lna 2 vga 3, ~22 dB, to lna 1 vga 10, ~20 dB):
-    so not made in the LNA or mixer; the A/D converter or outside the
-    receiver (the antenna system, or radiated from the transmitter
-    sites). Next: vga_gain 5 (10 dB less) for a day, comparing each
-    product to 451.9875's own level: down ~20 dB more, the A/D (less
-    gain or a notch helps); down the same 10 dB, from outside (no notch
-    here helps; the triage marking them is the treatment).
+    days): no visible change, 15 products of 451.9875 (10.7 a day; the
+    baseline 10.6), 435.31875 still -103 dBFS. The new settings didn't
+    help; they don't say where the products form: two settings changed
+    at once (the LNA setting down 16 dB, the VGA up 14), a setting isn't
+    a measured level at the stage making them, and the LNA's state may
+    change its linearity too (Codex on 86f23b38). Next: the LNA fixed,
+    the VGA alternated (10, then 5, over comparable stretches), each
+    product's level against both its parents'. Down ~20 dB relative to
+    the parents with the VGA 10 dB lower: made after the VGA (the later
+    analog stages or the A/D), where less gain or a notch would help.
+    Down with the parents: there before the VGA, which still includes
+    the LNA and mixer as well as outside the receiver: then another test
+    (the LNA setting alone, its level measured) to tell those apart.
 20. [ ] **70 cm weak signal**: FT8/CW/beacons in 432 MHz in the skimmer
     (ubersdr_skimmer), or ka9q-radio's own jt-decoded: compare first.
 21. [ ] **DMR trunking**: follow Capacity Plus and Connect Plus. The biggest gap; a project on the scale
@@ -250,7 +254,7 @@ was committed; **Ready** is three weeks after that. A change to any file in
 | avahi publishers spawned, output logged, reaped | src/avahi.c, misc.c (Spawn_mutex), sig_gen.c | not here: this receiver advertises statically (`static = yes`), so the publishers never run; tested by src/avahi-test.sh (stand-in publishers on the PATH: lines logged whole and named, no zombies; none on the PATH: one radiod), which the code before fails (39 radiods, 10 zombies) | needs a receiver using publishers (the default) |
 | Fobos overrange counting, AGC, stall exit | src/fobos.c | 2026-11-22 (no change since; radiod restarts since don't reset it) | 12-13 |
 | monitor (Call, Last, tones, positions) | src/monitor*.c | 2026-11-24 | 12-15 |
-| waterfall (spectrum web page) | src/waterfall.c and its page; radiod's spectrum replies (src/spectrum.c, radio_status.c) | 2026-12-06 02:10 (radio_status.c changed 12-05; the waterfall itself running since 11-30 on its 11-24 code) | 12-27 |
+| waterfall (spectrum web page) | src/waterfall.c and its page; radiod's spectrum replies and retune guard (src/spectrum.c, radio_status.c, radio.c) | 2026-12-06 02:10 (radio_status.c changed 12-05; the waterfall itself running since 11-30 on its 11-24 code) | 12-27 |
 | Talkgroup names; pcmrecord --by-talkgroup, --call-log | src/talkgroup.c, pcmrecord.c | 2026-12-03 02:21 (pcmrecord running since, on the 11-30 code) | 12-24 |
 | tones (two-tone paging) | src/tones.c, tone-detect.c/.h | 2026-11-23 (tones@fire running since 11-30, the same code) | 12-14 |
 | tone-survey: tones, codes, radio IDs, Morse IDs | src/tone-survey.c, unitid/cw/voice-detect.h, dcs.c | 2026-12-05 16:04 | 12-26 |
