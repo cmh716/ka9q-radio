@@ -40,8 +40,10 @@ The three alerts, `sample`, `newtalker` and `same`, aren't skipped while
 the bridge is down: it keeps where it got to in their journals, and in
 same's log (`--state`, `~/.local/state/radio-mqtt/`), moving it on only once
 the alerts before it have been sent, and carries on from there when it
-starts (same's log moved aside meanwhile, in the same directory: the rest
-of it first). The alerts go at QoS 1: sent means the broker has
+starts. same's log rotated meanwhile (moved aside in the same directory,
+as logrotate does: `alerts.jsonl.1`, `alerts.jsonl-20261206`; compressed
+ones aren't read): the rest of the file it was reading, then any rotated
+since, oldest first, then the new one. The alerts go at QoS 1: sent means the broker has
 acknowledged it (a PUBACK within 10 s; without one the connection is made
 again and the alert sent again, so one can come twice, never be lost on
 the way). The rest go at QoS 0. The
@@ -53,8 +55,10 @@ For a weather alert worth waking someone for, act on a `same` message with
 `type` alert, `wanted`, `agreed` (47 CFR 11.33 asks a decoder for two bursts
 the same), and neither `repeat` nor `expired`; its `recorded` message, a
 couple of minutes later, has the recording's `file`. `expired` is set again
-when the bridge sends it, from `until`: an alert sent late, after the bridge
-was down, isn't taken for a current one.
+just before each attempt to send it, from `until` (or, for a line logged
+before same wrote `until`, its `issued` and `purge_minutes`): an alert sent
+late, the bridge or the broker down meanwhile, isn't taken for a current
+one.
 
 To watch them (with mosquitto's clients):
 

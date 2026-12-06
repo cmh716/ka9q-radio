@@ -50,6 +50,7 @@ MQTT_PASSWORD (as rtl_433_mqtt_hass.py takes them).
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import datetime
 import json
 import os
 import queue
@@ -323,9 +324,11 @@ class Sender:
                 except queue.Empty:
                     pass
 
-    def put(self, topic, payload, source=None):
-        """A message; source: the alert source it came from (its checkpoints wait for it)"""
-        self._put(('msg', topic, payload, source))
+    def put(self, topic, payload, source=None, prepare=None):
+        """A message; source: the alert source it came from (its checkpoints
+        wait for it); prepare: the payload made afresh before each attempt
+        to send it (it may have waited)"""
+        self._put(('msg', topic, payload, source, prepare))
 
     def mark(self, source, path, cursor):
         """An alert source's journal cursor, kept once every message before it is sent"""
@@ -372,7 +375,8 @@ class Sender:
             if head[0] == 'mark':
                 self.checkpoint(head)  # (everything before it sent)
                 head = None
-            elif self.mqtt.publish(head[1], head[2], qos=1 if head[3] is not None else 0):
+            elif self.mqtt.publish(head[1], head[4](head[2]) if head[4] else head[2],
+                                   qos=1 if head[3] is not None else 0):
                 head = None  # (an alert at QoS 1: the broker has it)
             else:
                 self.failed()
@@ -723,6 +727,35 @@ def find_inode(directory, ino):
     return None
 
 
+COMPRESSED = ('.gz', '.xz', '.bz2', '.zst', '.lz4', '.Z')
+
+
+def rotated_after(path, after, skip):
+    """Files moved aside from the log since after (the cursor's file, read
+    first), oldest first: in the same directory, named as rotations name
+    them (the log's name, then more: alerts.jsonl.1, alerts.jsonl-20261206;
+    not compressed), last written after it, and not one of skip (inodes)"""
+    path = Path(path)
+    try:
+        t0 = os.stat(after).st_mtime
+    except OSError:
+        return []
+    found = []
+    try:
+        for entry in os.scandir(path.parent):
+            if not entry.name.startswith(path.name) or entry.name == path.name or entry.name.endswith(COMPRESSED):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if entry.is_file(follow_symlinks=False) and (st.st_dev, st.st_ino) not in skip and st.st_mtime >= t0:
+                found.append((st.st_mtime, entry.path))
+    except OSError:
+        pass
+    return [p for _, p in sorted(found)]
+
+
 def follow_alerts(path, source, q, cursor_file, poll=0.5):
     """A growing JSON log of alerts: its lines, as (source, time, line,
     cursor), into q. The cursor ("dev ino offset": the file and how far in,
@@ -736,7 +769,7 @@ def follow_alerts(path, source, q, cursor_file, poll=0.5):
     it may be missed); either kept at once. Across a rotation while running,
     as follow_file: the old to its end, the new from its start"""
     f, ino, started = None, None, False
-    old = None  # (the rotated file left to finish first: its handle and inode)
+    old = []  # (rotated files left to finish first, in order: their handles and inodes)
     while True:
         if f is None:
             try:
@@ -758,25 +791,33 @@ def follow_alerts(path, source, q, cursor_file, poll=0.5):
                         ost = os.fstat(of.fileno())
                         if (ost.st_dev, ost.st_ino) == cur[:2] and cur[2] <= ost.st_size:
                             of.seek(cur[2])
-                            old = (of, cur[:2])
+                            old.append((of, cur[:2]))
                         else:
                             of.close()
                     except OSError:
                         pass
+                    # (rotated more than once meanwhile: those between, whole, in order)
+                    for between in rotated_after(path, moved, {cur[:2], ino}):
+                        try:
+                            bf = open(between, 'rb')
+                            bst = os.fstat(bf.fileno())
+                            old.append((bf, (bst.st_dev, bst.st_ino)))
+                        except OSError:
+                            pass
             elif not started:
                 f.seek(0, os.SEEK_END)
                 save_cursor(cursor_file, file_cursor(ino, f.tell()))
             else:
                 save_cursor(cursor_file, file_cursor(ino, 0))  # (a restart before its first line is sent: from its start)
             started = True
-        if old is not None:
-            of, oino = old
+        if old:
+            of, oino = old[0]
             line = of.readline()
             if line.endswith(b'\n'):
                 q.put((source, time.time(), line.decode(errors='replace'), file_cursor(oino, of.tell())))
                 continue
             of.close()   # (its end, or a half line it'll never finish: done with it)
-            old = None
+            old.pop(0)
             continue
         at = f.tell()
         line = f.readline()
@@ -798,18 +839,46 @@ def follow_alerts(path, source, q, cursor_file, poll=0.5):
         time.sleep(poll)
 
 
+def same_until(p):
+    """When a same alert stops being in force (Unix seconds): its until; for
+    a line logged before same wrote until, its issue time, purge time and
+    same's five minutes' grace; None if neither can be had"""
+    until = p.get('until')
+    if isinstance(until, (int, float)) and not isinstance(until, bool):
+        return until
+    try:
+        issued = datetime.datetime.strptime(p['issued'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+        return issued.timestamp() + int(p['purge_minutes']) * 60 + 300
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def same_fresh(text, now=None):
+    """A same message's payload as of now (just before each attempt to send
+    it: it may have waited, the broker away): expired if past its time"""
+    try:
+        p = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(p, dict):
+        return text
+    until = same_until(p)
+    if until is not None and (now or time.time()) > until and p.get('expired') is not True:
+        p['expired'] = True
+        return json.dumps(p, separators=(',', ':'))
+    return text
+
+
 def same_line(line, emit, now=None):
     """same's alerts.jsonl: an alert decoded, or its message recorded, as it
-    was logged"""
+    was logged (expired as of now: see same_fresh, again when it's sent)"""
     try:
         p = json.loads(line)
     except ValueError:
         return
     if isinstance(p, dict) and p.get('type') in ('alert', 'recorded') and isinstance(p.get('text'), str):
-        # (expired as of now: a line sent late, after the bridge was down,
-        # mustn't pass for a current alert; until is when it stops being in force)
-        until = p.get('until')
-        if isinstance(until, (int, float)) and not isinstance(until, bool) and (now or time.time()) > until:
+        until = same_until(p)
+        if until is not None and (now or time.time()) > until:
             p['expired'] = True
         emit('same', p)
 
@@ -928,7 +997,7 @@ def main(argv=None):
         text = json.dumps(payload, separators=(',', ':'))
         if a.print:
             print(f'{prefix}/{kind} {text}', flush=True)
-        sender.put(f'{prefix}/{kind}', text, alert_source[0])
+        sender.put(f'{prefix}/{kind}', text, alert_source[0], same_fresh if kind == 'same' else None)
 
     def emit_raw(topic, text):
         if a.print:

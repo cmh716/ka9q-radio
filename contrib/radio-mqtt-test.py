@@ -723,5 +723,52 @@ sends = [x[0] for x in qos_seen if x[4] == 'alert C']
 check(sends[:1] == [False] and True in sends and rm.read_cursor(sdir2 / 'same.cursor') == 'q1' and not seen_unacked_cursor,
       f'the sender: an alert not acknowledged sent again, its cursor kept only after the PUBACK ({sends})')
 
+# An alert that waits in the sender (the broker away) past its time: expired when it's finally sent
+fm4 = FakeMqtt()
+fm4.ok = False
+snd4 = rm.Sender(fm4)
+p4 = '{"type":"alert","text":"ZCZC","expired":false,"until":%d}' % int(_t.time() + 1)
+got = []
+rm.same_line(p4, lambda k, p: got.append(p))
+check(got and got[0]['expired'] is False, 'an alert still in force when read: not expired')
+snd4.put('ka9q/t/same', p4, 'same', rm.same_fresh)
+_t.sleep(2.5)                     # (past its until, the broker away)
+fm4.ok = True
+for _ in range(100):
+    if fm4.sent:
+        break
+    _t.sleep(0.05)
+import json as _json
+check(fm4.sent and _json.loads(fm4.sent[0])['expired'] is True, f'...sent after its time (it waited): expired then ({fm4.sent})')
+# A line logged before same wrote until: its time from issued and purge_minutes
+old_line = '{"type":"alert","text":"ZCZC","expired":false,"issued":"2026-01-01T00:00:00Z","purge_minutes":15}'
+got = []
+rm.same_line(old_line, lambda k, p: got.append(p))
+check(rm.same_until(_json.loads(old_line)) == 1767225600 + 15 * 60 + 300 and got and got[0]['expired'] is True,
+      f'no until (an older line): from issued, purge and the grace; expired ({got})')
+check(_json.loads(rm.same_fresh(old_line))['expired'] is True and rm.same_fresh('not json') == 'not json',
+      '...and when sent')
+
+# Rotated twice while the bridge was down (alerts.jsonl -> .1 -> .2): the cursor's file's rest, the one between, then the new
+rdir = Path(tempfile.mkdtemp())
+rlog, rcur = rdir / 'alerts.jsonl', rdir / 'state' / 'r.cursor'
+rlog.write_text('{"l1":1}\n')
+rst = rlog.stat()
+rm.save_cursor(rcur, rm.file_cursor((rst.st_dev, rst.st_ino), rst.st_size))
+with open(rlog, 'a') as f:
+    f.write('{"l2":2}\n')        # (unread)
+_os.utime(rlog, (1000, 1000))
+_os.rename(rlog, rdir / 'alerts.jsonl.1')
+rlog.write_text('{"l3":3}\n')
+_os.utime(rlog, (2000, 2000))
+_os.rename(rdir / 'alerts.jsonl.1', rdir / 'alerts.jsonl.2')
+_os.rename(rlog, rdir / 'alerts.jsonl.1')
+(rdir / 'alerts.jsonl.3.gz').write_bytes(b'\x1f\x8b compressed')
+(rdir / 'other.jsonl').write_text('{"x":0}\n')
+rlog.write_text('{"l4":4}\n')
+got, _ = follow_alerts_items(rlog, rcur, 4)
+check([g[2] for g in got] == ['{"l2":2}\n', '{"l3":3}\n', '{"l4":4}\n'],
+      f"rotated twice while down: the cursor's file's rest, the one between, then the new (not the compressed or another log) ({got})")
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
