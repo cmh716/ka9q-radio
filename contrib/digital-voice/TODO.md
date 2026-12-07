@@ -381,7 +381,15 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  (none: the batch of 2026-12-07 cleared the list)
+  - src/aprs-test.sh (Codex on fb56f3a6): the low-audio skip comes before
+    the duplicate check, so a run with duplicates and under 80% of its
+    audio is skipped; and the dropout skip allows packets that weren't
+    sent if one that was is missing from a burst with a dropout. Fix:
+    duplicates and unexpected packets fail before any skip.
+  - contrib/radio-mqtt (Codex on a03e073f): live messages queued during
+    an outage (up to 1000) are sent late when the broker returns (now
+    documented). If wanted: expire live messages older than a minute or
+    so in the sender, before sending.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
