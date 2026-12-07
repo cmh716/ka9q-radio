@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # rtl433-feed: rtl_433's device decoders (contrib/rtl433.md) (weather stations, tire pressure,
 # remotes, meters...) on a radiod IQ channel, so no RTL-SDR is needed.
 #
@@ -20,15 +20,51 @@
 # time in UTC; rtl_433's own options can be added in RTL433_OPTIONS (eg
 # "-R 40 -R 41" for only those decoders; not "-F mqtt": rtl_433's MQTT
 # doesn't work reading from stdin, so radio-mqtt publishes this file's readings).
+#
+# Both run as children of this script, which exits as soon as either one
+# does, stopping the other (as contrib/aprs-pipe): a pipe alone can outlive
+# rtl_433 (gone before any samples came, pcmrecord never writes, so never
+# gets SIGPIPE), leaving a service that looks active and does nothing.
+# Under systemd, the exit restarts the pair. PCMRECORD and RTL433, if set,
+# are the programs to run (a test's).
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 group=${1:-ism433.local}
 rate=${2:-250000}
 centre=${3:-433.92M}
 here=$(cd "$(dirname "$0")" && pwd)
-pcmrecord=$(command -v pcmrecord || echo "$here/../src/pcmrecord")
-command -v rtl_433 > /dev/null || { echo "rtl_433 isn't installed: sudo apt install rtl-433" >&2; exit 69; }
+pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
+rtl433=${RTL433:-rtl_433}
+command -v "$rtl433" > /dev/null || { echo "rtl_433 isn't installed: sudo apt install rtl-433" >&2; exit 69; }
+set +e
+fifo=$(mktemp -d)/samples
+mkfifo "$fifo"
+"$pcmrecord" --stdout --raw "$group" > "$fifo" &
+p1=$!
 # (rtl_433 takes the rate and centre only to label and time what it decodes)
-exec "$pcmrecord" --stdout --raw "$group" \
-  | exec rtl_433 -r cs16:- -s "$rate" -f "$centre" -M time:utc -M level \
-      -F "json:${RTL433_JSON:-$HOME/rtl433.json}" -F log ${RTL433_OPTIONS:-}
+"$rtl433" -r cs16:- -s "$rate" -f "$centre" -M time:utc -M level \
+  -F "json:${RTL433_JSON:-$HOME/rtl433.json}" -F log ${RTL433_OPTIONS:-} < "$fifo" &
+p2=$!
+# The children still running (bash keeps its jobs' states as they end)
+running() { jobs -rp | wc -l; }
+# Both stopped: SIGTERM, 5 s, then SIGKILL; then reaped
+stop() {
+  kill -TERM "$p1" "$p2" 2>/dev/null
+  for t in $(seq 1 50); do
+    [ "$(running)" = 0 ] && break
+    sleep 0.1
+  done
+  kill -KILL "$p1" "$p2" 2>/dev/null
+  wait "$p1" "$p2" 2>/dev/null
+  rm -rf "$(dirname "$fifo")"
+}
+trap 'stop; exit 143' TERM INT
+# Until either ends (polled: wait -n can miss one that ended before it)
+while [ "$(running)" = 2 ]; do
+  sleep 0.5
+done
+which=pcmrecord
+jobs -rp | grep -qx "$p1" && which=rtl_433   # (pcmrecord still running: rtl_433 ended)
+echo "rtl433-feed: $which exited: stopping the other" >&2
+stop
+exit 1

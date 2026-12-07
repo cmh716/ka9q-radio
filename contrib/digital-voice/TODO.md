@@ -381,12 +381,7 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - contrib/rtl433-feed (Codex on 93568e9e, the same gap found in
-    aprs.service's first pipe): pcmrecord | rtl_433 in a shell, so rtl_433
-    gone before any audio comes leaves pcmrecord (nothing to write, no
-    SIGPIPE) and the service running, doing nothing. Fix: a wrapper like
-    contrib/aprs-pipe (both children, exit when either does); test rtl_433
-    failing at once.
+  (none: the batch of 2026-12-07 cleared the list)
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
