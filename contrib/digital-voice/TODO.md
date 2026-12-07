@@ -380,6 +380,15 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
     or a radio-mqtt restart, minutes apart. Fix: check the notified list
     again in the queued action, just before notify.notify (a condition
     step); test two copies arriving during the first's notification.
+  - contrib/radio-mqtt Sender (Codex on 9c8701a7): its queue (1000) is
+    shared, and full it drops the oldest: an alert dropped is sent again
+    only after a restart (its source's cursor held back), and a backlog
+    bigger than the queue (a long broker outage on a busy receiver, or a
+    first read of a long same log) can drop again next run. Fix: alerts
+    never dropped: a queue of their own the reader waits on when full
+    (the journal and the log hold the rest), live messages still dropped
+    oldest-first; test a backlog of more alerts than the queue with the
+    broker away.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.

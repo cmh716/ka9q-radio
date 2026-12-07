@@ -144,8 +144,10 @@ to `~/same` (a `-d` in `SAME_OPTIONS` changes that, but radio-mqtt's
 `--same` must then follow it).
 
 With MQTT (section 6), it doesn't matter which starts first: radio-mqtt,
-the first time it follows the log, reads it from its start (alerts from
-before then go out marked `expired`, and aren't notified). Then:
+the first time it follows the log, reads it from its start. Each alert's
+time is checked as it's sent: those no longer in force go out marked
+`expired` and aren't notified; one still in force (a warning logged
+minutes before) is notified as usual. Then:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -216,9 +218,11 @@ mosquitto_sub -h BROKER -t 'ka9q/+/same' -v
 ```
 
 Alerts go at QoS 1, and radio-mqtt keeps its place in the log, so none is
-skipped while it or the broker is down; one can arrive twice. The first
-time it follows the log it reads it from its start: older alerts go out
-marked `expired`. See
+skipped while it or the broker is down (within the bridge's queue of
+1000 messages: a longer outage on a busy receiver can drop some, sent
+again after radio-mqtt restarts); one can arrive twice. The first time it
+follows the log it reads it from its start; each alert's time is checked
+as it's sent, those past it marked `expired`. See
 `radio-mqtt.md` for the fields.
 
 ## 7. Home Assistant
