@@ -31,18 +31,29 @@ mkfifo "$fifo"
 p1=$!
 "$direwolf" -c "$conf" -r "$rate" -t 0 -l "$logdir" - < "$fifo" &
 p2=$!
+# The children still running (bash keeps its jobs' states as they end)
+running() { jobs -rp | wc -l; }
+# Both stopped: SIGTERM, 5 s, then SIGKILL (a child that won't go mustn't
+# keep the service from restarting); then reaped. (pcmrecord can be blocked
+# opening the FIFO if direwolf never opened it: a signal ends that too)
 stop() {
   kill -TERM "$p1" "$p2" 2>/dev/null
-  # (pcmrecord can be blocked opening the FIFO if direwolf never opened it:
-  # a signal ends that too)
+  for t in $(seq 1 50); do
+    [ "$(running)" = 0 ] && break
+    sleep 0.1
+  done
+  kill -KILL "$p1" "$p2" 2>/dev/null
   wait "$p1" "$p2" 2>/dev/null
   rm -rf "$(dirname "$fifo")"
 }
 trap 'stop; exit 143' TERM INT
-wait -n "$p1" "$p2"
-status=$?
+# Until either ends. (Polled, not wait -n: one that ended before wait -n
+# was reached can be missed by it, leaving it waiting on the other)
+while [ "$(running)" = 2 ]; do
+  sleep 0.5
+done
 which=pcmrecord
-kill -0 "$p1" 2>/dev/null && which=direwolf
-echo "aprs-pipe: $which exited ($status): stopping the other" >&2
+jobs -rp | grep -qx "$p1" && which=direwolf   # (pcmrecord still running: direwolf ended)
+echo "aprs-pipe: $which exited: stopping the other" >&2
 stop
 exit 1

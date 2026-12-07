@@ -11,7 +11,10 @@
 #      once radiod is up: the same;
 #   3. direwolf failing at once (a bad setting): aprs-pipe ends, pcmrecord
 #      with it (a pipe alone would outlive it: nothing for the service to
-#      restart).
+#      restart);
+#   4. stand-ins: a direwolf that exits before aprs-pipe is even watching, a
+#      pcmrecord that ignores SIGTERM: aprs-pipe still ends, within 10 s
+#      (5 s of grace, then SIGKILL).
 # (The squelch is held open because radiod sends a channel's status on its
 # output group only while it's active: a pcmrecord started while the
 # channel is squelched waits for it, and in pipe mode pcmrecord gives up
@@ -22,7 +25,11 @@
 # pcmrecord passed on is kept and measured: a run whose radiod started its
 # channel and whose programs were both still running, but that got much
 # less audio than was played, is reported starved and skipped, not failed
-# (the decoding wasn't tested). No run completed: "inconclusive" (exit
+# (the decoding wasn't tested). So is one that missed a packet while its
+# audio had dropouts: pcmrecord writes lost RTP packets to a pipe as zeros
+# (480 or more exact zeros in a row, which the open channel's noise never
+# is; this busy machine drops a few even in runs that pass). A packet
+# missed with no dropout fails. No run completed: "inconclusive" (exit
 # 77), not passed; run it on a quieter machine.
 # Needs direwolf and gen_packets (apt install direwolf). Run from src/ after
 # make radiod iq_file.so pcmrecord.
@@ -92,6 +99,8 @@ tee "$AUDIO_COPY" | exec direwolf "$@"
 EOF2
 chmod +x "$dir/direwolf"
 pipe=$(cd .. && pwd)/contrib/aprs-pipe
+real_pcmrecord=$(readlink -f ./pcmrecord)
+real_direwolf=$(readlink -f "$(command -v direwolf)")
 
 # One run, pcmrecord started late seconds after radiod: what Dire Wolf
 # logged ($a, $b), whether pcmrecord outlived the gap ($alive), and whether
@@ -135,8 +144,14 @@ EOF2
   pp=$!
   groups="$groups $pp"
   sleep $((seconds - 3 - late))   # (to burst B's end)
-  # (both programs there: pcmrecord, and direwolf (the test's wrapper is named so too))
-  alive=$(ps -eo pgid=,comm= | awk -v g="$pp" '$1 == g && $2 == "pcmrecord" {p = 1} $1 == g && $2 == "direwolf" {d = 1} END {print p + d}')
+  # (both programs there, by what they run, not their names: the test's
+  # wrapper is named direwolf too, and outlives a decoder that's gone)
+  alive=0
+  for pid in $(ps -eo pid=,pgid= | awk -v g="$pp" '$2 == g {print $1}'); do
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+    [ "$exe" = "$real_pcmrecord" ] && alive=$((alive + 1))
+    [ "$exe" = "$real_direwolf" ] && alive=$((alive + 1))
+  done
   started=no
   grep -q 'static demodulators started' "$dir/$name/radiod.log" && started=yes
   sleep 4
@@ -153,6 +168,17 @@ EOF2
   want=$(( (seconds - late) * 48000 ))   # (24 kHz, 2 bytes a sample)
   starved=no
   [ $((got * 10)) -lt $((want * 8)) ] && starved=yes
+  # (RTP packets lost on the way: runs of 480+ exact zeros, as pcmrecord fills them)
+  dropouts=$(python3 -I -c 'import array, sys
+x = array.array("h", open(sys.argv[1], "rb").read()) if len(sys.argv) > 1 else []
+runs = n = 0
+for v in x:
+    if v == 0:
+        n += 1
+        continue
+    runs += n >= 480
+    n = 0
+print(runs + (n >= 480))' "$dir/$name/audio.raw" 2>/dev/null || echo 0)
   return 0
 }
 check_run() {
@@ -167,6 +193,9 @@ check_run() {
   elif [ "$exact" = yes ]; then
     ok "$what: each of the twenty packets decoded once; both programs running after the gap"
     completed=$((completed + 1))
+  elif [ "$dropouts" -gt 0 ]; then
+    echo "SKIP $what: $a of burst A, $b of B decoded, with $dropouts RTP dropouts in its audio (the machine too busy): no decoding result"
+    skipped=$((skipped + 1))
   else
     bad "$what: decoded $a of burst A, $b of B, not the twenty sent once each ($got of $want bytes of audio):"
     diff "$dir/expected" "$dir/$name/decoded" | grep '^[<>]' | head -5
@@ -193,6 +222,29 @@ if ! ps -o pid= -p "$bp" > /dev/null && [ "$stragglers" = 0 ] && grep -q 'direwo
   ok "direwolf failing at once: aprs-pipe ended (within 15 s), pcmrecord with it"
 else
   bad "direwolf failing at once: aprs-pipe still running, or $stragglers left"
+fi
+stop_groups
+groups=
+
+# Stand-ins: direwolf gone at once, pcmrecord deaf to SIGTERM
+mkdir "$dir/stand"
+printf '#!/bin/sh\nexit 3\n' > "$dir/stand/direwolf"
+printf '#!/bin/sh\ntrap "" TERM\nexec sleep 3600\n' > "$dir/stand/pcmrecord"
+chmod +x "$dir/stand/direwolf" "$dir/stand/pcmrecord"
+start=$(date +%s)
+PCMRECORD="$dir/stand/pcmrecord" DIREWOLF="$dir/stand/direwolf" \
+  setsid "$pipe" 239.1.2.6 1 24000 /dev/null "$dir/stand/log" > "$dir/stand/pipe.out" 2>&1 &
+sp=$!
+groups="$sp"
+for t in $(seq 1 150); do
+  ps -o pid= -p "$sp" > /dev/null || break
+  sleep 0.1
+done
+took=$(( $(date +%s) - start ))
+if ! ps -o pid= -p "$sp" > /dev/null && [ "$took" -le 10 ] && [ "$(group_left)" = 0 ]; then
+  ok "a direwolf gone at once, a pcmrecord deaf to SIGTERM: aprs-pipe ended in $took s, nothing left"
+else
+  bad "a direwolf gone at once, a pcmrecord deaf to SIGTERM: aprs-pipe running after $took s, or $(group_left) left"
 fi
 stop_groups
 groups=

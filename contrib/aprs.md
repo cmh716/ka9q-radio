@@ -114,8 +114,9 @@ journalctl --user -u aprs -f           # the packets, as they're decoded
 
 The service runs `contrib/aprs-pipe` (`aprs-pipe group ssrc [rate]`), which
 starts pcmrecord and Dire Wolf as its children, the audio between them, and
-exits as soon as either does, stopping the other: systemd then starts both
-again (10 s later). (A plain shell pipe can outlive Dire Wolf: if it stops
+exits as soon as either does (it checks twice a second), stopping the other
+(SIGTERM, then SIGKILL after 5 s): systemd then starts both again (10 s
+later). (A plain shell pipe can outlive Dire Wolf: if it stops
 before any audio comes, pcmrecord has nothing to write and never notices.)
 
 ## 4. What it keeps
@@ -136,13 +137,16 @@ megabytes.
 - `src/aprs-test.sh`: APRS packets (Dire Wolf's `gen_packets`) through a
   test radiod (`iq_file`) and `aprs-pipe`, as the service runs them: each
   packet decoded exactly once, with the pipe started with radiod or after
-  it; and Dire Wolf failing at once ends `aprs-pipe`, pcmrecord with it.
+  it; Dire Wolf failing at once ends `aprs-pipe`, pcmrecord with it; and
+  with stand-ins (a Dire Wolf gone before `aprs-pipe` watches, a pcmrecord
+  that ignores SIGTERM), `aprs-pipe` still ends within 10 s.
   Its radiod plays in real time, so on a machine already busy with a live
   radiod it can be starved of CPU: a run whose radiod and programs were
-  all running but got little audio is reported skipped; if no run
-  completes, the test says "inconclusive" (exit 77), not passed. One that
-  lost a packet or two to a brief starvation can fail: run it on a quieter
-  machine to be sure.
+  all running but got little audio is reported skipped, and so is one that
+  missed a packet while RTP packets were being dropped (pcmrecord fills
+  them with zeros, which the test finds); if no run completes, the test
+  says "inconclusive" (exit 77), not passed. A packet missed with no
+  dropout fails.
 
 ## Later
 
