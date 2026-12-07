@@ -88,7 +88,7 @@ for DMR, D-STAR and YSF.
    notification for agreed, wanted alerts in force (until still to come),
    again with the recording; tests skipped. Waiting for: a VHF receiver
    and same running live (first check: a Wednesday 11 AM weekly test,
-   with skip emptied). Buffalo's seven transmitters (KEB-98
+   with skip emptied). Set-up guide: contrib/same.md. Buffalo's seven transmitters (KEB-98
    162.550 the strongest here) test Wednesdays about 11 AM: the first
    live check once a VHF receiver is up.
 10. [ ] **Watchlist alerts**: notify, log or record when a talkgroup,
@@ -207,6 +207,30 @@ for DMR, D-STAR and YSF.
     passing cars' TPMS, interconnected smoke alarms). Later, perhaps: a
     TPMS dashboard for our cars (if theirs are on 433.92: US cars are
     mostly 315 MHz, out of this window).
+24. [ ] **Ansible: deploy, rebuild and update 3-4 receivers**
+    (contrib/ansible/): one playbook for every ka9q-radio system (the UHF
+    Fobos, the coming VHF one, more later), each host's part in an
+    inventory (its band: uhf, vhf, hf; its SDR and radiod instance; which
+    services it runs). Roles:
+    - **build**: the build dependencies (apt), the checkout at a branch or
+      commit (the same on every host, or pinned per host), make in src/
+      and contrib/digital-voice, make install (radiod's capabilities, the
+      monitor setcap), only when the source changed;
+    - **config**: radiod's config from ~/Frequencies (the host's band
+      directory: uhf.d, vhf.d), presets and names (deploy-names), the
+      radiod@ instance; a restart only when its config or binary changed;
+    - **services**: the user services each host runs (freqs-activity,
+      freqs-tone-survey, freqs-talkers' timer, same, radio-mqtt,
+      rtl433-feed, tones@) and their settings files (~/.config/same.conf,
+      radio-mqtt.env), linger; secrets (MQTT password, ntfy topics) from
+      ansible-vault, written 0600, never on a command line;
+    - **update**: one host at a time (serial: 1), each checked before the
+      next: radiod up with its channels started (its log), the services
+      active, no leftover processes; on a failure, stop there and
+      reinstall the previous build (kept aside);
+    - check mode (--check --diff) showing what would change first.
+    Then the soak table's "live" (TODO above) can be read from what the
+    playbook installed on each host, and when.
 
 ## Ideas and open investigations
 
