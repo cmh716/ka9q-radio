@@ -1,14 +1,17 @@
 #!/bin/sh
 # aprs-test: APRS through radiod to Dire Wolf, as contrib/systemd/aprs.service
-# runs it: radiod's FM channel, its squelch held open; pcmrecord --stdout
-# --raw --reacquire; direwolf reading standard input, its packets in its
-# log. The signal: two bursts of ten APRS packets (Dire Wolf's gen_packets),
+# runs it: radiod's FM channel, its squelch held open; contrib/aprs-pipe
+# (pcmrecord --stdout --raw --reacquire to direwolf on standard input); the
+# packets in direwolf's log. The signal: two bursts of ten APRS packets (Dire Wolf's gen_packets),
 # 25 s apart, FM-modulated (3 kHz deviation, a little noise) into an IQ file
 # radiod plays (iq_file).
-#   1. pcmrecord started with radiod: all twenty decoded, pcmrecord still
-#      running after the gap;
-#   2. pcmrecord started 3 s later, joining the channel as the service does
-#      once radiod is up: all twenty.
+#   1. the pipe started with radiod: each of the twenty packets decoded,
+#      exactly once; both programs still running after the gap;
+#   2. the pipe started 3 s later, joining the channel as the service does
+#      once radiod is up: the same;
+#   3. direwolf failing at once (a bad setting): aprs-pipe ends, pcmrecord
+#      with it (a pipe alone would outlive it: nothing for the service to
+#      restart).
 # (The squelch is held open because radiod sends a channel's status on its
 # output group only while it's active: a pcmrecord started while the
 # channel is squelched waits for it, and in pipe mode pcmrecord gives up
@@ -16,9 +19,11 @@
 # Its radiod plays the file in real time: on a machine already busy (a live
 # radiod at nice -10 with hundreds of threads), a test radiod at normal or
 # lower priority can be starved for seconds and send nothing. The audio
-# pcmrecord passed on is kept and measured: a run that got much less than
-# was played is reported starved and skipped, not failed (the decoding
-# wasn't tested); run it on a quieter machine.
+# pcmrecord passed on is kept and measured: a run whose radiod started its
+# channel and whose programs were both still running, but that got much
+# less audio than was played, is reported starved and skipped, not failed
+# (the decoding wasn't tested). No run completed: "inconclusive" (exit
+# 77), not passed; run it on a quieter machine.
 # Needs direwolf and gen_packets (apt install direwolf). Run from src/ after
 # make radiod iq_file.so pcmrecord.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -49,7 +54,7 @@ cleanup() {
   [ -n "${APRS_TEST_KEEP:-}" ] && echo "kept: $dir" || rm -rf "$dir"
 }
 trap cleanup EXIT
-fail=0 skipped=0
+fail=0 skipped=0 completed=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
@@ -78,6 +83,15 @@ EOF
 seconds=$(python3 -I -c 'import os, sys; print(int(os.path.getsize(sys.argv[1]) / 8 / 48000) + 1)' "$dir/aprs.c64")
 # Dire Wolf receiving only: no network ports in a test
 printf 'ADEVICE stdin null\nACHANNELS 1\nMODEM 1200\nAGWPORT 0\nKISSPORT 0\n' > "$dir/direwolf.conf"
+# The packets sent, each once, as Dire Wolf logs their text
+cat "$dir/A.txt" "$dir/B.txt" | sed 's/.*:>//' | sort > "$dir/expected"
+# direwolf, its audio copied on the way (to measure what came)
+cat > "$dir/direwolf" <<'EOF2'
+#!/bin/sh
+tee "$AUDIO_COPY" | exec direwolf "$@"
+EOF2
+chmod +x "$dir/direwolf"
+pipe=$(cd .. && pwd)/contrib/aprs-pipe
 
 # One run, pcmrecord started late seconds after radiod: what Dire Wolf
 # logged ($a, $b), whether pcmrecord outlived the gap ($alive), and whether
@@ -116,19 +130,25 @@ EOF2
   setsid ./radiod "$dir/$name/radiod.conf" > "$dir/$name/radiod.log" 2>&1 &
   groups="$groups $!"
   sleep "$late"
-  setsid sh -c "./pcmrecord --stdout --raw --reacquire --ssrc 144390 -t 31536000 $dg 2> '$dir/$name/pcmrecord.err' \
-    | tee '$dir/$name/audio.raw' \
-    | direwolf -c '$dir/direwolf.conf' -r 24000 -t 0 -l '$dir/$name/log' - > '$dir/$name/direwolf.out' 2>&1" &
+  AUDIO_COPY="$dir/$name/audio.raw" PCMRECORD=$(pwd)/pcmrecord DIREWOLF="$dir/direwolf" \
+    setsid "$pipe" "$dg" 144390 24000 "$dir/direwolf.conf" "$dir/$name/log" > "$dir/$name/pipe.out" 2>&1 &
   pp=$!
   groups="$groups $pp"
   sleep $((seconds - 3 - late))   # (to burst B's end)
-  alive=$(ps -eo pgid=,comm= | awk -v g="$pp" '$1 == g && $2 == "pcmrecord"' | wc -l)
+  # (both programs there: pcmrecord, and direwolf (the test's wrapper is named so too))
+  alive=$(ps -eo pgid=,comm= | awk -v g="$pp" '$1 == g && $2 == "pcmrecord" {p = 1} $1 == g && $2 == "direwolf" {d = 1} END {print p + d}')
+  started=no
+  grep -q 'static demodulators started' "$dir/$name/radiod.log" && started=yes
   sleep 4
   stop_groups
   left=$((left + $(group_left)))
   groups=
-  a=$(cat "$dir/$name/log"/*.log 2>/dev/null | grep -c 'radiod test A' || true)
-  b=$(cat "$dir/$name/log"/*.log 2>/dev/null | grep -c 'radiod test B' || true)
+  # (each packet's text, as decoded: the same set as sent, each once)
+  cat "$dir/$name/log"/*.log 2>/dev/null | grep -o 'radiod test [AB][0-9]*' | sort > "$dir/$name/decoded" || true
+  a=$(grep -c ' A' "$dir/$name/decoded" || true)
+  b=$(grep -c ' B' "$dir/$name/decoded" || true)
+  exact=no
+  cmp -s "$dir/expected" "$dir/$name/decoded" && exact=yes
   got=$(stat -c %s "$dir/$name/audio.raw" 2>/dev/null || echo 0)
   want=$(( (seconds - late) * 48000 ))   # (24 kHz, 2 bytes a sample)
   starved=no
@@ -137,22 +157,51 @@ EOF2
 }
 check_run() {
   what=$1
-  if [ "$starved" = yes ]; then
+  if [ "$started" != yes ]; then
+    bad "$what: radiod didn't start its channel"; tail -3 "$dir/$name/radiod.log"
+  elif [ "$alive" != 2 ]; then
+    bad "$what: pcmrecord and direwolf not both running at the end ($alive of 2)"; cat "$dir/$name/pipe.out"
+  elif [ "$starved" = yes ]; then
     echo "SKIP $what: the test radiod was starved of CPU ($got of $want bytes of audio): no decoding result"
     skipped=$((skipped + 1))
-  elif [ "$a" = 10 ] && [ "$b" = 10 ] && [ "$alive" = 1 ]; then
-    ok "$what: all twenty decoded, pcmrecord still running after the gap"
+  elif [ "$exact" = yes ]; then
+    ok "$what: each of the twenty packets decoded once; both programs running after the gap"
+    completed=$((completed + 1))
   else
-    bad "$what: $a of burst A, $b of B, pcmrecord alive $alive ($got of $want bytes of audio)"
+    bad "$what: decoded $a of burst A, $b of B, not the twenty sent once each ($got of $want bytes of audio):"
+    diff "$dir/expected" "$dir/$name/decoded" | grep '^[<>]' | head -5
   fi
 }
 
 run together 0
-check_run "pcmrecord started with radiod"
+check_run "the pipe started with radiod"
 run late 3
-check_run "pcmrecord started 3 s later, joining the channel"
+check_run "the pipe started 3 s later, joining the channel"
+
+# direwolf failing at once: aprs-pipe ends, and pcmrecord with it
+echo 'NOSUCHSETTING 1' > "$dir/bad.conf"
+mkdir "$dir/bad"
+PCMRECORD=$(pwd)/pcmrecord setsid "$pipe" 239.1.2.3 144390 24000 "$dir/bad.conf" "$dir/bad/log" > "$dir/bad/pipe.out" 2>&1 &
+bp=$!
+groups="$bp"
+for t in $(seq 1 150); do
+  ps -o pid= -p "$bp" > /dev/null || break
+  sleep 0.1
+done
+stragglers=$(group_left)
+if ! ps -o pid= -p "$bp" > /dev/null && [ "$stragglers" = 0 ] && grep -q 'direwolf exited' "$dir/bad/pipe.out"; then
+  ok "direwolf failing at once: aprs-pipe ended (within 15 s), pcmrecord with it"
+else
+  bad "direwolf failing at once: aprs-pipe still running, or $stragglers left"
+fi
+stop_groups
+groups=
 [ "$left" = 0 ] && ok "...nothing left running" || bad "...$left processes left running"
 if [ $fail -ne 0 ]; then
   echo 'aprs test FAILED'; exit 1
 fi
-[ $skipped -gt 0 ] && echo "aprs test passed, $skipped of 2 runs skipped (starved)" || echo 'aprs test passed'
+if [ $completed = 0 ]; then
+  echo 'aprs test inconclusive: no decoding run completed (the test radiod starved): run it on a quieter machine'
+  exit 77
+fi
+[ $skipped -gt 0 ] && echo "aprs test passed, $skipped of 2 decoding runs skipped (starved)" || echo 'aprs test passed'

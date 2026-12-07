@@ -31,8 +31,20 @@ this receiver's software in December 2026:
 On clean signals packetd gets nearly nine in ten of Dire Wolf's packets; on
 the harder track, a third. Dire Wolf runs several demodulators on each
 signal at once, which is what weak and slightly off-frequency stations
-need. (packetd decodes nothing at 44.1 kHz: it rounds its samples per bit,
-36.75, down to 36. radiod's rates, 24 and 48 kHz, divide evenly.)
+need.
+
+How it was run: the CD image's tracks 1 and 2 as 16-bit mono WAV (the left
+channel), resampled with sox. Dire Wolf: `atest` on each WAV. multimon-ng:
+sox to raw 22050 Hz, `multimon-ng -t raw -a AFSK1200`, counting its
+`AFSK1200:` lines. packetd: the WAV sent as RTP to `packetd -v` (payload
+type 116 for 24 kHz, 112 for 48 kHz) at 8 times real time, counting its
+`packet N len` lines (frames whose CRC checked).
+
+At 44.1 kHz (payload type 11) the same packetd run decoded nothing (track
+1: 0 frames, 1799 CRC failures; track 2: 0 and 906). packetd counts whole
+samples per bit, 36 for 44100/1200 = 36.75, and its timing correction (a
+sample at each transition) didn't make up the difference there; that's the
+likely cause, not proven. radiod's rates, 24 and 48 kHz, divide evenly.
 
 ## 1. The channel in radiod
 
@@ -100,8 +112,11 @@ sudo loginctl enable-linger $USER      # to start at boot, logged in or not
 journalctl --user -u aprs -f           # the packets, as they're decoded
 ```
 
-If pcmrecord or Dire Wolf stops, the other follows and systemd starts both
-again (10 s later).
+The service runs `contrib/aprs-pipe` (`aprs-pipe group ssrc [rate]`), which
+starts pcmrecord and Dire Wolf as its children, the audio between them, and
+exits as soon as either does, stopping the other: systemd then starts both
+again (10 s later). (A plain shell pipe can outlive Dire Wolf: if it stops
+before any audio comes, pcmrecord has nothing to write and never notices.)
 
 ## 4. What it keeps
 
@@ -119,11 +134,14 @@ megabytes.
 - A packet heard at radiod but not decoded is usually weak or distorted:
   `monitor` shows the channel's SNR.
 - `src/aprs-test.sh`: APRS packets (Dire Wolf's `gen_packets`) through a
-  test radiod (`iq_file`), pcmrecord and Dire Wolf, as the service runs
-  them: all decoded, with pcmrecord started with radiod or after it. Its
-  radiod plays in real time, so on a machine already busy with a live
-  radiod it can be starved of CPU: a run that got little audio is reported
-  skipped, and one that lost a packet or two can fail; run it on a quieter
+  test radiod (`iq_file`) and `aprs-pipe`, as the service runs them: each
+  packet decoded exactly once, with the pipe started with radiod or after
+  it; and Dire Wolf failing at once ends `aprs-pipe`, pcmrecord with it.
+  Its radiod plays in real time, so on a machine already busy with a live
+  radiod it can be starved of CPU: a run whose radiod and programs were
+  all running but got little audio is reported skipped; if no run
+  completes, the test says "inconclusive" (exit 77), not passed. One that
+  lost a packet or two to a brief starvation can fail: run it on a quieter
   machine to be sure.
 
 ## Later

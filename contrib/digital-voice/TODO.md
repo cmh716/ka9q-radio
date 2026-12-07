@@ -106,15 +106,19 @@ for DMR, D-STAR and YSF.
     src/aprs-test.sh; 2026-12-07). WA8LMF TNC test CD, tracks 1/2: Dire
     Wolf 1001/980 at radiod's 24 kHz, multimon-ng 826/434, packetd 888/313.
     radiod's channel (s16le, ssrc 144390, squelch held open: pcmrecord
-    waits for status, sent only while the channel is open) piped by
-    pcmrecord --stdout --raw --reacquire -t (a year) to direwolf, its log
-    ~/aprs. aprs-test.sh passes when its radiod isn't starved (this box's
+    waits for status, sent only while the channel is open) fed by
+    contrib/aprs-pipe (pcmrecord --stdout --raw --reacquire -t a year, to
+    direwolf; it ends when either does, so systemd restarts both), the
+    log ~/aprs. aprs-test.sh passes when its radiod isn't starved (this box's
     live radiod at nice -10 can starve a test radiod for seconds). Waiting
     for: the VHF receiver. Next: radio-mqtt following ~/aprs/*.log (an
     aprs topic), positions into monitor's locator display with D-STAR's
     and YSF's.
-    packetd (upstream): at 44.1 kHz it decodes nothing (samples per bit
-    36.75 rounded to 36): a small standalone fix to offer Phil.
+    packetd (upstream): at 44.1 kHz (the WA8LMF tracks as RTP payload type
+    11, 8x real time, packetd -v) it decoded nothing, 1799 and 906 CRC
+    failures; it counts whole samples per bit (36 for 36.75), its
+    transition timing correction not enough here: the likely cause, to
+    confirm (a fractional bit clock) before offering Phil a fix.
 13. [x] **Reporting to other systems** (MQTT): contrib/radio-mqtt
     (radio-mqtt.md): radiod's and tone-survey's logs into MQTT messages:
     calls (start, end), grants, transmissions, radios' IDs, emergencies,
@@ -401,6 +405,12 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
     (the journal and the log hold the rest), live messages still dropped
     oldest-first; test a backlog of more alerts than the queue with the
     broker away.
+  - contrib/rtl433-feed (Codex on 93568e9e, the same gap found in
+    aprs.service's first pipe): pcmrecord | rtl_433 in a shell, so rtl_433
+    gone before any audio comes leaves pcmrecord (nothing to write, no
+    SIGPIPE) and the service running, doing nothing. Fix: a wrapper like
+    contrib/aprs-pipe (both children, exit when either does); test rtl_433
+    failing at once.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.

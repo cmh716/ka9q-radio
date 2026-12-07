@@ -1,10 +1,11 @@
 # aprs: APRS packets on radiod's 144.390 MHz channel, decoded by Dire Wolf
-# (contrib/aprs.md). pcmrecord pipes the channel's audio (16-bit, the
-# section's encoding = s16le) to direwolf, which logs every packet in
+# (contrib/aprs.md). contrib/aprs-pipe runs pcmrecord, passing the channel's
+# audio (16-bit, the section's encoding = s16le) to direwolf, which logs every packet in
 # ~/aprs/YYYY-MM-DD.log and serves them to APRS programs (and an iGate, if
 # its settings say so). Its settings in ~/.config/aprs.conf, eg
 #   APRS_GROUP=aprs.local
 #   APRS_SSRC=144390
+#   APRS_RATE=24000
 # Dire Wolf's in ~/.config/direwolf.conf (contrib/direwolf-aprs.conf).
 #   cp aprs.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
@@ -19,12 +20,9 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=%E/aprs.conf
 WorkingDirectory=%h
-ExecStartPre=/bin/mkdir -p %h/aprs
-# (-t: pcmrecord's idle timeout made a year, so a quiet channel doesn't end
-# the pipe; the section's squelch is held open anyway. If either program
-# stops, the other follows, and systemd starts both again)
-ExecStart=/bin/sh -c 'exec /usr/local/bin/pcmrecord --stdout --raw --reacquire --ssrc "$APRS_SSRC" -t 31536000 "$APRS_GROUP" \
-  | exec /usr/bin/direwolf -c "%h/.config/direwolf.conf" -r "$${APRS_RATE:-24000}" -t 0 -l "%h/aprs" -'
+# (aprs-pipe: pcmrecord's audio to direwolf, both its children; it exits
+# when either does, stopping the other, so systemd restarts the pair)
+ExecStart=%h/ka9q-radio/contrib/aprs-pipe $APRS_GROUP $APRS_SSRC ${APRS_RATE}
 Restart=always
 RestartSec=10
 

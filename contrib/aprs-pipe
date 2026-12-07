@@ -1,0 +1,48 @@
+#!/bin/bash
+# aprs-pipe: radiod's APRS channel to Dire Wolf (contrib/aprs.md), as
+# contrib/systemd/aprs.service runs it: pcmrecord passes the channel's audio
+# (16-bit, the section's encoding = s16le) raw to direwolf on standard
+# input; direwolf decodes, logs and serves the packets.
+#
+#   aprs-pipe group ssrc [rate [direwolf.conf [logdir]]]
+#   (defaults: 24000, ~/.config/direwolf.conf, ~/aprs)
+#
+# Both run as children of this script, which exits as soon as either one
+# does, stopping the other: a pipe alone can outlive its reader (direwolf
+# gone before any audio came, pcmrecord never writes, so never gets
+# SIGPIPE), leaving a service that looks active and does nothing. Under
+# systemd, the exit restarts the pair.
+# pcmrecord's idle timeout is a year (-t): a quiet channel doesn't end the
+# pipe (the section's squelch is held open anyway).
+# PCMRECORD and DIREWOLF, if set, are the programs to run (a test's).
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -u
+[ $# -ge 2 ] || { echo "usage: aprs-pipe group ssrc [rate [direwolf.conf [logdir]]]" >&2; exit 64; }
+group=$1 ssrc=$2 rate=${3:-24000}
+conf=${4:-$HOME/.config/direwolf.conf} logdir=${5:-$HOME/aprs}
+here=$(cd "$(dirname "$0")" && pwd)
+pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
+direwolf=${DIREWOLF:-direwolf}
+command -v "$direwolf" > /dev/null || { echo "direwolf isn't installed: sudo apt install direwolf" >&2; exit 69; }
+mkdir -p "$logdir"
+fifo=$(mktemp -d)/audio
+mkfifo "$fifo"
+"$pcmrecord" --stdout --raw --reacquire --ssrc "$ssrc" -t 31536000 "$group" > "$fifo" &
+p1=$!
+"$direwolf" -c "$conf" -r "$rate" -t 0 -l "$logdir" - < "$fifo" &
+p2=$!
+stop() {
+  kill -TERM "$p1" "$p2" 2>/dev/null
+  # (pcmrecord can be blocked opening the FIFO if direwolf never opened it:
+  # a signal ends that too)
+  wait "$p1" "$p2" 2>/dev/null
+  rm -rf "$(dirname "$fifo")"
+}
+trap 'stop; exit 143' TERM INT
+wait -n "$p1" "$p2"
+status=$?
+which=pcmrecord
+kill -0 "$p1" 2>/dev/null && which=direwolf
+echo "aprs-pipe: $which exited ($status): stopping the other" >&2
+stop
+exit 1
