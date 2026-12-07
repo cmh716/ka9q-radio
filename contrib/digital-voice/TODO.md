@@ -390,6 +390,13 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
     an outage (up to 1000) are sent late when the broker returns (now
     documented). If wanted: expire live messages older than a minute or
     so in the sender, before sending.
+  - contrib/radio-mqtt.md (Codex on e3d1a81f): the guide still ties what's
+    sent after an outage to its length; it depends on the volume (a
+    short busy outage evicts, a long quiet one keeps all), and the one
+    failed publish the sender holds for retry, outside the queue, can
+    arrive before the 1000 queued. Fix: describe it as the retained queue
+    (the newest 1000 live messages) plus the one pending retry; or, with
+    the expiry above, as what's still fresh.
 
 - [ ] Merge `digital` to main (on hold): it's large; plan how to split it
       into reviewable pieces.
