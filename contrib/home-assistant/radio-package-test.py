@@ -36,7 +36,8 @@ def msg(alert):
     return (env.from_string(a['title']).render(j=alert).strip(), env.from_string(a['message']).render(j=alert).strip())
 base = {'type': 'alert', 'time': '2026-12-09 11:00:12', 'frequency': '162.5500', 'text': 'ZCZC-WXR-TOR-036029+0030-3431600-KBUF/NWS-',
         'event': 'TOR', 'event_name': 'Tornado Warning', 'locations': ['036029', '036037'], 'sender': 'KBUF/NWS',
-        'agreed': True, 'repeat': False, 'expired': False, 'wanted': True, 'until': time.time() + 1800}
+        'agreed': True, 'repeat': False, 'expired': False, 'wanted': True, 'until': time.time() + 1800,
+        'heard': 1796824812, 'id': '1796824812-162.5500-TOR'}
 fails = 0
 def check(ok, what):
     global fails
@@ -66,12 +67,18 @@ s31 = env.from_string(st['sensor'][0]['state']).render(trigger={'payload_json': 
 check(s31 == 'Tornado Warning (31 locations)', f'31 locations: counted in the state ({s31!r})')
 # The key: short (a state), the same for an alert and its recording's type apart
 key = env.from_string(keyt).render(j=base)
-check(key == 'alert|2026-12-09 11:00:12|162.5500|TOR' and len(key) < 64, f'the key: type, time, frequency, event ({key!r})')
+check(key == 'alert|1796824812-162.5500-TOR', f"the key: type and same's ID ({key!r})")
+# The fall DST change: the same local time twice, the same event and channel, another alert: another key
+other = {**base, 'heard': base['heard'] + 3600, 'id': '1796828412-162.5500-TOR', 'text': base['text'].replace('3431600', '3431700')}
+check(env.from_string(keyt).render(j=other) != key, "the same local time (DST's end), another alert: another key")
+old = {k: v for k, v in base.items() if k not in ('heard', 'id')}
+okey = env.from_string(keyt).render(j=old)
+check(okey == 'alert|2026-12-09 11:00:12|162.5500|' + base['text'], f'a line with no ID: its time, frequency and whole header ({okey!r})')
 ns = [x for x in d['template'] if x.get('sensor') and x['sensor'][0]['unique_id'] == 'weather_radio_notified'][0]
 msgs = [x for x in d['template'] if x.get('sensor') and x['sensor'][0]['unique_id'] == 'weather_radio_messages'][0]
 mkey = env.from_string(msgs['sensor'][0]['attributes']['repeat']).render(trigger={'payload_json': many}).strip()
 check(mkey == 'False', f"...the messages sensor's repeat, from the same key ({mkey})")
-notified.append('alert|2026-12-09 11:00:12|162.5500|TOR')
+notified.append('alert|1796824812-162.5500-TOR')
 mkey = env.from_string(msgs['sensor'][0]['attributes']['repeat']).render(trigger={'payload_json': many}).strip()
 check(mkey == 'True', f'...True once that key is notified ({mkey})')
 # Checked again just before notifying: notified meanwhile (a copy ahead of it in the queue), or past its time

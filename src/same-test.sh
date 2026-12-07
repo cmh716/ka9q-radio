@@ -54,6 +54,15 @@ sleep 1 # (the commands are run in the background)
 log="$dir/out/alerts.jsonl"
 five && ok "from a file: each alert logged (two TOR, an SVR, an RWT, an FFA)" || bad "from a file: alerts logged: $(grep -c alert "$log")"
 json_ok "$log" && ok "...every log line JSON" || bad "...a log line not JSON"
+python3 -I -c 'import json, sys
+alerts = {}
+recs = []
+for line in open(sys.argv[1]):
+    p = json.loads(line)
+    assert isinstance(p["heard"], int) and p["id"] == "%d-%s-%s" % (p["heard"], p["frequency"], p["event"]), p
+    (alerts.setdefault(p["id"], p) if p["type"] == "alert" else recs.append(p))
+assert len(alerts) == 5 and all(r["id"] in alerts for r in recs) and len(recs) == 5, (alerts.keys(), recs)' "$log" \
+  && ok "...each with heard (Unix) and an ID, the line for its recording the same ID" || bad "...IDs wrong"
 [ "$(alerts '"event":"TOR".*"repeat":false')" = 1 ] && [ "$(alerts '"event":"TOR".*"repeat":true')" = 1 ] \
   && [ "$(alerts '"expired":true')" = 0 ] \
   && ok "...the second TOR marked a repeat; none expired (a recording: in force from when it's heard)" || bad "...repeats wrong"

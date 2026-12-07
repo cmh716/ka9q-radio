@@ -329,8 +329,9 @@ template:
   # comes: the state a count, so each is a change "Weather radio alert"
   # acts on; whether it was notified already (radio-mqtt sends an alert
   # again if the broker didn't acknowledge it: it can come twice). A
-  # message's key: its type, when and where it was heard, its event (one
-  # channel decodes one header a second at most): short, as a state must be
+  # message's key: its type and same's ID for it (when its header was
+  # decoded, in Unix seconds, where, and its event); a line from a same
+  # that logged no ID: its local time, frequency and whole header
   - triggers:
       - trigger: mqtt
         topic: ka9q/uhf/same
@@ -343,7 +344,7 @@ template:
           alert: "{{ trigger.payload_json }}"
           repeat: >-
             {% set j = trigger.payload_json %}
-            {% set key = j.get('type', '') ~ '|' ~ j.get('time', '') ~ '|' ~ j.get('frequency', '') ~ '|' ~ j.get('event', '') %}
+            {% set key = j.get('type', '') ~ '|' ~ (j.id if j.get('id') else (j.get('time', '') ~ '|' ~ j.get('frequency', '') ~ '|' ~ j.get('text', ''))) %}
             {{- key in (state_attr('sensor.weather_radio_notified', 'keys') or []) }}
 
   # The weather radio messages notified (their keys), recorded once the
@@ -509,7 +510,7 @@ automation:
     actions:
       - variables:
           j: "{{ trigger.to_state.attributes.alert }}"
-          key: "{{ j.type ~ '|' ~ j.time ~ '|' ~ j.frequency ~ '|' ~ j.event }}"
+          key: "{{ j.type ~ '|' ~ (j.id if j.get('id') else (j.time ~ '|' ~ j.frequency ~ '|' ~ j.text)) }}"
       # (again now: it may have waited in the queue behind another copy of
       # itself, or past its time)
       - condition: template

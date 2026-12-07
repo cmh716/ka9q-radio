@@ -119,6 +119,7 @@ struct session {
   bool repeat;
   bool expired;                        // heard after its purge time
   time_t until;                        // in force until (Unix seconds)
+  time_t heard;                        // when its header was decoded (Unix seconds: the log's "time" is local, and repeats at DST's end)
 };
 static struct session Sessions[MAX_SESSIONS];
 
@@ -450,6 +451,15 @@ static void log_json(struct session const *sp,char const *type,char const *file,
   fprintf(fp,",\"frequency\":");
   json_string(fp,freq);
   if(m->kind == SAME_HEADER){
+    // A message's ID, the same for the alert and its recording: when its
+    // header was decoded (Unix seconds), where and what (one channel
+    // decodes one header a second at most)
+    char id[96];
+    snprintf(id,sizeof id,"%lld-%s-%s",(long long)sp->heard,freq,m->event);
+    fprintf(fp,",\"heard\":%lld,\"id\":",(long long)sp->heard);
+    json_string(fp,id);
+  }
+  if(m->kind == SAME_HEADER){
     char const *name = same_event_name(m->event);
     issued(m,audio_time(sp),iss,sizeof iss);
     fprintf(fp,",\"text\":");
@@ -556,6 +566,7 @@ static void header(struct session *sp,struct same_message const *m){
   char stamp[32];
   strftime(sp->when,sizeof sp->when,"%Y-%m-%d %H:%M:%S",&tm);
   strftime(stamp,sizeof stamp,"%Y%m%dT%H%M%S",&tm);
+  sp->heard = now;
   sp->until = in_force_until(m,now);
   sp->expired = now > sp->until; // (heard after its time: logged and recorded, nobody told)
   sp->repeat = !sp->expired && repeat(m,now);
