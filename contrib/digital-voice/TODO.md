@@ -249,6 +249,32 @@ for DMR, D-STAR and YSF.
     - check mode (--check --diff) showing what would change first.
     Then the soak table's "live" (TODO above) can be read from what the
     playbook installed on each host, and when.
+25. [ ] **AIS (ship positions), VHF**: 161.975 and 162.025 MHz (AIS 1 and
+    2), 9600-baud GMSK. Dire Wolf decodes it (`-B AIS`, two channels:
+    ACHANNELS 2, or two instances) and can make ships APRS objects (`-A`):
+    the same radiod channel / pcmrecord / supervised-pipe pattern as APRS
+    (contrib/aprs-pipe). Lake Erie, the Niagara River and Buffalo harbor
+    (freighters in season). To try first: the channel's width and rate
+    for 9600 baud (flat FM, no de-emphasis: the fm preset, perhaps wider
+    and 48 kHz); then the ships into radio-mqtt and a Home Assistant map.
+26. [ ] **The ISS APRS digipeater, 145.825 MHz**: 1200-baud APRS from
+    orbit, Dire Wolf as on 144.390 (another channel and instance, or a
+    second channel of the same). Doppler at VHF is about +/-3.5 kHz,
+    inside the fm channel: no tracking. Its activity depends on the ISS's
+    radio schedule. With Dire Wolf's iGate on, what it hears goes to
+    APRS-IS (aprs.fi). Other amateur satellites with packet (1200/9600)
+    around 145.8-146 MHz the same way.
+27. [ ] **ACARS, 131.550 MHz (and the other ACARS channels)**: aircraft
+    datalink messages, busy near Buffalo Niagara International. Decoder:
+    acarsdec (reads audio or IQ: from radiod, AM audio or an IQ channel
+    through pcmrecord, supervised as aprs-pipe). Then messages into
+    radio-mqtt.
+28. [ ] **VDL Mode 2, ~136.9 MHz (136.725-136.975)**: the newer aircraft
+    datalink, also busy near the airport. Decoder: dumpvdl2 (needs IQ: a
+    radiod IQ channel wide enough for its channels, through pcmrecord, as
+    rtl433-feed does for rtl_433). Then into radio-mqtt.
+    (ACARS and VDL2 decoders not installed yet; each with a test on a
+    recording before it goes live, as same and APRS.)
 
 ## Ideas and open investigations
 
