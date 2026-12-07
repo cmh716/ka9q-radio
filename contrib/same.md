@@ -280,8 +280,9 @@ Neither is pruned: alerts are a few a month, so the directory grows slowly.
   make it (`agreed`). Failing that, a character is taken where two copies
   agree, position by position, or the header isn't taken at all. One copy
   alone (the others missed) is taken if it's complete and well formed.
-  Only `agreed` alerts are notified: 47 CFR 11.33 asks a decoder for two
-  copies the same.
+  Home Assistant notifies only `agreed` alerts (47 CFR 11.33 asks a
+  decoder for two copies the same), as the ntfy example does; `same`'s own
+  command runs for the others too, with `SAME_AGREED=no`.
 - **Repeats.** The same header heard again, on any channel, while it's in
   force is a repeat: logged and recorded, not notified again.
 - **In force.** From its issue time for its duration (`+0030`: 30

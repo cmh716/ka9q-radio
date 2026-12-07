@@ -226,8 +226,10 @@ for DMR, D-STAR and YSF.
       ansible-vault, written 0600, never on a command line;
     - **update**: one host at a time (serial: 1), each checked before the
       next: radiod up with its channels started (its log), the services
-      active, no leftover processes; on a failure, stop there and
-      reinstall the previous build (kept aside);
+      active, no leftover processes; on a failure, stop there and put back
+      the host's last working state whole: its build, radiod config,
+      service units and settings together (kept aside as one release
+      before each update), since any of them could be what broke it;
     - check mode (--check --diff) showing what would change first.
     Then the soak table's "live" (TODO above) can be read from what the
     playbook installed on each host, and when.
