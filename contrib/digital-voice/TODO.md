@@ -101,8 +101,20 @@ for DMR, D-STAR and YSF.
     channels 454.025-454.650 are in DMR (SaiaNet), NXDN and analog use here
     (tone-survey, 2026-11-29; 454.050, the likeliest, carries SaiaNet DMR
     talkgroups). multimon-ng on a radiod FM channel, as rtl433-feed does.
-12. [ ] **APRS positions** (144.390): `aprs`/`aprsfeed` exist; feed their
-    positions into monitor's locator display with D-STAR's and YSF's.
+12. [ ] **APRS** (144.390): decoded by Dire Wolf, not packetd
+    (contrib/aprs.md, contrib/systemd/aprs.service, direwolf-aprs.conf,
+    src/aprs-test.sh; 2026-12-07). WA8LMF TNC test CD, tracks 1/2: Dire
+    Wolf 1001/980 at radiod's 24 kHz, multimon-ng 826/434, packetd 888/313.
+    radiod's channel (s16le, ssrc 144390, squelch held open: pcmrecord
+    waits for status, sent only while the channel is open) piped by
+    pcmrecord --stdout --raw --reacquire -t (a year) to direwolf, its log
+    ~/aprs. aprs-test.sh passes when its radiod isn't starved (this box's
+    live radiod at nice -10 can starve a test radiod for seconds). Waiting
+    for: the VHF receiver. Next: radio-mqtt following ~/aprs/*.log (an
+    aprs topic), positions into monitor's locator display with D-STAR's
+    and YSF's.
+    packetd (upstream): at 44.1 kHz it decodes nothing (samples per bit
+    36.75 rounded to 36): a small standalone fix to offer Phil.
 13. [x] **Reporting to other systems** (MQTT): contrib/radio-mqtt
     (radio-mqtt.md): radiod's and tone-survey's logs into MQTT messages:
     calls (start, end), grants, transmissions, radios' IDs, emergencies,

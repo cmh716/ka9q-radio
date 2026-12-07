@@ -1,0 +1,134 @@
+# APRS with Dire Wolf
+
+APRS (the Automatic Packet Reporting System) is 1200-baud AFSK packet radio
+on 144.390 MHz in North America: position reports from cars, hikers and
+balloons, weather stations, messages, and digipeaters and iGates relaying
+them. radiod receives the channel; Dire Wolf decodes it.
+
+```
+radiod (144.390 MHz, narrow FM, 16-bit audio)
+  -> pcmrecord --stdout --raw: the channel's audio on a pipe
+    -> direwolf: packets decoded, logged (~/aprs/YYYY-MM-DD.log),
+       served to APRS programs (KISS), and to APRS-IS (an iGate, optional)
+```
+
+## Why Dire Wolf
+
+ka9q-radio has its own AFSK decoder, `packetd` (with `aprs` and `aprsfeed`
+for positions and APRS-IS), but Dire Wolf decodes far more of what's
+heard. On the standard benchmark, the WA8LMF TNC test CD (track 1: real
+traffic, recorded clean; track 2: the same, muffled and harder), run on
+this receiver's software in December 2026:
+
+| Decoder | Track 1 | Track 2 |
+|---|---|---|
+| Dire Wolf 1.7 (defaults), 24 kHz | 1001 | 980 |
+| Dire Wolf 1.7 (defaults), 48 kHz | 1004 | 983 |
+| multimon-ng | 826 | 434 |
+| packetd, 24 kHz | 888 | 313 |
+| packetd, 48 kHz | 890 | 341 |
+
+On clean signals packetd gets nearly nine in ten of Dire Wolf's packets; on
+the harder track, a third. Dire Wolf runs several demodulators on each
+signal at once, which is what weak and slightly off-frequency stations
+need. (packetd decodes nothing at 44.1 kHz: it rounds its samples per bit,
+36.75, down to 36. radiod's rates, 24 and 48 kHz, divide evenly.)
+
+## 1. The channel in radiod
+
+A section of its own:
+
+```ini
+[aprs]
+mode = fm
+encoding = s16le
+data = aprs.local
+freq = 144m390
+ssrc = 144390
+squelch-open = -100
+squelch-close = -100
+```
+
+- `encoding = s16le`: pcmrecord's `--raw` passes the samples through as
+  radiod sends them, and Dire Wolf reads 16-bit little-endian (not the
+  global `encoding = opus`).
+- `ssrc = 144390`: a fixed SSRC, so the service picks this stream.
+- The squelch held open: radiod sends a channel's status (which pcmrecord
+  needs before it passes any audio on) only while the channel is open, and
+  pcmrecord's pipe mode ends after an idle spell. Dire Wolf decodes better
+  with the squelch open anyway, as from a radio's discriminator.
+
+Restart radiod, and listen: `monitor aprs.local` (the noise, and every few
+seconds a packet's buzz).
+
+## 2. Dire Wolf
+
+```sh
+sudo apt install direwolf
+cp ~/ka9q-radio/contrib/direwolf-aprs.conf ~/.config/direwolf.conf
+```
+
+The settings file receives only (`ADEVICE stdin null`: audio from the pipe,
+nothing to transmit with), and serves the packets on KISS TCP port 8001 for
+APRS programs (YAAC, Xastir, APRSIS32). Edit it for:
+
+- **An iGate** (the packets heard, to APRS-IS, for aprs.fi and the rest):
+  `MYCALL`, `IGSERVER` and `IGLOGIN` with your callsign and its passcode.
+  Receive only: nothing goes back to RF.
+- **The servers:** `KISSPORT 0` turns KISS off; they listen on every
+  interface, so firewall them on a machine that isn't private.
+
+## 3. The service
+
+`contrib/systemd/aprs.service` runs the pipe as a systemd user service. Its
+settings, in `~/.config/aprs.conf`:
+
+```sh
+APRS_GROUP=aprs.local
+APRS_SSRC=144390
+```
+
+(`APRS_RATE`, if the section's `samprate` isn't the `fm` preset's 24000.)
+Then:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp ~/ka9q-radio/contrib/systemd/aprs.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now aprs
+sudo loginctl enable-linger $USER      # to start at boot, logged in or not
+journalctl --user -u aprs -f           # the packets, as they're decoded
+```
+
+If pcmrecord or Dire Wolf stops, the other follows and systemd starts both
+again (10 s later).
+
+## 4. What it keeps
+
+`~/aprs/YYYY-MM-DD.log`, a day's packets as CSV: the channel, time, source,
+the station heard directly (`heard`), audio level, position, symbol, speed,
+course, altitude, comment... (Dire Wolf's own format; its user guide
+describes the columns.) They aren't pruned: a busy area's day is a few
+megabytes.
+
+## Checking it
+
+- `journalctl --user -u aprs -f`: Dire Wolf prints each packet, with its
+  audio level (`audio level = 48(12/9)`: Dire Wolf's guide suggests
+  around 50).
+- A packet heard at radiod but not decoded is usually weak or distorted:
+  `monitor` shows the channel's SNR.
+- `src/aprs-test.sh`: APRS packets (Dire Wolf's `gen_packets`) through a
+  test radiod (`iq_file`), pcmrecord and Dire Wolf, as the service runs
+  them: all decoded, with pcmrecord started with radiod or after it. Its
+  radiod plays in real time, so on a machine already busy with a live
+  radiod it can be starved of CPU: a run that got little audio is reported
+  skipped, and one that lost a packet or two can fail; run it on a quieter
+  machine to be sure.
+
+## Later
+
+- radio-mqtt following `~/aprs/*.log`: an `aprs` topic (stations heard,
+  positions), for Home Assistant (a map of nearby stations, your own car).
+- Dire Wolf also decodes 9600-baud packet (`-B 9600`, a second channel)
+  and SAME (`-B EAS`), though ka9q-radio's `same` does the alerts.
