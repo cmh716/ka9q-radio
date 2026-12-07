@@ -43,11 +43,11 @@ those still in force sent as current.) The three alerts, `sample`,
 the bridge is down: it keeps where it got to in their journals, and in
 same's log (`--state`, `~/.local/state/radio-mqtt/`), moving it on only once
 the alerts before it have been sent, and carries on from there when it
-starts. Within limits: the send queue holds 1000 messages, live ones,
-alerts and these checkpoints together, and full it drops its oldest. An
-alert dropped holds its source's place back, so a restart reads it
-again, but a backlog bigger than the queue (a long broker outage on a busy
-receiver) can overflow it again (a fix is on the TODO's deferred list).
+starts. Alerts are never dropped: they have a send queue of their own
+(1000), and while it's full the bridge stops reading until the broker
+takes some (the journals and same's log keep the rest; live messages wait
+too, and calls heard meanwhile aren't sent later). Live messages have their
+own queue (1000), its oldest dropped when it's full.
 same's log rotated meanwhile (moved aside in the same directory,
 as logrotate does: `alerts.jsonl.1`, `alerts.jsonl-20261206`; compressed
 ones aren't read): the rest of the file it was reading, then any rotated

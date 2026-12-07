@@ -290,56 +290,76 @@ class Mqtt:
 
 class Sender:
     """Messages sent by a thread of their own, so a slow or absent broker
-    never holds up reading the logs: a bounded queue (the oldest dropped
-    when it's full, and counted), the connection made again on a timer with
-    a growing pause (1 s to a minute), not by the messages, and the status
-    put back online whenever it is"""
+    never holds up reading the logs for live messages: a bounded queue for
+    those (the oldest dropped when it's full, and counted), the connection
+    made again on a timer with a growing pause (1 s to a minute), not by
+    the messages, and the status put back online whenever it is"""
 
-    # An alert source's journal cursor is kept only once the alerts before it
-    # are sent, at QoS 1, and acknowledged by the broker: mark() puts a
-    # checkpoint in the queue behind them, saved when the sender reaches it. An alert dropped (the queue full) stops its
-    # source's checkpoints for the rest of the run: a restart then sends
-    # again from before it (perhaps some twice: never one lost)
+    # Alerts (from an alert source: samples, new talkers, same) are never
+    # dropped: they have a queue of their own, and when it's full put()
+    # waits, so the reader stops (the journal and same's log hold the rest
+    # until the broker is back). An alert source's cursor is kept only once
+    # the alerts before it are sent, at QoS 1, and acknowledged by the
+    # broker: mark() puts a checkpoint in the alerts' queue behind them,
+    # saved when the sender reaches it. The sender takes alerts first.
 
-    def __init__(self, mqtt, size=1000, start=True):
+    def __init__(self, mqtt, size=1000, start=True, alert_size=1000):
         self.mqtt = mqtt
-        self.q = queue.Queue(maxsize=size)
+        self.q = queue.Queue(maxsize=size)         # live messages
+        self.aq = queue.Queue(maxsize=alert_size)  # alerts and their checkpoints
         self.dropped = 0
-        self.lost = set()  # (alert sources with an alert dropped: their checkpoints no longer kept)
         self.wait = 1.0
         self.next_try = 0.0
         if start:
             threading.Thread(target=self.run, daemon=True).start()
 
     def _put(self, item):
+        """A live message: the oldest dropped if the queue is full"""
         while True:
             try:
                 self.q.put_nowait(item)
                 return
             except queue.Full:
                 try:
-                    old = self.q.get_nowait()
-                    if old[0] == 'msg':
-                        self.dropped += 1
-                        if old[3] is not None:
-                            self.lost.add(old[3])
+                    self.q.get_nowait()
+                    self.dropped += 1
                 except queue.Empty:
                     pass
 
     def put(self, topic, payload, source=None, prepare=None):
-        """A message; source: the alert source it came from (its checkpoints
-        wait for it); prepare: the payload made afresh before each attempt
-        to send it (it may have waited)"""
-        self._put(('msg', topic, payload, source, prepare))
+        """A message; source: the alert source it came from (then it's an
+        alert: never dropped, put() waiting while the alerts' queue is
+        full; its checkpoints wait for it); prepare: the payload made afresh
+        before each attempt to send it (it may have waited)"""
+        item = ('msg', topic, payload, source, prepare)
+        if source is None:
+            self._put(item)
+        else:
+            self.aq.put(item)
 
     def mark(self, source, path, cursor):
-        """An alert source's journal cursor, kept once every message before it is sent"""
-        self._put(('mark', source, path, cursor))
+        """An alert source's journal cursor, kept once every alert before it is sent"""
+        self.aq.put(('mark', source, path, cursor))
 
     def checkpoint(self, item):
         _, source, path, cursor = item
-        if source not in self.lost:
-            save_cursor(path, cursor)
+        save_cursor(path, cursor)
+
+    def next_item(self):
+        """The next to send: an alert (or checkpoint) first, else a live
+        message (waiting up to a second); None if neither came"""
+        try:
+            return self.aq.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            return self.q.get(timeout=0.2)
+        except queue.Empty:
+            pass
+        try:
+            return self.aq.get(timeout=0.8)
+        except queue.Empty:
+            return None
 
     def failed(self):
         # (from the failure, not the attempt: a slow one mustn't use up the pause)
@@ -369,9 +389,8 @@ class Sender:
                       file=sys.stderr, flush=True)
                 reported = self.dropped
             if head is None:
-                try:
-                    head = self.q.get(timeout=1)
-                except queue.Empty:
+                head = self.next_item()
+                if head is None:
                     self.mqtt.ping()   # (the connection checked while idle, too)
                     continue
             if head[0] == 'mark':

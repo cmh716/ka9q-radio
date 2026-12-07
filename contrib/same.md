@@ -219,11 +219,9 @@ mosquitto_sub -h BROKER -t 'ka9q/+/same' -v
 ```
 
 Alerts go at QoS 1, and radio-mqtt keeps its place in the log, so none is
-skipped while it or the broker is down, within the bridge's send queue:
-1000 messages, shared with everything else it sends. A longer outage on a
-busy receiver can overflow it and drop alerts; a restart reads them again,
-but the same backlog can overflow it again (a fix is on the TODO's
-deferred list). One can arrive twice. The first time it
+skipped while it or the broker is down: alerts have a send queue of their
+own, and when it's full the bridge waits for the broker rather than drop
+one. One can arrive twice. The first time it
 follows the log it reads it from its start; each alert's time is checked
 as it's sent, those past it marked `expired`. See
 `radio-mqtt.md` for the fields.

@@ -564,19 +564,40 @@ snd2.put('ka9q/t/newtalker', 'alert 2', 'talkers')
 snd2.mark('talkers', cdir / 'talkers.cursor', 'k2')
 _t.sleep(1.0)
 check(rm.read_cursor(cdir / 'talkers.cursor') == 'k1', 'an alert not sent (the broker away): its cursor not kept, a restart sends it')
-# A full queue dropping an alert: its source's cursor no longer kept this run
+# A full live queue drops only live messages: alerts and their checkpoints have a queue of their own
 snd3 = rm.Sender(FakeMqtt(), size=2, start=False)
 snd3.put('ka9q/t/newtalker', 'alert 3', 'talkers')
 snd3.mark('talkers', cdir / 'drop.cursor', 'k3')
-snd3.put('ka9q/t/call', 'x')
-snd3.put('ka9q/t/call', 'y')    # (the alert, then its mark, dropped)
-snd3.mark('talkers', cdir / 'drop.cursor', 'k4')
-while not snd3.q.empty():
-    item = snd3.q.get()
-    if item[0] == 'mark':
-        snd3.checkpoint(item)
-check('talkers' in snd3.lost and rm.read_cursor(cdir / 'drop.cursor') is None,
-      "an alert dropped from a full queue: its source's later cursors not kept (a restart sends again from before it)")
+for k in range(5):
+    snd3.put('ka9q/t/call', f'call {k}')   # (three of them dropped)
+items = []
+while True:
+    it = snd3.next_item()
+    if it is None:
+        break
+    items.append(it)
+check([i[2] if i[0] == 'msg' else 'mark ' + i[3] for i in items] == ['alert 3', 'mark k3', 'call 3', 'call 4'] and snd3.dropped == 3,
+      f'a full live queue: the oldest live messages dropped, the alert and its checkpoint kept, alerts first ({[i[2] if i[0] == "msg" else i[3] for i in items]})')
+# A backlog of more alerts than their queue holds, the broker away: the reader waits, none dropped, all sent in order once it's back
+fm5 = FakeMqtt()
+fm5.ok = False
+snd5 = rm.Sender(fm5, alert_size=3)
+done = threading.Event()
+def reader():
+    for k in range(8):
+        snd5.put('ka9q/t/same', f'alert {k}', 'same')   # (waits while the alerts' queue is full)
+    done.set()
+threading.Thread(target=reader, daemon=True).start()
+_t.sleep(1.5)
+waiting = not done.is_set()
+fm5.ok = True
+done.wait(20)
+for _ in range(200):
+    if len(fm5.sent) == 8:
+        break
+    _t.sleep(0.05)
+check(waiting and fm5.sent == [f'alert {k}' for k in range(8)] and snd5.dropped == 0,
+      f'eight alerts, a queue of three, the broker away: the reader waited, then all eight sent in order, none dropped ({fm5.sent})')
 
 # same's alerts.jsonl: each alert, and its recording, a same message as logged
 alert = ('{"type":"alert","time":"2026-12-09 11:00:12","frequency":"162.5500","text":"ZCZC-WXR-RWT-036029+0015-3431600-KBUF/NWS-",'
