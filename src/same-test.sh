@@ -129,7 +129,7 @@ log="$dir/trail/alerts.jsonl"
 mkdir "$dir/net" "$dir/netcmd"
 cat > "$dir/send.py" <<'PY'
 import socket, struct, sys, time
-path, group, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+path, group, port, ssrc = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 data = open(path, 'rb').read()
 pcm = data[data.index(b'data') + 8:]
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -139,23 +139,27 @@ n = 882  # 20 ms at 44.1 kHz
 seq, ts, t0 = 0, 0, time.monotonic()
 # radiod's status for the stream (its SSRC, 162.55 MHz), 12 s in: after the
 # first warning's header is decoded, before its recording ends
-status = bytes([0, 18, 2]) + (0x5a4e).to_bytes(2, 'big') + bytes([33, 8]) + struct.pack('>d', 162.55e6) + bytes([0])
+status = bytes([0, 18, 4]) + ssrc.to_bytes(4, 'big') + bytes([33, 8]) + struct.pack('>d', 162.55e6) + bytes([0])
 for k in range(0, len(pcm) // 2, n):
     if k <= 12 * 44100 < k + n:
         s.sendto(status, (group, port + 2))
     frame = pcm[2 * k:2 * (k + n)]
     be = b''.join(frame[i + 1:i + 2] + frame[i:i + 1] for i in range(0, len(frame), 2))  # (to big-endian)
-    s.sendto(struct.pack('!BBHII', 0x80, 11, seq & 0xffff, ts & 0xffffffff, 0x5a4e) + be, (group, port))
+    s.sendto(struct.pack('!BBHII', 0x80, 11, seq & 0xffff, ts & 0xffffffff, ssrc) + be, (group, port))
     seq += 1
     ts += len(frame) // 2
     ahead = (k / 44100) / 10 - (time.monotonic() - t0)  # ten times real time
     if ahead > 0:
         time.sleep(ahead)
 PY
-SAME_OUT="$dir/netcmd" setsid ./same -d "$dir/net" -L 036029 -m 45 -c "$cmd" 239.77.1.40 > "$dir/net.stdout" 2> "$dir/net.stderr" &
+# (a group and SSRC of this run's own: another run at the same time, on
+# this host, mustn't be heard)
+group="239.77.$(( ($$ >> 8) % 256 )).$(( $$ % 256 ))"
+ssrc=$(( ($$ << 8 | 0x5a) & 0x7fffffff ))
+SAME_OUT="$dir/netcmd" setsid ./same -d "$dir/net" -L 036029 -m 45 -c "$cmd" "$group" > "$dir/net.stdout" 2> "$dir/net.stderr" &
 pgid=$!
 sleep 1
-python3 -I "$dir/send.py" "$dir/b.wav" 239.77.1.40 5004
+python3 -I "$dir/send.py" "$dir/b.wav" "$group" 5004 "$ssrc"
 sleep 3
 kill -TERM "$pgid" 2>/dev/null || true
 for t in $(seq 1 50); do
