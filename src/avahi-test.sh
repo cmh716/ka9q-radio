@@ -105,33 +105,40 @@ start() {
   fi
   sleep 2  # (the publishers run, print and exit meanwhile)
 }
+# The group's processes other than radiod itself, alive or zombie (a
+# publisher still running, or exited and not reaped)
+others() {
+  ps -eo pgid=,pid=,stat=,comm= | awk -v g="$pgid" -v p="$pid" '$1 == g && $2 != p' | wc -l
+}
+# radiod stopped: the group checked first (a radiod stuck in the kernel
+# mustn't hang the test in wait), its survivors named at the deadline
 stop() {
   kill_group
-  wait "$pid" 2>/dev/null || true
   if [ "$(group_left)" != 0 ]; then
-    bad "radiod's group not stopped: $(group_left) left"
+    bad "radiod's group not stopped: $(ps -eo pgid=,pid=,stat=,comm= | awk -v g="$pgid" '$1 == g {print $2 "(" $4 "," $3 ")"}' | tr '\n' ' ')"
+  else
+    wait "$pid" 2>/dev/null || true
   fi
   pgid=
 }
 # Each publisher command radiod logged ("avahi-publish-service --no-fail
 # ..."), and the exact line its stand-in printed for it ("avahi-publish-
 # service: stand-in avahi-publish-service for --no-fail ..."): how many
-# commands of a kind, how many without their line
+# commands of a kind, and how many lines differ between those expected (one
+# per command) and those printed, compared sorted with duplicates kept
+# (two identical commands need two lines)
 commands() { grep -c "^$1 " "$dir/log" || true; }
 unanswered() {
-  n=0
-  grep "^$1 " "$dir/log" > "$dir/cmds" || true
-  while IFS= read -r cmd; do
-    args=${cmd#"$1 "}
-    grep -qxF "$1: stand-in $1 for $args" "$dir/log" || n=$((n + 1))
-  done < "$dir/cmds"
-  echo $n
+  grep "^$1 " "$dir/log" | sed "s|^$1 |$1: stand-in $1 for |" | sort > "$dir/expected" || true
+  grep "^$1: stand-in $1 for " "$dir/log" | sort > "$dir/actual" || true
+  diff "$dir/expected" "$dir/actual" | grep -c '^[<>]' || true
 }
 
 # 1: publishers that print and exit at once
 start "$dir/bin:/usr/bin:/bin"
 radiods=$(pgrep -g "$pgid" -x radiod | wc -l)
 zombies=$(ps --ppid "$pid" -o stat= 2>/dev/null | grep -c Z || true)
+alone=$(others)
 svc=$(commands avahi-publish-service)
 adr=$(commands avahi-publish-address)
 svc_missing=$(unanswered avahi-publish-service)
@@ -140,6 +147,8 @@ spliced=$(grep 'stand-in' "$dir/log" | grep -cv '^avahi-publish-\(service\|addre
 stop
 [ "$radiods" = 1 ] && ok "publishers that exit at once: one radiod" || bad "publishers that exit at once: $radiods radiods"
 [ "$zombies" = 0 ] && ok "...each reaped: no zombie children" || bad "...$zombies zombie children (publishers not reaped)"
+[ "$alone" = 0 ] && ok "...radiod alone in its group: every publisher gone, none still running" \
+  || bad "...$alone other processes in radiod's group (a publisher still running, or not reaped)"
 # (a service for the global status and each section, an address for each)
 [ "$svc" -ge 4 ] && [ "$adr" -ge 3 ] && [ "$svc_missing" = 0 ] && [ "$adr_missing" = 0 ] \
   && ok "...each publisher's line in the log exactly, under its name ($svc services, $adr addresses)" \

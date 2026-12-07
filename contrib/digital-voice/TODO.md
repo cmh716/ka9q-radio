@@ -381,14 +381,6 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - src/avahi-test.sh (Codex on f63fa003): stop() waits for radiod
-    before checking for survivors, so one stuck in the kernel hangs the
-    test: check the group first, fail with the PIDs at the deadline; the
-    reaping check counts zombies only, so a stand-in that prints and then
-    hangs passes: before stopping, require the group to be radiod alone
-    (live publishers and zombies counted); each logged command searches
-    the whole log, so two identical commands pass on one response:
-    compare the sorted expected and actual lines, duplicates kept.
   - contrib/home-assistant "Radio new talker" (Codex on 4fe1f481): two
     copies of one alert arriving within one notification's time both
     notify (each copy's repeat judged on arrival, before the first is
