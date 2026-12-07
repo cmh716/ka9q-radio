@@ -120,6 +120,8 @@ struct session {
   bool expired;                        // heard after its purge time
   time_t until;                        // in force until (Unix seconds)
   time_t heard;                        // when its header was decoded (Unix seconds: the log's "time" is local, and repeats at DST's end)
+  char at[32];                         // where, then (status may name the frequency, or retune, before its recording ends)
+  char id[96];                         // its ID, made then, the recording's line the same
 };
 static struct session Sessions[MAX_SESSIONS];
 
@@ -442,8 +444,8 @@ static void log_json(struct session const *sp,char const *type,char const *file,
     return;
   }
   struct same_message const *m = &sp->msg;
-  char freq[32],iss[32];
-  where(sp,freq,sizeof freq,false);
+  char iss[32];
+  char const *freq = sp->at; // (the header's: the recording's line the same)
   fprintf(fp,"{\"type\":");
   json_string(fp,type);
   fprintf(fp,",\"time\":");
@@ -451,13 +453,8 @@ static void log_json(struct session const *sp,char const *type,char const *file,
   fprintf(fp,",\"frequency\":");
   json_string(fp,freq);
   if(m->kind == SAME_HEADER){
-    // A message's ID, the same for the alert and its recording: when its
-    // header was decoded (Unix seconds), where and what (one channel
-    // decodes one header a second at most)
-    char id[96];
-    snprintf(id,sizeof id,"%lld-%s-%s",(long long)sp->heard,freq,m->event);
     fprintf(fp,",\"heard\":%lld,\"id\":",(long long)sp->heard);
-    json_string(fp,id);
+    json_string(fp,sp->id);
   }
   if(m->kind == SAME_HEADER){
     char const *name = same_event_name(m->event);
@@ -567,6 +564,11 @@ static void header(struct session *sp,struct same_message const *m){
   strftime(sp->when,sizeof sp->when,"%Y-%m-%d %H:%M:%S",&tm);
   strftime(stamp,sizeof stamp,"%Y%m%dT%H%M%S",&tm);
   sp->heard = now;
+  // Where and its ID, fixed now (the recording's line the same, whatever
+  // status says meanwhile): when its header was decoded (Unix seconds),
+  // where and what (one channel decodes one header a second at most)
+  where(sp,sp->at,sizeof sp->at,false);
+  snprintf(sp->id,sizeof sp->id,"%lld-%s-%s",(long long)sp->heard,sp->at,m->event);
   sp->until = in_force_until(m,now);
   sp->expired = now > sp->until; // (heard after its time: logged and recorded, nobody told)
   sp->repeat = !sp->expired && repeat(m,now);

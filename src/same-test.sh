@@ -137,7 +137,12 @@ s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 0)
 s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
 n = 882  # 20 ms at 44.1 kHz
 seq, ts, t0 = 0, 0, time.monotonic()
+# radiod's status for the stream (its SSRC, 162.55 MHz), 12 s in: after the
+# first warning's header is decoded, before its recording ends
+status = bytes([0, 18, 2]) + (0x5a4e).to_bytes(2, 'big') + bytes([33, 8]) + struct.pack('>d', 162.55e6) + bytes([0])
 for k in range(0, len(pcm) // 2, n):
+    if k <= 12 * 44100 < k + n:
+        s.sendto(status, (group, port + 2))
     frame = pcm[2 * k:2 * (k + n)]
     be = b''.join(frame[i + 1:i + 2] + frame[i:i + 1] for i in range(0, len(frame), 2))  # (to big-endian)
     s.sendto(struct.pack('!BBHII', 0x80, 11, seq & 0xffff, ts & 0xffffffff, 0x5a4e) + be, (group, port))
@@ -165,6 +170,15 @@ if [ -f "$log" ]; then
   five && [ "$(alerts '"event":"TOR".*"repeat":true')" = 1 ] && [ "$(grep -c '"type":"recorded"' "$log")" = 5 ] && json_ok "$log" \
     && ok "over RTP multicast: the same five alerts, the repeat, five recordings" \
     || { bad "over RTP multicast: alerts wrong"; cat "$dir/net.stdout" "$dir/net.stderr"; }
+  python3 -I -c 'import json, sys
+lines = [json.loads(x) for x in open(sys.argv[1])]
+first = lines[0]
+assert first["type"] == "alert" and first["frequency"].startswith("ssrc"), first
+rec = [p for p in lines if p["type"] == "recorded" and p["id"] == first["id"]]
+assert len(rec) == 1 and rec[0]["frequency"] == first["frequency"], rec
+assert all(p["frequency"] == "162.5500" for p in lines if p["id"] != first["id"]), lines' "$log" \
+    && ok "...status naming the frequency during the first recording: its line keeps its alert ID, later ones 162.5500" \
+    || { bad "...IDs across status:"; cat "$log"; }
   python3 -I -c 'import json, sys, datetime
 for line in open(sys.argv[1]):
     p = json.loads(line)
