@@ -604,14 +604,15 @@ slog, scur = sdir / 'alerts.jsonl', sdir / 'state' / 'same.cursor'
 slog.write_text('{"old":1}\n')
 got, sq = follow_alerts_items(slog, scur, 0, 0)
 _t.sleep(0.3)
-first = rm.read_cursor(scur)
+first = rm.parse_file_cursor(rm.read_cursor(scur))
 with open(slog, 'a') as f:
     f.write('{"a":1}\n')
 _t.sleep(0.3)
-got = [sq.get(timeout=2)]
-check(first is not None and got[0][2] == '{"a":1}\n' and rm.parse_file_cursor(got[0][3])[2] == slog.stat().st_size,
-      f"no cursor yet: from the log's end (kept at once), each line with its cursor ({first}, {got})")
-rm.save_cursor(scur, got[0][3])          # (sent: kept)
+got = [sq.get(timeout=2), sq.get(timeout=2)]
+check(first is not None and first[2] == 0 and [g[2] for g in got] == ['{"old":1}\n', '{"a":1}\n']
+      and rm.parse_file_cursor(got[1][3])[2] == slog.stat().st_size,
+      f"no cursor yet, the log there already: from its start (kept at once), each line with its cursor ({first}, {got})")
+rm.save_cursor(scur, got[1][3])          # (sent: kept)
 with open(slog, 'a') as f:               # (written while the bridge was down)
     f.write('{"b":2}\n{"c":3}\n')
 got, _ = follow_alerts_items(slog, scur, 2)

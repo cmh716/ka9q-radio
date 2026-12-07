@@ -776,18 +776,19 @@ def follow_alerts(path, source, q, cursor_file, poll=0.5):
     starts: just after the cursor kept, if it's this file (its start if the
     file is shorter: begun again). The cursor's file moved aside (rotated
     while the bridge was down) and still in the same directory: the rest of
-    it first, then this one from its start. With no cursor: the file's end,
-    or, if there's no file yet, its start when it comes (it's new: none of
-    it may be missed); either kept at once. Across a rotation while running,
-    as follow_file: the old to its end, the new from its start"""
-    f, ino, started = None, None, False
+    it first, then this one from its start. With no cursor (the first
+    start): the file's start, whether it's there already or comes later,
+    kept at once: nothing in it missed, however the bridge's start and the
+    log's first line fall (its old alerts are sent marked expired: see
+    same_line). Across a rotation while running, as follow_file: the old to
+    its end, the new from its start"""
+    f, ino = None, None
     old = []  # (rotated files left to finish first, in order: their handles and inodes)
     while True:
         if f is None:
             try:
                 f = open(path, 'rb')
             except OSError:
-                started = True   # (no file yet: when it comes, all of it)
                 time.sleep(poll)
                 continue
             st = os.fstat(f.fileno())
@@ -816,12 +817,8 @@ def follow_alerts(path, source, q, cursor_file, poll=0.5):
                             old.append((bf, (bst.st_dev, bst.st_ino)))
                         except OSError:
                             pass
-            elif not started:
-                f.seek(0, os.SEEK_END)
-                save_cursor(cursor_file, file_cursor(ino, f.tell()))
             else:
                 save_cursor(cursor_file, file_cursor(ino, 0))  # (a restart before its first line is sent: from its start)
-            started = True
         if old:
             of, oino = old[0]
             line = of.readline()

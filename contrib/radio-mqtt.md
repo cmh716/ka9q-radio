@@ -36,7 +36,9 @@ talkgroup or talker changes, when the channel says nothing's on, or after
 5 s without a word of it. A conventional P25 channel's calls aren't in
 radiod's log yet: only its trunked calls are.
 
-The three alerts, `sample`, `newtalker` and `same`, aren't skipped while
+(same's log, the first time it's followed, is read from its start: its
+older alerts go out marked `expired`.) The three alerts, `sample`,
+`newtalker` and `same`, aren't skipped while
 the bridge is down: it keeps where it got to in their journals, and in
 same's log (`--state`, `~/.local/state/radio-mqtt/`), moving it on only once
 the alerts before it have been sent, and carries on from there when it

@@ -143,11 +143,9 @@ SAME_OPTIONS=-L 036029
 to `~/same` (a `-d` in `SAME_OPTIONS` changes that, but radio-mqtt's
 `--same` must then follow it).
 
-If you'll use MQTT (section 6), have radio-mqtt running, a version with
-`--same`, before `same` starts for the first time: it then reads the log
-from its start when `same` makes it. A radio-mqtt started for the first
-time on a log that's already there begins at its end: alerts logged before
-aren't sent. Then:
+With MQTT (section 6), it doesn't matter which starts first: radio-mqtt,
+the first time it follows the log, reads it from its start (alerts from
+before then go out marked `expired`, and aren't notified). Then:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -218,8 +216,9 @@ mosquitto_sub -h BROKER -t 'ka9q/+/same' -v
 ```
 
 Alerts go at QoS 1, and radio-mqtt keeps its place in the log, so none is
-skipped while it or the broker is down, once it has started following the
-log (see section 5 on the first start); one can arrive twice. See
+skipped while it or the broker is down; one can arrive twice. The first
+time it follows the log it reads it from its start: older alerts go out
+marked `expired`. See
 `radio-mqtt.md` for the fields.
 
 ## 7. Home Assistant
@@ -302,8 +301,10 @@ Neither is pruned: alerts are a few a month, so the directory grows slowly.
   test (they skip when the weather is active). A recording of the channel
   (`pcmrecord`) can be decoded later with `same -i`.
 - **Alerts marked `majority` or `one alone`, not `agreed`:** weak
-  reception: copies were damaged. They're logged and recorded, not
-  notified. A better antenna, or the nearer transmitter, helps.
+  reception: copies were damaged. They're logged and recorded; Home
+  Assistant and the ntfy example don't notify them (a `-c` command of your
+  own gets them, `SAME_AGREED=no`). A better antenna, or the nearer
+  transmitter, helps.
 - **Every alert `expired`:** the receiver's clock is wrong.
 - **Alerts logged, but not in Home Assistant:** check `wanted` is true in
   `alerts.jsonl` (your `-L` codes), radio-mqtt is running and following
