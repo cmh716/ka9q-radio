@@ -258,8 +258,9 @@ for DMR, D-STAR and YSF.
     (Codex). So two Dire Wolf instances (two aprs-pipes, -B AIS, each its
     own log and KISS port), or a combiner interleaving the two streams
     into one stereo feed. aprs-pipe passes Dire Wolf no options of its own
-    (group, SSRC, rate, config and log only): AIS needs -B AIS (and -A),
-    so first give aprs-pipe a way to pass them (eg DIREWOLF_OPTIONS, as
+    (group, SSRC, rate, config and log only): AIS needs -B AIS (the
+    modem; -A only if ships are wanted as APRS objects too), so first give
+    aprs-pipe a way to pass them (eg DIREWOLF_OPTIONS, as
     rtl433-feed takes RTL433_OPTIONS), or the modem from the config file
     if Dire Wolf's config can select AIS (to check), or an AIS wrapper. Lake Erie, the Niagara River and Buffalo harbor
     (freighters in season). To try first: the channel's width and rate
