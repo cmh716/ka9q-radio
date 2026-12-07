@@ -52,6 +52,7 @@ MQTT_PASSWORD (as rtl_433_mqtt_hass.py takes them).
 import argparse
 import datetime
 import json
+import math
 import os
 import queue
 import re
@@ -735,7 +736,8 @@ def rotation_key(name, mtime):
     that ties, by the rotation's own order (alerts.jsonl.2 before .1; dated
     or other names by name)"""
     tail = name.rpartition('.')[2]
-    return (mtime, 0, -int(tail)) if tail.isdigit() else (mtime, 1, name)
+    # (ASCII digits only: str.isdigit() takes '²', which int() doesn't)
+    return (mtime, 0, -int(tail)) if tail and all('0' <= c <= '9' for c in tail) else (mtime, 1, name)
 
 
 def rotated_after(path, after, skip):
@@ -866,6 +868,19 @@ def same_until(p):
         return None
 
 
+def finite(v):
+    """A logged value with JSON's numbers only: infinity and NaN (which
+    Python's json reads, and would write back, but strict JSON hasn't)
+    made null"""
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    if isinstance(v, dict):
+        return {k: finite(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [finite(x) for x in v]
+    return v
+
+
 def same_fresh(text, now=None):
     """A same message's payload as of now (just before each attempt to send
     it: it may have waited, the broker away): expired if past its time"""
@@ -890,6 +905,7 @@ def same_line(line, emit, now=None):
     except ValueError:
         return
     if isinstance(p, dict) and p.get('type') in ('alert', 'recorded') and isinstance(p.get('text'), str):
+        p = finite(p)
         until = same_until(p)
         if until is not None and (now or time.time()) > until:
             p['expired'] = True

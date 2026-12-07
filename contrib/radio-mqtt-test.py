@@ -798,6 +798,8 @@ check(ok3 and len(made) == 2 and [x[4] for x in qos_seen if x[3] == 'ka9q/t/same
 got = []
 rm.same_line('{"type":"alert","text":"ZCZC","expired":false,"issued":"2026-01-01T00:00:00Z","purge_minutes":1e309}',
               lambda k, p: got.append(p))
+wire = _json.dumps(got[0], separators=(',', ':'), allow_nan=False) if got else ''
+check('"purge_minutes":null' in wire, f'...made null: the payload strict JSON ({wire})')
 check(got and got[0]['expired'] is False and rm.same_until({'issued': '2026-01-01T00:00:00Z', 'purge_minutes': 1e309}) is None
       and rm.same_until({'issued': '2026-01-01T00:00:00Z', 'purge_minutes': True}) is None,
       f'purge_minutes not a whole number in range: no until, no exception ({got})')
@@ -818,6 +820,23 @@ s2 = (tdir2 / 'alerts.jsonl.2').stat()
 rm.save_cursor(tcur, rm.file_cursor((s2.st_dev, s2.st_ino), 0))             # (.2 not read yet)
 got, _ = follow_alerts_items(tlog, tcur, 3)
 check([g[2] for g in got] == ['{"t2":2}\n', '{"t1":1}\n', '{"tn":0}\n'], f'...and a later one, tied, still read ({got})')
+
+# A rotated file's suffix of digits that aren't ASCII ('²'): not a number, and the follower lives on
+check(rm.rotation_key('alerts.jsonl.\u00b2', 5) == (5, 1, 'alerts.jsonl.\u00b2') and rm.rotation_key('alerts.jsonl.3', 5) == (5, 0, -3),
+      "a suffix of '\u00b2': a name, not a number; .3 a number")
+udir = Path(tempfile.mkdtemp())
+ulog, ucur = udir / 'alerts.jsonl', udir / 'state' / 'u.cursor'
+ulog.write_text('{"u0":0}\n')
+ust = ulog.stat()
+rm.save_cursor(ucur, rm.file_cursor((ust.st_dev, ust.st_ino), 0))
+_os.rename(ulog, udir / 'alerts.jsonl.1')
+(udir / 'alerts.jsonl.\u00b2').write_text('{"u2":2}\n')
+_os.utime(udir / 'alerts.jsonl.1', (1000, 1000))
+_os.utime(udir / 'alerts.jsonl.\u00b2', (2000, 2000))
+ulog.write_text('{"un":9}\n')
+got, _ = follow_alerts_items(ulog, ucur, 3)
+check([g[2] for g in got] == ['{"u0":0}\n', '{"u2":2}\n', '{"un":9}\n'],
+      f"a rotation named alerts.jsonl.\u00b2 while down: read in its place, the follower not stopped ({got})")
 
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
