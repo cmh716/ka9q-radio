@@ -308,7 +308,7 @@ static bool ogg_begin(struct session *sp){
   char const *name = same_event_name(m->event);
   char title[128],freq[32],locs[256],iss[32],purge[16];
   snprintf(title,sizeof title,"%s",name != NULL ? name : m->event);
-  where(sp,freq,sizeof freq,false);
+  snprintf(freq,sizeof freq,"%s",sp->at); // (the header's: as its log lines, whatever status says meanwhile)
   locations(m,locs,sizeof locs," ");
   issued(m,audio_time(sp),iss,sizeof iss);
   snprintf(purge,sizeof purge,"%d",m->purge_minutes);
@@ -405,7 +405,7 @@ static void run_command(struct session const *sp,char const *stage,char const *f
   }
   struct same_message const *m = &sp->msg;
   char freq[32],locs[256],iss[32],num[16];
-  where(sp,freq,sizeof freq,false);
+  snprintf(freq,sizeof freq,"%s",sp->at); // (the header's: as its log lines, whatever status says meanwhile)
   locations(m,locs,sizeof locs," ");
   issued(m,audio_time(sp),iss,sizeof iss);
   char const *name = same_event_name(m->event);

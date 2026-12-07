@@ -179,6 +179,10 @@ assert len(rec) == 1 and rec[0]["frequency"] == first["frequency"], rec
 assert all(p["frequency"] == "162.5500" for p in lines if p["id"] != first["id"]), lines' "$log" \
     && ok "...status naming the frequency during the first recording: its line keeps its alert ID, later ones 162.5500" \
     || { bad "...IDs across status:"; cat "$log"; }
+  hf=$(grep '^SAME_FREQ=' "$dir/netcmd"/TOR-header-*.env); rf=$(grep '^SAME_FREQ=' "$dir/netcmd"/TOR-recorded-*.env)
+  [ "$hf" = "$rf" ] && [ "${hf#SAME_FREQ=ssrc}" != "$hf" ] \
+    && ok "...the command at the header and when recorded: the same SAME_FREQ (the header's, $hf)" \
+    || bad "...the command's SAME_FREQ: $hf at the header, $rf when recorded"
   python3 -I -c 'import json, sys, datetime
 for line in open(sys.argv[1]):
     p = json.loads(line)
