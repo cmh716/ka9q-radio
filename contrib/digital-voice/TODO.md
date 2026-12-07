@@ -257,7 +257,11 @@ for DMR, D-STAR and YSF.
     ACHANNELS 2 alone would take one stream's successive samples as stereo
     (Codex). So two Dire Wolf instances (two aprs-pipes, -B AIS, each its
     own log and KISS port), or a combiner interleaving the two streams
-    into one stereo feed. Lake Erie, the Niagara River and Buffalo harbor
+    into one stereo feed. aprs-pipe passes Dire Wolf no options of its own
+    (group, SSRC, rate, config and log only): AIS needs -B AIS (and -A),
+    so first give aprs-pipe a way to pass them (eg DIREWOLF_OPTIONS, as
+    rtl433-feed takes RTL433_OPTIONS), or the modem from the config file
+    if Dire Wolf's config can select AIS (to check), or an AIS wrapper. Lake Erie, the Niagara River and Buffalo harbor
     (freighters in season). To try first: the channel's width and rate
     for 9600 baud (flat FM, no de-emphasis: the fm preset, perhaps wider
     and 48 kHz); then the ships into radio-mqtt and a Home Assistant map.
