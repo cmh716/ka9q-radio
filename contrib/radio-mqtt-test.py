@@ -860,5 +860,39 @@ got, _ = follow_alerts_items(ulog, ucur, 3)
 check([g[2] for g in got] == ['{"u0":0}\n', '{"u2":2}\n', '{"un":9}\n'],
       f"a rotation named alerts.jsonl.\u00b2 while down: read in its place, the follower not stopped ({got})")
 
+# The alert sources' lines have a reader of their own: with the broker away and the alerts' queue full,
+# that reader waits, and live messages still go into theirs at once (none kept to be sent stale)
+class Gate(FakeMqtt):
+    def publish(self, topic, payload, retain=False, qos=0, prepare=None):
+        if not self.ok:
+            return False
+        self.sent.append(prepare(payload) if prepare else payload)
+        return True
+fm6 = Gate()
+fm6.ok = False
+snd6 = rm.Sender(fm6, size=5, alert_size=2)
+lines6 = qmod.Queue(maxsize=100)
+gdir = Path(tempfile.mkdtemp())
+threading.Thread(target=rm.alert_reader, args=(lines6, snd6, 'ka9q/t', {'same': gdir / 'same.cursor'}), daemon=True).start()
+alert_line = '{"type":"alert","text":"ZCZC-WXR-TOR-036029+0030-3431600-KBUF/NWS-","event":"TOR","expired":false}'
+for k in range(6):
+    lines6.put(('same', 0.0, alert_line.replace('TOR', f'TO{k}'), f'1 2 {k + 1}'))
+_t.sleep(1.0)
+t0 = _t.monotonic()
+for k in range(20):
+    snd6.put('ka9q/t/call', f'live {k}')   # (the live loop's puts)
+live_took = _t.monotonic() - t0
+backlog = lines6.qsize()
+check(live_took < 0.5 and backlog > 0 and snd6.dropped >= 15,
+      f'the broker away, the alerts\' queue full: their reader waits ({backlog} lines left), live puts return at once ({live_took:.3f} s), the oldest live dropped ({snd6.dropped})')
+fm6.ok = True
+for _ in range(200):
+    if lines6.qsize() == 0 and sum(1 for x in fm6.sent if '"TO' in x) == 6:
+        break
+    _t.sleep(0.05)
+alerts6 = [x for x in fm6.sent if '"TO' in x]
+check(len(alerts6) == 6 and rm.read_cursor(gdir / 'same.cursor') == '1 2 6',
+      f'...the broker back: all six alerts sent, the cursor at the last ({len(alerts6)}, {rm.read_cursor(gdir / "same.cursor")})')
+
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

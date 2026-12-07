@@ -928,6 +928,33 @@ def same_line(line, emit, now=None):
         emit('same', p)
 
 
+# --- the alert sources' lines, read apart from the live ones ---
+
+def alert_reader(lines, sender, prefix, cursor_files, show=False):
+    """The alert sources' lines (voice samples, new talkers, same), in a
+    thread of their own: their alerts and checkpoints into the sender, which
+    waits while its alerts' queue is full (the broker away). Only this
+    thread waits then: the live sources' loop goes on (its messages dropped
+    oldest-first while the broker is away, not kept to be sent stale)"""
+    while True:
+        source, t, msg, cursor = lines.get()
+
+        def emit(kind, payload):
+            text = json.dumps(payload, separators=(',', ':'))
+            if show:
+                print(f'{prefix}/{kind} {text}', flush=True)
+            sender.put(f'{prefix}/{kind}', text, source, same_fresh if kind == 'same' else None)
+
+        if source == 'talkers':
+            talkers_line(msg, t, emit)
+        elif source == 'same':
+            same_line(msg, emit)
+        elif source == 'samples':
+            tone_line(msg, t, emit, None)   # (a sample's line needs no licence lookup)
+        if cursor:
+            sender.mark(source, cursor_files[source], cursor)  # (kept once its alerts are sent)
+
+
 # --- the journal ---
 
 def read_cursor(path):
@@ -1036,13 +1063,11 @@ def main(argv=None):
 
     sender = Sender(mqtt)
 
-    alert_source = [None]  # (the alert source whose line is being read: its messages tagged)
-
-    def emit(kind, payload):
+    def emit(kind, payload):  # (the live sources': the alerts' are alert_reader's)
         text = json.dumps(payload, separators=(',', ':'))
         if a.print:
             print(f'{prefix}/{kind} {text}', flush=True)
-        sender.put(f'{prefix}/{kind}', text, alert_source[0], same_fresh if kind == 'same' else None)
+        sender.put(f'{prefix}/{kind}', text)
 
     def emit_raw(topic, text):
         if a.print:
@@ -1052,6 +1077,7 @@ def main(argv=None):
     rtl433_base = (a.rtl433_prefix or f'rtl_433/{socket.gethostname().split(".")[0]}').rstrip('/')
 
     q = queue.Queue(maxsize=10000)  # (full: journalctl waits, its pipe holds the rest)
+    alert_lines = queue.Queue(maxsize=1000)  # (the alert sources': their own reader, alert_reader)
     # (the alerts' sources resume from their cursors after a restart: voice
     # samples, from tone-survey's journal on their own, and new talkers; the
     # rest is live only)
@@ -1065,7 +1091,8 @@ def main(argv=None):
     if a.talkers:
         sources.append((['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', a.talkers], 'talkers'))
     for cmd, name in sources:
-        threading.Thread(target=follow, args=(cmd, name, q, cursors.get(name)), daemon=True).start()
+        threading.Thread(target=follow, args=(cmd, name, alert_lines if name in cursors else q, cursors.get(name)),
+                         daemon=True).start()
     rtl433 = Path(os.path.expanduser(a.rtl433)) if a.rtl433 else None
     if rtl433 is not None:
         # (whether it's there yet or not: it waits for the file, eg the bridge
@@ -1073,28 +1100,19 @@ def main(argv=None):
         threading.Thread(target=follow_file, args=(rtl433, 'rtl433', q), daemon=True).start()
     if a.same:
         same_log = Path(os.path.expanduser(a.same))
-        threading.Thread(target=follow_alerts, args=(same_log, 'same', q, cursors['same']), daemon=True).start()
+        threading.Thread(target=follow_alerts, args=(same_log, 'same', alert_lines, cursors['same']), daemon=True).start()
+    threading.Thread(target=alert_reader, args=(alert_lines, sender, prefix, cursors, a.print), daemon=True).start()
     calls = Calls(emit)
     while True:
         try:
-            source, t, msg, cursor = q.get(timeout=1)
-            alert_source[0] = source if cursor else None
+            source, t, msg, _ = q.get(timeout=1)
             if source == 'radiod':
                 radiod_line(msg, t, calls, emit)
             elif source == 'rtl433':
                 for topic, text in rtl433_messages(msg, rtl433_base):
                     emit_raw(topic, text)
-            elif source == 'talkers':
-                talkers_line(msg, t, emit)
-            elif source == 'same':
-                same_line(msg, emit)
-            elif source == 'samples':
+            elif not TS_SAMPLE.match(msg):  # (tone-survey; its samples are the samples source's)
                 tone_line(msg, t, emit, db)
-            elif not TS_SAMPLE.match(msg):  # (samples: their own source's)
-                tone_line(msg, t, emit, db)
-            alert_source[0] = None
-            if cursor:
-                sender.mark(source, cursors[source], cursor)  # (kept once its messages are sent)
         except queue.Empty:
             pass
         calls.sweep(time.time())
