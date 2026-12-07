@@ -36,9 +36,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 rtl433=${RTL433:-rtl_433}
 command -v "$rtl433" > /dev/null || { echo "rtl_433 isn't installed: sudo apt install rtl-433" >&2; exit 69; }
+# (the FIFO's directory made and checked before either child starts: a
+# failure here mustn't run them, or leave cleanup an empty or wrong path)
+tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "rtl433-feed: can't make a temporary directory" >&2; exit 75; }
+fifo=$tmp/samples
+mkfifo "$fifo" || { echo "rtl433-feed: can't make $fifo" >&2; rm -rf "$tmp"; exit 75; }
 set +e
-fifo=$(mktemp -d)/samples
-mkfifo "$fifo"
 "$pcmrecord" --stdout --raw "$group" > "$fifo" &
 p1=$!
 # (rtl_433 takes the rate and centre only to label and time what it decodes)
@@ -54,9 +57,12 @@ stop() {
     [ "$(running)" = 0 ] && break
     sleep 0.1
   done
-  kill -KILL "$p1" "$p2" 2>/dev/null
+  if [ "$(running)" != 0 ]; then
+    echo "rtl433-feed: $(running) still running after SIGTERM: SIGKILL" >&2
+    kill -KILL "$p1" "$p2" 2>/dev/null
+  fi
   wait "$p1" "$p2" 2>/dev/null
-  rm -rf "$(dirname "$fifo")"
+  rm -rf "$tmp"
 }
 trap 'stop; exit 143' TERM INT
 # Until either ends (polled: wait -n can miss one that ended before it)

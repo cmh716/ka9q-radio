@@ -25,8 +25,11 @@ pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 direwolf=${DIREWOLF:-direwolf}
 command -v "$direwolf" > /dev/null || { echo "direwolf isn't installed: sudo apt install direwolf" >&2; exit 69; }
 mkdir -p "$logdir"
-fifo=$(mktemp -d)/audio
-mkfifo "$fifo"
+# (the FIFO's directory made and checked before either child starts: a
+# failure here mustn't run them, or leave cleanup an empty or wrong path)
+tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "aprs-pipe: can't make a temporary directory" >&2; exit 75; }
+fifo=$tmp/audio
+mkfifo "$fifo" || { echo "aprs-pipe: can't make $fifo" >&2; rm -rf "$tmp"; exit 75; }
 "$pcmrecord" --stdout --raw --reacquire --ssrc "$ssrc" -t 31536000 "$group" > "$fifo" &
 p1=$!
 "$direwolf" -c "$conf" -r "$rate" -t 0 -l "$logdir" - < "$fifo" &
@@ -42,9 +45,12 @@ stop() {
     [ "$(running)" = 0 ] && break
     sleep 0.1
   done
-  kill -KILL "$p1" "$p2" 2>/dev/null
+  if [ "$(running)" != 0 ]; then
+    echo "aprs-pipe: $(running) still running after SIGTERM: SIGKILL" >&2
+    kill -KILL "$p1" "$p2" 2>/dev/null
+  fi
   wait "$p1" "$p2" 2>/dev/null
-  rm -rf "$(dirname "$fifo")"
+  rm -rf "$tmp"
 }
 trap 'stop; exit 143' TERM INT
 # Until either ends. (Polled, not wait -n: one that ended before wait -n

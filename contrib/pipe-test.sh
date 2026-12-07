@@ -6,10 +6,13 @@
 #      the wrapper keeps running while both do;
 #   2. the decoder ending: the wrapper ends, pcmrecord with it;
 #   3. a decoder gone at once (before the wrapper is watching) and a
-#      pcmrecord deaf to SIGTERM: the wrapper still ends, within 10 s (5 s
-#      of grace, then SIGKILL), nothing left;
+#      pcmrecord deaf to SIGTERM (its trap set before the decoder goes, so
+#      it can't be caught unprotected): the wrapper still ends, within 10 s,
+#      having escalated to SIGKILL (it says so), nothing left;
 #   4. the wrapper stopped (SIGTERM, as systemd stops a service): both
-#      children gone.
+#      children gone;
+#   5. no temporary directory to be had (TMPDIR nowhere): the wrapper exits
+#      75 before starting either child.
 # Run from contrib/.
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
@@ -34,9 +37,10 @@ here=$(pwd)
 # SIGTERM writing nothing; a decoder copying what it reads to a file, and
 # one gone at once
 printf '#!/bin/sh\nwhile :; do echo samples; sleep 0.1; done\n' > "$dir/pcmrecord-talks"
-printf '#!/bin/sh\ntrap "" TERM\nexec sleep 3600\n' > "$dir/pcmrecord-deaf"
+printf '#!/bin/sh\ntrap "" TERM\ntouch "%s/deaf-ready"\nexec sleep 3600\n' "$dir" > "$dir/pcmrecord-deaf"
 printf '#!/bin/sh\nexec cat > "%s/got"\n' "$dir" > "$dir/decoder-reads"
-printf '#!/bin/sh\nexit 3\n' > "$dir/decoder-gone"
+# (gone once the deaf pcmrecord's trap is set)
+printf '#!/bin/sh\nwhile [ ! -e "%s/deaf-ready" ]; do sleep 0.05; done\nexit 3\n' "$dir" > "$dir/decoder-gone"
 chmod +x "$dir"/*
 
 # A wrapper started in a group of its own: $pg; $1 the wrapper (aprs, rtl433)
@@ -75,11 +79,13 @@ for w in aprs rtl433; do
   fi
   kill -KILL "-$pg" 2>/dev/null || true
   # 3
+  rm -f "$dir/deaf-ready"
   start $w "$dir/pcmrecord-deaf" "$dir/decoder-gone"
   if ended_within 10; then
     sleep 0.2
-    [ "$(group_left)" = 0 ] && ok "$w: a decoder gone at once, a pcmrecord deaf to SIGTERM: ended, nothing left" \
-      || bad "$w: a decoder gone at once: ended, but $(group_left) left"
+    [ "$(group_left)" = 0 ] && grep -q 'still running after SIGTERM: SIGKILL' "$dir/out" \
+      && ok "$w: a decoder gone at once, a pcmrecord deaf to SIGTERM: escalated to SIGKILL, ended, nothing left" \
+      || bad "$w: a decoder gone at once: ended, but $(group_left) left, or no SIGKILL said: $(cat "$dir/out")"
   else
     bad "$w: a decoder gone at once, a pcmrecord deaf to SIGTERM: still running after 10 s"
   fi
@@ -94,6 +100,13 @@ for w in aprs rtl433; do
     bad "$w: stopped, but $(group_left) still running"
   fi
   kill -KILL "-$pg" 2>/dev/null || true
+  # 5
+  TMPDIR=/nonexistent/nowhere start $w "$dir/pcmrecord-talks" "$dir/decoder-reads"
+  st=0
+  wait "$pg" || st=$?
+  [ "$st" = 75 ] && [ "$(group_left)" = 0 ] && ! grep -q 'exited:' "$dir/out" \
+    && ok "$w: no temporary directory: exit 75, neither child started" \
+    || bad "$w: no temporary directory: exit $st, $(group_left) left: $(cat "$dir/out")"
   pg=
 done
 if [ $fail -ne 0 ]; then
