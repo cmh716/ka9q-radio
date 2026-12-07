@@ -51,7 +51,8 @@ rest is live: what was heard while it was down isn't sent later. A
 `newtalker` can come twice (freqs stopped between announcing it and
 recording that it did): its `event` is the same both times.
 
-For a weather alert worth waking someone for, act on a `same` message with
+(`same.md` sets the weather alerts up end to end.) For a weather alert
+worth waking someone for, act on a `same` message with
 `type` alert, `wanted`, `agreed` (47 CFR 11.33 asks a decoder for two bursts
 the same), neither `repeat` nor `expired`, and `until` a number still to
 come (none, or null, for a line whose time can't be known: not current); its `recorded` message, a

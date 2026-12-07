@@ -61,7 +61,7 @@ whose radio it is), a radio new on a watched trunked talkgroup
 alert, and the bridge offline for 5 minutes, each a notification.
 
 The weather radio alert (from same, on NOAA Weather Radio's channels: see
-same(1)) notifies an alert for a location same watches (its `-L`, eg
+contrib/same.md to set it up) notifies an alert for a location same watches (its `-L`, eg
 036029 for Erie County: same marks those `wanted`) as soon as its header is
 decoded, and again when its message is recorded, with the file (same
 needs no `-c` command of its own for this: `-L` is enough). Only an
