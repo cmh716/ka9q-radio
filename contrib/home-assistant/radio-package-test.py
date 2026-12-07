@@ -26,8 +26,13 @@ class State:
 def cond(alert, repeat=False):
     t = env.from_string(auto['conditions'][0])
     return t.render(trigger={'to_state': State(alert, repeat)}, skip=auto['variables']['skip']).strip() == 'True'
+notify = [a for a in auto['actions'] if a.get('action') == 'notify.notify'][0]
+recheck = [a for a in auto['actions'] if a.get('condition') == 'template'][0]
+keyt = [a for a in auto['actions'] if 'variables' in a][0]['variables']['key']
+notified = []
+env.globals['state_attr'] = lambda e, a: notified if (e, a) == ('sensor.weather_radio_notified', 'keys') else None
 def msg(alert):
-    a = auto['actions'][1]['data']
+    a = notify['data']
     return (env.from_string(a['title']).render(j=alert).strip(), env.from_string(a['message']).render(j=alert).strip())
 base = {'type': 'alert', 'time': '2026-12-09 11:00:12', 'frequency': '162.5500', 'text': 'ZCZC-WXR-TOR-036029+0030-3431600-KBUF/NWS-',
         'event': 'TOR', 'event_name': 'Tornado Warning', 'locations': ['036029', '036037'], 'sender': 'KBUF/NWS',
@@ -55,5 +60,32 @@ check(m.endswith('write failed'), f'...a recording that failed: why ({m!r})')
 st = [x for x in d['template'] if x.get('sensor') and x['sensor'][0]['unique_id'] == 'weather_radio_last_alert'][0]
 s = env.from_string(st['sensor'][0]['state']).render(trigger={'payload_json': base}).strip()
 check(s == 'Tornado Warning (036029, 036037)', f'the last alert sensor: {s!r}')
+# The state at most 255 characters: 31 locations counted
+many = {**base, 'locations': ['036%03d' % (101 + 2 * k) for k in range(31)]}
+s31 = env.from_string(st['sensor'][0]['state']).render(trigger={'payload_json': many}).strip()
+check(s31 == 'Tornado Warning (31 locations)', f'31 locations: counted in the state ({s31!r})')
+# The key: short (a state), the same for an alert and its recording's type apart
+key = env.from_string(keyt).render(j=base)
+check(key == 'alert|2026-12-09 11:00:12|162.5500|TOR' and len(key) < 64, f'the key: type, time, frequency, event ({key!r})')
+ns = [x for x in d['template'] if x.get('sensor') and x['sensor'][0]['unique_id'] == 'weather_radio_notified'][0]
+msgs = [x for x in d['template'] if x.get('sensor') and x['sensor'][0]['unique_id'] == 'weather_radio_messages'][0]
+mkey = env.from_string(msgs['sensor'][0]['attributes']['repeat']).render(trigger={'payload_json': many}).strip()
+check(mkey == 'False', f"...the messages sensor's repeat, from the same key ({mkey})")
+notified.append('alert|2026-12-09 11:00:12|162.5500|TOR')
+mkey = env.from_string(msgs['sensor'][0]['attributes']['repeat']).render(trigger={'payload_json': many}).strip()
+check(mkey == 'True', f'...True once that key is notified ({mkey})')
+# Checked again just before notifying: notified meanwhile (a copy ahead of it in the queue), or past its time
+def recheck_ok(alert):
+    k = env.from_string(keyt).render(j=alert)
+    return env.from_string(recheck['value_template']).render(j=alert, key=k).strip() == 'True'
+check(not recheck_ok(base), 'in the queue behind a copy of itself, notified meanwhile: not notified')
+notified.clear()
+check(recheck_ok(base) and not recheck_ok({**base, 'until': time.time() - 1}),
+      '...not notified yet and in force: notified; past its time while waiting: not')
+# A recording that failed, with a file all the same: the error first
+t, m = msg({**rec, 'error': 'write failed'})
+check(t == 'Recording failed: Tornado Warning' and m.startswith("The message wasn't recorded whole: write failed")
+      and rec['file'] in m, f'a file and an error: the error first ({t!r} {m!r})')
+
 print('radio-package tests ' + ('FAILED' if fails else 'passed'))
 sys.exit(1 if fails else 0)

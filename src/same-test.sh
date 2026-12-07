@@ -88,6 +88,13 @@ grep -qx 'SAME_EVENT_NAME=Tornado Warning' "$f" && grep -qx 'SAME_LOCATIONS=0360
   && ok "...its environment: the event, locations, frequency, file..." || { bad "...its environment:"; cat "$f"; }
 grep -qx 'SAME_FILE=' "$(ls "$dir/cmd"/TOR-header-*.env)" && ok "...at the header, no file yet" || bad "...a file at the header"
 
+# 1b: -L without -c (Home Assistant the only notifier): wanted still marked
+mkdir "$dir/nocmd"
+./same -i "$dir/b.wav" -d "$dir/nocmd" -L 036029 -m 45 -q 10 > /dev/null
+log="$dir/nocmd/alerts.jsonl"
+[ "$(alerts '"event":"TOR".*"wanted":true')" = 2 ] && [ "$(alerts '"event":"SVR".*"wanted":false')" = 1 ] \
+  && ok "-L without -c: the TORs still wanted, the SVR not" || bad "-L without -c: wanted wrong"
+
 # 2: the longest header's recording holds its three bursts
 mkdir "$dir/wav" "$dir/again"
 ./same -i "$dir/b.wav" -d "$dir/wav" -m 45 -q 10 -F wav > /dev/null

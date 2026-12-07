@@ -315,17 +315,22 @@ template:
       - name: Weather radio last alert
         unique_id: weather_radio_last_alert
         icon: mdi:weather-lightning-rainy
+        # (a state is at most 255 characters: more than three locations
+        # counted, all of them in the attribute)
         state: >-
           {% set j = trigger.payload_json %}
-          {{- (j.event_name or j.event) ~ ' (' ~ (j.locations | join(', ')) ~ ')' }}
-          {{- ' repeat' if j.repeat else '' }}{{ ' expired' if j.expired else '' }}
+          {% set n = j.locations | length %}
+          {{- ((j.event_name or j.event) ~ ' (' ~ ((j.locations | join(', ')) if n <= 3 else (n ~ ' locations')) ~ ')'
+               ~ (' repeat' if j.repeat else '') ~ (' expired' if j.expired else ''))[:255] }}
         attributes:
           alert: "{{ trigger.payload_json }}"
 
   # Every same message (an alert decoded, its message recorded), as it
   # comes: the state a count, so each is a change "Weather radio alert"
   # acts on; whether it was notified already (radio-mqtt sends an alert
-  # again if the broker didn't acknowledge it: it can come twice)
+  # again if the broker didn't acknowledge it: it can come twice). A
+  # message's key: its type, when and where it was heard, its event (one
+  # channel decodes one header a second at most): short, as a state must be
   - triggers:
       - trigger: mqtt
         topic: ka9q/uhf/same
@@ -338,11 +343,12 @@ template:
           alert: "{{ trigger.payload_json }}"
           repeat: >-
             {% set j = trigger.payload_json %}
-            {% set key = j.get('type', '') ~ '|' ~ j.get('text', '') ~ '|' ~ j.get('time', '') %}
+            {% set key = j.get('type', '') ~ '|' ~ j.get('time', '') ~ '|' ~ j.get('frequency', '') ~ '|' ~ j.get('event', '') %}
             {{- key in (state_attr('sensor.weather_radio_notified', 'keys') or []) }}
 
-  # The weather radio messages notified (type, header and when heard),
-  # recorded once the notification has gone; the last 500
+  # The weather radio messages notified (their keys), recorded once the
+  # notification has gone; the last 200 (an attribute's size kept within
+  # what the recorder stores)
   - triggers:
       - trigger: event
         event_type: weather_radio_notified
@@ -350,12 +356,12 @@ template:
       - name: Weather radio notified
         unique_id: weather_radio_notified
         icon: mdi:weather-cloudy-clock
-        state: "{{ trigger.event.data.get('key', '') }}"
+        state: "{{ trigger.event.data.get('key', '')[:255] }}"
         attributes:
           keys: >-
             {% set seen = this.attributes.get('keys', []) if this.attributes is defined else [] %}
             {% set k = trigger.event.data.get('key', '') %}
-            {{- (seen + ([k] if k != '' and k not in seen else []))[-500:] }}
+            {{- (seen + ([k] if k != '' and k not in seen else []))[-200:] }}
 
   # MDC emergencies (rare, and usually a button pressed by mistake)
   - triggers:
@@ -503,22 +509,35 @@ automation:
     actions:
       - variables:
           j: "{{ trigger.to_state.attributes.alert }}"
-          key: "{{ j.type ~ '|' ~ j.text ~ '|' ~ j.time }}"
+          key: "{{ j.type ~ '|' ~ j.time ~ '|' ~ j.frequency ~ '|' ~ j.event }}"
+      # (again now: it may have waited in the queue behind another copy of
+      # itself, or past its time)
+      - condition: template
+        value_template: >-
+          {{ key not in (state_attr('sensor.weather_radio_notified', 'keys') or [])
+             and j.get('until') is number and j.get('until') > as_timestamp(now()) }}
       - action: notify.notify
         data:
           title: >-
-            {{- ('Weather: ' ~ (j.event_name or j.event)) if j.type == 'alert' else ('Recorded: ' ~ (j.event_name or j.event)) }}
+            {{- ('Weather: ' if j.type == 'alert' else 'Recording failed: ' if j.get('error') else 'Recorded: ') ~ (j.event_name or j.event) }}
           message: >-
             {%- if j.type == 'alert' -%}
             {{ (j.event_name or j.event) ~ ' for ' ~ (j.locations | join(', ')) ~ ' until '
                ~ (j.until | timestamp_custom('%H:%M')) ~ ', from ' ~ j.sender ~ ' on ' ~ j.frequency ~ ' MHz' }}
             {%- else -%}
-            {{ 'The message (' ~ (j.get('seconds', 0) | round(0) | int) ~ ' s): ' ~ (j.get('file') or j.get('error', 'not recorded')) }}
+            {%- if j.get('error') -%}
+            {{ 'The message wasn\'t recorded whole: ' ~ j.error ~ ((' (' ~ j.file ~ ')') if j.get('file') else '') }}
+            {%- else -%}
+            {{ 'The message (' ~ (j.get('seconds', 0) | round(0) | int) ~ ' s): ' ~ (j.get('file') or 'not recorded') }}
+            {%- endif -%}
             {%- endif -%}
       # (notified: recorded, so the same message sent again isn't notified twice)
       - event: weather_radio_notified
         event_data:
           key: "{{ key }}"
+      # (and stored before the next run in the queue looks for it)
+      - wait_template: "{{ key in (state_attr('sensor.weather_radio_notified', 'keys') or []) }}"
+        timeout: "00:00:05"
 
   # The bridge offline for 5 minutes (the receiver, radiod or radio-mqtt
   # down; radio-mqtt's will sets "offline" when its connection drops)

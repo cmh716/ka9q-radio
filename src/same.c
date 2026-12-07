@@ -175,11 +175,12 @@ static bool covers(char const *alert,char const *want){
   return alert[0] == '0' || want[0] == '0' || alert[0] == want[0];
 }
 
-// Whether the command is for this alert: any of its locations wanted (or
-// no list: all)
+// Whether an alert is wanted: any of its locations one of -L's (or no
+// list: all). The command runs only for those
+
 static bool wanted(struct same_message const *m){
-  if(Command == NULL)
-    return false;
+  // (whether or not there's a command: the log's "wanted" is what Home
+  // Assistant, through radio-mqtt, notifies on)
   if(Locations == NULL)
     return true;
   char list[1024];
@@ -558,7 +559,7 @@ static void header(struct session *sp,struct same_message const *m){
   sp->until = in_force_until(m,now);
   sp->expired = now > sp->until; // (heard after its time: logged and recorded, nobody told)
   sp->repeat = !sp->expired && repeat(m,now);
-  sp->tell = !sp->repeat && !sp->expired && wanted(m);
+  sp->tell = Command != NULL && !sp->repeat && !sp->expired && wanted(m);
   m = &sp->msg;
   char at[32],locs[256],iss[32];
   where(sp,at,sizeof at,false);

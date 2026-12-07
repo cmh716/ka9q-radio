@@ -62,8 +62,9 @@ The JSON log. Default alerts.jsonl in the recordings' directory.
 Run for each alert for the \-L locations, at its header and when recorded.
 .TP
 .B "\-L codes, \-\-locations codes"
-PSSCCC codes, separated by commas: the command is run only for alerts
-covering one. An alert's 000000 covers the whole country, a county of 000
+PSSCCC codes, separated by commas: the locations wanted. The log marks
+alerts covering one "wanted" (with a command or without: Home Assistant,
+through radio\-mqtt, notifies those), and the command is run only for them. An alert's 000000 covers the whole country, a county of 000
 the whole state, a part of 0 the whole county; a code given with a part of
 0 (eg 036029, Erie County, New York) matches an alert for any part of the
 county.

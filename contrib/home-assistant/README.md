@@ -63,7 +63,8 @@ alert, and the bridge offline for 5 minutes, each a notification.
 The weather radio alert (from same, on NOAA Weather Radio's channels: see
 same(1)) notifies an alert for a location same watches (its `-L`, eg
 036029 for Erie County: same marks those `wanted`) as soon as its header is
-decoded, and again when its message is recorded, with the file. Only an
+decoded, and again when its message is recorded, with the file (same
+needs no `-c` command of its own for this: `-L` is enough). Only an
 alert two of whose three headers were the same (`agreed`), not heard
 already from another transmitter or a rebroadcast (`repeat`), and in force
 now (`until` a time still to come: an alert sent late, or whose time can't
