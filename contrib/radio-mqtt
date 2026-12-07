@@ -213,10 +213,11 @@ class Mqtt:
             self.sock.sendall(b'\xc0\x00')
             self.last_sent = self.last_ping = self.ping_sent = now
 
-    def publish(self, topic, payload, retain=False, qos=0):
+    def publish(self, topic, payload, retain=False, qos=0, prepare=None):
         """Sent, connecting first if need be (at QoS 1: acknowledged by the
         broker); False if the broker can't be reached, or (QoS 1) didn't
-        acknowledge it in time"""
+        acknowledge it in time. prepare: the payload made afresh just before
+        each attempt (after connecting: that can take a while)"""
         with self.lock:
             if self.sock is not None and not self._healthy():
                 self.sock.close()
@@ -231,7 +232,7 @@ class Mqtt:
                 try:
                     if self.sock is None:
                         self._connect()
-                    pid = self._publish(None, topic, payload, retain, qos)
+                    pid = self._publish(None, topic, prepare(payload) if prepare else payload, retain, qos)
                     if pid is None:
                         return True
                     if self._acknowledged(pid):
@@ -375,8 +376,7 @@ class Sender:
             if head[0] == 'mark':
                 self.checkpoint(head)  # (everything before it sent)
                 head = None
-            elif self.mqtt.publish(head[1], head[4](head[2]) if head[4] else head[2],
-                                   qos=1 if head[3] is not None else 0):
+            elif self.mqtt.publish(head[1], head[2], qos=1 if head[3] is not None else 0, prepare=head[4]):
                 head = None  # (an alert at QoS 1: the broker has it)
             else:
                 self.failed()
@@ -730,14 +730,23 @@ def find_inode(directory, ino):
 COMPRESSED = ('.gz', '.xz', '.bz2', '.zst', '.lz4', '.Z')
 
 
+def rotation_key(name, mtime):
+    """Rotated files in order, oldest first: by their last write, and where
+    that ties, by the rotation's own order (alerts.jsonl.2 before .1; dated
+    or other names by name)"""
+    tail = name.rpartition('.')[2]
+    return (mtime, 0, -int(tail)) if tail.isdigit() else (mtime, 1, name)
+
+
 def rotated_after(path, after, skip):
     """Files moved aside from the log since after (the cursor's file, read
     first), oldest first: in the same directory, named as rotations name
     them (the log's name, then more: alerts.jsonl.1, alerts.jsonl-20261206;
-    not compressed), last written after it, and not one of skip (inodes)"""
+    not compressed), after it in rotation order (rotation_key), and not one
+    of skip (inodes)"""
     path = Path(path)
     try:
-        t0 = os.stat(after).st_mtime
+        k0 = rotation_key(os.path.basename(after), os.stat(after).st_mtime)
     except OSError:
         return []
     found = []
@@ -749,8 +758,9 @@ def rotated_after(path, after, skip):
                 st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if entry.is_file(follow_symlinks=False) and (st.st_dev, st.st_ino) not in skip and st.st_mtime >= t0:
-                found.append((st.st_mtime, entry.path))
+            k = rotation_key(entry.name, st.st_mtime)
+            if entry.is_file(follow_symlinks=False) and (st.st_dev, st.st_ino) not in skip and k > k0:
+                found.append((k, entry.path))
     except OSError:
         pass
     return [p for _, p in sorted(found)]
@@ -846,10 +856,13 @@ def same_until(p):
     until = p.get('until')
     if isinstance(until, (int, float)) and not isinstance(until, bool):
         return until
+    purge = p.get('purge_minutes')
+    if not isinstance(purge, int) or isinstance(purge, bool) or not 0 <= purge <= 99 * 60 + 59:
+        return None  # (+TTTT: at most 99 hours 59 minutes; anything else not a duration)
     try:
         issued = datetime.datetime.strptime(p['issued'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
-        return issued.timestamp() + int(p['purge_minutes']) * 60 + 300
-    except (KeyError, TypeError, ValueError):
+        return issued.timestamp() + purge * 60 + 300
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
 

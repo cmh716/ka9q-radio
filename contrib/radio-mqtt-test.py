@@ -253,7 +253,7 @@ class Flaky:
     def connect_now(self):
         return True
 
-    def publish(self, topic, payload, retain=False, qos=0):
+    def publish(self, topic, payload, retain=False, qos=0, prepare=None):
         if self.fail:
             self.fail -= 1
             return False
@@ -539,9 +539,9 @@ check(got[0][3] is None, 'a live source: no cursor kept')
 class FakeMqtt:
     def __init__(self):
         self.sock, self.ok, self.sent = object(), True, []
-    def publish(self, topic, payload, retain=False, qos=0):
+    def publish(self, topic, payload, retain=False, qos=0, prepare=None):
         if self.ok:
-            self.sent.append(payload)
+            self.sent.append(prepare(payload) if prepare else payload)
             self.qos = qos
         return self.ok
     def ping(self):
@@ -769,6 +769,55 @@ rlog.write_text('{"l4":4}\n')
 got, _ = follow_alerts_items(rlog, rcur, 4)
 check([g[2] for g in got] == ['{"l2":2}\n', '{"l3":3}\n', '{"l4":4}\n'],
       f"rotated twice while down: the cursor's file's rest, the one between, then the new (not the compressed or another log) ({got})")
+
+# The payload made afresh before each wire attempt, after connecting: a first attempt failing, the retry's is current
+qs3 = socket.socket()
+qs3.bind(('127.0.0.1', 0))
+qs3.listen(4)
+qos_seen.clear()
+threading.Thread(target=qos_broker, args=(qs3, [True, True]), daemon=True).start()
+qm3 = rm.Mqtt('127.0.0.1', qs3.getsockname()[1], 'test', 'ka9q/t/status')
+real_publish = qm3._publish
+tries = {'n': 0}
+def failing_once(*args, **kw):
+    if args[1] != 'ka9q/t/status' and tries['n'] == 0:
+        tries['n'] += 1
+        raise OSError('the connection went')
+    return real_publish(*args, **kw)
+qm3._publish = failing_once
+made = []
+def prepare(text):
+    made.append(text)
+    return f'{text} #{len(made)}'
+ok3 = qm3.publish('ka9q/t/same', 'alert D', qos=1, prepare=prepare)
+_t.sleep(0.2)
+check(ok3 and len(made) == 2 and [x[4] for x in qos_seen if x[3] == 'ka9q/t/same'] == ['alert D #2'],
+      f'a first attempt failing: the payload made again for the retry, after reconnecting ({made}, {qos_seen})')
+
+# A duration that isn't one (1e309: infinity): no expiry derived, and no exception
+got = []
+rm.same_line('{"type":"alert","text":"ZCZC","expired":false,"issued":"2026-01-01T00:00:00Z","purge_minutes":1e309}',
+              lambda k, p: got.append(p))
+check(got and got[0]['expired'] is False and rm.same_until({'issued': '2026-01-01T00:00:00Z', 'purge_minutes': 1e309}) is None
+      and rm.same_until({'issued': '2026-01-01T00:00:00Z', 'purge_minutes': True}) is None,
+      f'purge_minutes not a whole number in range: no until, no exception ({got})')
+
+# Rotations whose last writes tie: the rotation's own order (.2 before .1)
+tdir2 = Path(tempfile.mkdtemp())
+tlog, tcur = tdir2 / 'alerts.jsonl', tdir2 / 'state' / 't.cursor'
+(tdir2 / 'alerts.jsonl.2').write_text('{"t2":2}\n')
+(tdir2 / 'alerts.jsonl.1').write_text('{"t1":1}\n')
+for name in ('alerts.jsonl.2', 'alerts.jsonl.1'):
+    _os.utime(tdir2 / name, (3000, 3000))
+tlog.write_text('{"tn":0}\n')
+s1 = (tdir2 / 'alerts.jsonl.1').stat()
+rm.save_cursor(tcur, rm.file_cursor((s1.st_dev, s1.st_ino), s1.st_size))   # (.2 read already, .1 too)
+got, _ = follow_alerts_items(tlog, tcur, 2)
+check([g[2] for g in got] == ['{"tn":0}\n'], f'tied with an older rotation it has read: not read again ({got})')
+s2 = (tdir2 / 'alerts.jsonl.2').stat()
+rm.save_cursor(tcur, rm.file_cursor((s2.st_dev, s2.st_ino), 0))             # (.2 not read yet)
+got, _ = follow_alerts_items(tlog, tcur, 3)
+check([g[2] for g in got] == ['{"t2":2}\n', '{"t1":1}\n', '{"tn":0}\n'], f'...and a later one, tied, still read ({got})')
 
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
