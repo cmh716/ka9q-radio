@@ -61,8 +61,11 @@ Around Buffalo, for example, NWS Buffalo's transmitters are:
 | WXN-68 | Watertown | 162.475 |
 
 Two transmitters can share a frequency, far enough apart: the receiver hears
-the stronger. Hearing the same alert from two transmitters is normal: `same`
-marks the second a repeat, and it isn't notified twice.
+the stronger. Hearing the same alert from two transmitters is normal: when
+both send the same header (the same counties and sender), `same` marks the
+second a repeat, and it isn't notified twice. If their headers differ (a
+transmitter whose list of counties is another's), they're two alerts, and
+each can be notified.
 
 Restart radiod, then check the channels are heard:
 
@@ -138,9 +141,16 @@ SAME_OPTIONS=-L 036029
 
 `SAME_OPTIONS` takes any of `same`'s options. The recordings and the log go
 to `~/same` (a `-d` in `SAME_OPTIONS` changes that, but radio-mqtt's
-`--same` must then follow it). Then:
+`--same` must then follow it).
+
+If you'll use MQTT (section 6), have radio-mqtt running, a version with
+`--same`, before `same` starts for the first time: it then reads the log
+from its start when `same` makes it. A radio-mqtt started for the first
+time on a log that's already there begins at its end: alerts logged before
+aren't sent. Then:
 
 ```sh
+mkdir -p ~/.config/systemd/user
 cp ~/ka9q-radio/contrib/systemd/same.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now same
@@ -169,7 +179,10 @@ Without Home Assistant, `same` can run a program for your alerts: `-c` in
 a shell). It runs twice per alert, once as the header is decoded and once
 when the message is recorded, with the alert in its environment
 (`SAME_STAGE`, `SAME_EVENT_NAME`, `SAME_LOCATIONS`, `SAME_AGREED`,
-`SAME_FILE`...: see `same(1)`). For example, with ntfy:
+`SAME_FILE`...: see `same(1)`). It runs for every wanted alert that isn't a
+repeat or expired, agreed or not (a header made by the vote, or one copy
+alone): to act only on agreed ones, as Home Assistant does, the script
+checks `SAME_AGREED`. For example, with ntfy:
 
 ```sh
 #!/bin/sh
@@ -181,6 +194,9 @@ if [ "$SAME_STAGE" = header ]; then
     "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
 fi
 ```
+
+Make it executable (`chmod +x ~/bin/weather-alert`), then in
+`~/.config/same.conf`:
 
 ```sh
 SAME_OPTIONS=-L 036029 -c /home/you/bin/weather-alert
@@ -202,7 +218,8 @@ mosquitto_sub -h BROKER -t 'ka9q/+/same' -v
 ```
 
 Alerts go at QoS 1, and radio-mqtt keeps its place in the log, so none is
-skipped while it or the broker is down; one can arrive twice. See
+skipped while it or the broker is down, once it has started following the
+log (see section 5 on the first start); one can arrive twice. See
 `radio-mqtt.md` for the fields.
 
 ## 7. Home Assistant

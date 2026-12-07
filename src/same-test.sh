@@ -142,7 +142,7 @@ seq, ts, t0 = 0, 0, time.monotonic()
 status = bytes([0, 18, 4]) + ssrc.to_bytes(4, 'big') + bytes([33, 8]) + struct.pack('>d', 162.55e6) + bytes([0])
 for k in range(0, len(pcm) // 2, n):
     if k <= 12 * 44100 < k + n:
-        s.sendto(status, (group, port + 2))
+        s.sendto(status, (group, port))
     frame = pcm[2 * k:2 * (k + n)]
     be = b''.join(frame[i + 1:i + 2] + frame[i:i + 1] for i in range(0, len(frame), 2))  # (to big-endian)
     s.sendto(struct.pack('!BBHII', 0x80, 11, seq & 0xffff, ts & 0xffffffff, ssrc) + be, (group, port))
@@ -152,14 +152,17 @@ for k in range(0, len(pcm) // 2, n):
     if ahead > 0:
         time.sleep(ahead)
 PY
-# (a group and SSRC of this run's own: another run at the same time, on
-# this host, mustn't be heard)
-group="239.77.$(( ($$ >> 8) % 256 )).$(( $$ % 256 ))"
-ssrc=$(( ($$ << 8 | 0x5a) & 0x7fffffff ))
-SAME_OUT="$dir/netcmd" setsid ./same -d "$dir/net" -L 036029 -m 45 -c "$cmd" "$group" > "$dir/net.stdout" 2> "$dir/net.stderr" &
+# (a group, port and SSRC of this run's own, at random: another run at the
+# same time, on this host, mustn't be heard. With a port given, same takes
+# status on it too: RTP and status packets told apart by their first byte)
+set -- $(od -An -N7 -tu1 /dev/urandom)
+group="239.$1.$2.$3"
+port=$(( 20000 + ($4 * 256 + $5) % 40000 ))
+ssrc=$(( ($6 * 256 + $7) * 256 + 0x5a ))
+SAME_OUT="$dir/netcmd" setsid ./same -d "$dir/net" -L 036029 -m 45 -c "$cmd" "$group:$port" > "$dir/net.stdout" 2> "$dir/net.stderr" &
 pgid=$!
 sleep 1
-python3 -I "$dir/send.py" "$dir/b.wav" "$group" 5004 "$ssrc"
+python3 -I "$dir/send.py" "$dir/b.wav" "$group" "$port" "$ssrc"
 sleep 3
 kill -TERM "$pgid" 2>/dev/null || true
 for t in $(seq 1 50); do
