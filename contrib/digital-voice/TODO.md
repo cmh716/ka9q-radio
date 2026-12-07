@@ -84,8 +84,11 @@ for DMR, D-STAR and YSF.
    real recording decoded by it too (same -i). radio-mqtt publishes
    alerts.jsonl as ka9q/<host>/same (resumed from a cursor: none skipped;
    every alert at QoS 1, its cursor kept after the broker's PUBACK).
-   Next: Home Assistant notifying agreed, wanted, new alerts for chosen
-   counties (Erie 036029). Buffalo's seven transmitters (KEB-98
+   Home Assistant (contrib/home-assistant): the last alert, and a
+   notification for agreed, wanted alerts in force (until still to come),
+   again with the recording; tests skipped. Waiting for: a VHF receiver
+   and same running live (first check: a Wednesday 11 AM weekly test,
+   with skip emptied). Buffalo's seven transmitters (KEB-98
    162.550 the strongest here) test Wednesdays about 11 AM: the first
    live check once a VHF receiver is up.
 10. [ ] **Watchlist alerts**: notify, log or record when a talkgroup,

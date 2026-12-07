@@ -53,7 +53,8 @@ recording that it did): its `event` is the same both times.
 
 For a weather alert worth waking someone for, act on a `same` message with
 `type` alert, `wanted`, `agreed` (47 CFR 11.33 asks a decoder for two bursts
-the same), and neither `repeat` nor `expired`; its `recorded` message, a
+the same), neither `repeat` nor `expired`, and `until` a number still to
+come (none, or null, for a line whose time can't be known: not current); its `recorded` message, a
 couple of minutes later, has the recording's `file`. `expired` is set again
 just before each attempt to send it, from `until` (or, for a line logged
 before same wrote `until`, its `issued` and `purge_minutes`): an alert sent

@@ -7,6 +7,7 @@ MQTT integration, connected to the broker radio-mqtt publishes to.
 
 - `radio-package.yaml`: the sensors and automations, as a package.
 - `radio-dashboard.yaml`: a dashboard view of them.
+- `radio-package-test.py`: tests of the weather radio alert's templates (Jinja2).
 
 ## The package
 
@@ -49,12 +50,28 @@ What it makes:
 | `sensor.radio_new_talker_notified` | the events notified, recorded once the notification has gone (the last 2000) |
 | `sensor.radio_last_callsign` | Morse IDs, with the licensee from fcc-uls |
 | `sensor.radio_last_emergency` | MDC emergencies |
+| `sensor.weather_radio_last_alert` | weather radio (SAME) alerts, from same: `Tornado Warning (036029, 036037)`, its fields in the `alert` attribute; repeats and expired ones too, marked |
+| `sensor.weather_radio_messages` | a count of same messages (alerts and their recordings); the latest in its `alert` attribute, `repeat` true if it was notified before |
+| `sensor.weather_radio_notified` | the same messages notified (the last 500) |
 
 Automations: an MDC emergency, a radio ID not seen before, a radio's first
 voice sample (tone-survey `-S`: the radio, frequency and the file, to hear
 whose radio it is), a radio new on a watched trunked talkgroup
-(freqs.conf's `watch`, see freqs.md), the talkgroup watch, and the bridge
-offline for 5 minutes, each a notification.
+(freqs.conf's `watch`, see freqs.md), the talkgroup watch, a weather radio
+alert, and the bridge offline for 5 minutes, each a notification.
+
+The weather radio alert (from same, on NOAA Weather Radio's channels: see
+same(1)) notifies an alert for a location same watches (its `-L`, eg
+036029 for Erie County: same marks those `wanted`) as soon as its header is
+decoded, and again when its message is recorded, with the file. Only an
+alert two of whose three headers were the same (`agreed`), not heard
+already from another transmitter or a rebroadcast (`repeat`), and in force
+now (`until` a time still to come: an alert sent late, or whose time can't
+be known, isn't notified). Its `skip` list leaves out the weekly test
+(RWT); add RMT for the monthly one, or empty it to see the tests arrive.
+For a tornado warning to sound through a phone's silent mode, use the
+phone's own notify action with its critical-alert options (Home Assistant's
+companion app documentation, "critical notifications").
 
 A call here is one transmission, as radio-mqtt counts them: on a busy
 system each over in a conversation is a call. The receiver sends a few

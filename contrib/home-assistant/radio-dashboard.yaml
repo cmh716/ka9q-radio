@@ -20,6 +20,12 @@ cards:
       - entity: sensor.radio_last_callsign
         name: Last Morse ID
 
+  - type: entities
+    title: Weather radio
+    entities:
+      - entity: sensor.weather_radio_last_alert
+        name: Last alert
+
   - type: glance
     title: Calls today
     columns: 3
@@ -75,6 +81,12 @@ cards:
       - sensor.radio_last_new_talker
       - sensor.radio_last_callsign
       - sensor.radio_last_emergency
+
+  - type: logbook
+    title: Weather radio alerts
+    hours_to_show: 168
+    entities:
+      - sensor.weather_radio_last_alert
 
   # Your rtl_433 sensors: see README.md
   # - type: entities
