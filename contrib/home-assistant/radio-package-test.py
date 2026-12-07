@@ -94,5 +94,20 @@ t, m = msg({**rec, 'error': 'write failed'})
 check(t == 'Recording failed: Tornado Warning' and m.startswith("The message wasn't recorded whole: write failed")
       and rec['file'] in m, f'a file and an error: the error first ({t!r} {m!r})')
 
+# Radio new talker: a copy of an alert notified while this one waited in the queue: not notified again
+nt = [x for x in d['automation'] if x['id'] == 'radio_new_talker'][0]
+nt_recheck = [x for x in nt['actions'] if x.get('condition') == 'template'][0]
+nt_notified = []
+env.globals['state_attr'] = lambda e, a: (nt_notified if (e, a) == ('sensor.radio_new_talker_notified', 'events')
+                                          else notified if (e, a) == ('sensor.weather_radio_notified', 'keys') else None)
+talker = {'event': 'abc123', 'system': 'saianet', 'channel': 'dmr 424712', 'talkgroup': 218, 'source': '5114059', 'first': 'x'}
+def nt_ok(j):
+    return env.from_string(nt_recheck['value_template']).render(j=j).strip() == 'True'
+check(nt_ok(talker), 'new talker: not notified yet: notified')
+nt_notified.append('abc123')
+check(not nt_ok(talker), 'new talker: a copy notified while it waited in the queue: not again')
+check(nt_ok({**talker, 'event': ''}), 'new talker without an event ID: notified (nothing to tell copies by)')
+check(any('wait_template' in x for x in nt['actions']), '...and the run waits for its event to be recorded before the next')
+
 print('radio-package tests ' + ('FAILED' if fails else 'passed'))
 sys.exit(1 if fails else 0)

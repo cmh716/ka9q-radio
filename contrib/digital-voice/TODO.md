@@ -381,13 +381,6 @@ only), M17 (recordings only), Capacity Plus moving with the rest channel.
 
 - [ ] Deferred minor fixes (set aside as not worth a round of their own;
       to do the next time that code is touched):
-  - contrib/home-assistant "Radio new talker" (Codex on 4fe1f481): two
-    copies of one alert arriving within one notification's time both
-    notify (each copy's repeat judged on arrival, before the first is
-    recorded). Unlikely: a copy comes only from a later freqs-talkers run
-    or a radio-mqtt restart, minutes apart. Fix: check the notified list
-    again in the queued action, just before notify.notify (a condition
-    step); test two copies arriving during the first's notification.
   - contrib/radio-mqtt Sender (Codex on 9c8701a7): its queue (1000) is
     shared, and full it drops the oldest: an alert dropped is sent again
     only after a restart (its source's cursor held back), and a backlog

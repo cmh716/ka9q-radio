@@ -444,6 +444,12 @@ automation:
     actions:
       - variables:
           j: "{{ trigger.to_state.attributes.alert }}"
+      # (again now: another copy of it may have been notified while this
+      # one waited in the queue)
+      - condition: template
+        value_template: >-
+          {{ j.get('event', '') == ''
+             or j.get('event') not in (state_attr('sensor.radio_new_talker_notified', 'events') or []) }}
       - action: notify.notify
         data:
           title: >-
@@ -456,6 +462,9 @@ automation:
       - event: radio_new_talker_notified
         event_data:
           event: "{{ j.get('event', '') }}"
+      # (and stored before the next run in the queue looks for it)
+      - wait_template: "{{ j.get('event', '') == '' or j.get('event') in (state_attr('sensor.radio_new_talker_notified', 'events') or []) }}"
+        timeout: "00:00:05"
 
   # A talkgroup watch: calls starting on the talkgroups in "watched" (empty:
   # never; eg [218, 500131]). Pick quiet ones: a busy talkgroup's every
