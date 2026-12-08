@@ -19,7 +19,7 @@
 // ends it; under half a second is noise.
 //
 // Each transmission is logged: when, frequency (and the nearest 6.25 kHz
-// channel; in the airband, 25/3 kHz), width, length, how far above the floor, and whether it's on a
+// channel; in the airband 25/3 kHz, 137-174 MHz 2.5 kHz: raster()), width, length, how far above the floor, and whether it's on a
 // frequency known from the configuration (-c: radiod's config files or
 // directory; every frequency in them, trunked systems' channel plans too,
 // named by section) or radiod's channels. The summary (rewritten every
@@ -131,12 +131,22 @@ static bool airband(double freq){
   return freq >= 117.975e6 && freq <= 137.0e6;
 }
 
-// The raster a transmission's channel is rounded to: 6.25 kHz, but in the
-// airband 25/3 kHz, which holds both its 25 kHz channels and the 8.33 kHz
-// ones between them (118.008333 MHz rounded to 6.25 kHz would be 2 kHz off,
-// and audited so, half a sideband outside amsq's +/-3 kHz)
+// The raster a transmission's channel is rounded to: 6.25 kHz (UHF, and
+// anything else), but
+//  - in the airband, 25/3 kHz: its 25 kHz channels and the 8.33 kHz ones
+//    between them (118.008333 MHz rounded to 6.25 kHz would be 2 kHz off,
+//    and audited so, half a sideband outside amsq's +/-3 kHz);
+//  - from there to 174 MHz (VHF high band, 2 m), 2.5 kHz: its 7.5 kHz
+//    channels (152.5475) and 2 m's 5 kHz steps (144.390) both, which 6.25 kHz
+//    put 2.5 kHz off. The centre's measured within a few hundred Hz (power
+//    weighted, over the bins), well inside the 1.25 kHz either side
+// The airband first: the two meet at 137 MHz
 static double raster(double freq){
-  return airband(freq) ? 25000.0 / 3 : Raster;
+  if(airband(freq))
+    return 25000.0 / 3;
+  if(freq > 137.0e6 && freq <= 174.0e6)
+    return 2500;
+  return Raster;
 }
 
 // The audit's channels' SSRCs: from the frequency, 125 Hz steps (to 8 GHz)
@@ -581,8 +591,15 @@ static struct watch *watch_near(double f){
 static void unlisted_heard(double chan,double seconds,double width,int64_t now){
   if(!Audit || Unlisted_min <= 0 || seconds < 1.0 || width > 50e3)
     return;
-  if(fabs(chan - Frame_fe_center) <= 12500 || fabs(chan - 433.92e6) <= 250e3 || watch_near(chan) != NULL)
+  if(fabs(chan - Frame_fe_center) <= 12500 || fabs(chan - 433.92e6) <= 250e3)
     return;
+  // Taken already: by a listed frequency within Known_hz (a listing a little
+  // off is still that channel), or by an unlisted one on this same channel.
+  // Another unlisted channel nearer than Known_hz doesn't: on a fine raster
+  // (2.5 kHz) it's a channel of its own, and gets its own watch
+  for(int j = 0; j < Nwatch; j++)
+    if(fabs(Watch[j].freq - chan) <= (Watch[j].unlisted ? raster(chan) / 2 : Known_hz))
+      return;
   int k;
   for(k = 0; k < Nunlisted; k++)
     if(fabs(Unlisted[k].chan - chan) < 1)
@@ -755,9 +772,11 @@ struct tx {
   int64_t matched;      // the frame a clean detection last continued it (now)
   float level;          // its level (dBFS) when last seen clear
   int64_t clean;        // when last seen clear (not only through a shadow)
+  uint64_t seen;        // the frame (Frames) it was last continued in, clear or through a shadow
 };
 #define MAX_TX 512
 static struct tx Txs[MAX_TX];
+static uint64_t Frames;   // spectra processed: a frame's number (frames, not time: a late spectrum isn't a silent one)
 
 // The summary: per 6.25 kHz channel
 struct chanstat { double chan; int count; double seconds; int64_t first,last; float peak; char known[64]; };
@@ -1061,6 +1080,22 @@ static void expire(int64_t now){
       close_tx(&Txs[k]);
 }
 
+// How far from its centre a detection may continue an open transmission:
+// wide (it follows its signal, whose centre wanders) if the transmission was
+// in the last frame processed; missing from a frame or more (in its hang
+// time), only near its own channel where the raster is finer than the bins
+// (VHF's 2.5 kHz), so traffic arriving on the channel next door within Hang
+// is a transmission of its own, not one averaged with the last. The same
+// for a clean detection and for a shadow (which would otherwise rejoin it,
+// mark it seen, and so widen the next frame's radius to the neighbour).
+// Frames, not time: a spectrum that came late (radiod slow to answer, up to
+// a second) still follows on from the one before
+static double rejoin_radius(struct tx const *t,double wide,double rbw){
+  if(t->seen + 1 < Frames && raster(t->freq) < rbw)
+    return fmin(wide,0.6 * raster(t->freq));
+  return wide;
+}
+
 struct sig { double f,w,width; float over,top; bool shadow; };
 static struct sig const *Sort_sig;
 static int by_strength(void const *a,void const *b){
@@ -1070,6 +1105,7 @@ static int by_strength(void const *a,void const *b){
 
 static void process(double start,double rbw,int n,float base,float step,uint8_t const *bins,int64_t now){
   static float db[MAX_BINS],sorted[MAX_BINS];
+  Frames++;
   expire(now);
   // Byte 0 is the bottom of the scale: a quiet bin (or one with no power at
   // all, outside the front end's passband; this asks only within it, so
@@ -1169,10 +1205,11 @@ static void process(double start,double rbw,int n,float base,float step,uint8_t 
     float const over = sig[a].over,top = sig[a].top;
     // Continue the nearest transmission at that frequency not already
     // continued this frame, or begin one
+    // (rejoin_radius(): wide in the last frame, near its own channel after a gap)
     struct tx *t = NULL,*spare = NULL;
     double nearest = fmax(1.5 * rbw,Known_hz);
     for(int k = 0; k < MAX_TX; k++){
-      if(Txs[k].open && Txs[k].matched != now && fabs(Txs[k].freq - f) <= nearest){
+      if(Txs[k].open && Txs[k].matched != now && fabs(Txs[k].freq - f) <= rejoin_radius(&Txs[k],nearest,rbw)){
 	nearest = fabs(Txs[k].freq - f);
 	t = &Txs[k];
       } else if(!Txs[k].open && spare == NULL)
@@ -1197,6 +1234,7 @@ static void process(double start,double rbw,int n,float base,float step,uint8_t 
       if(width > t->width)
 	t->width = width;
       t->last = now;
+      t->seen = Frames;
       if(over > t->peak_over)
 	t->peak_over = over;
       if(top > t->peak_dbfs)
@@ -1217,7 +1255,7 @@ static void process(double start,double rbw,int n,float base,float step,uint8_t 
     struct tx *only = NULL;
     int candidates = 0;
     for(int k = 0; k < MAX_TX; k++)
-      if(Txs[k].open && Txs[k].matched != now && fabs(Txs[k].freq - sig[a].f) <= rbw
+      if(Txs[k].open && Txs[k].matched != now && fabs(Txs[k].freq - sig[a].f) <= rejoin_radius(&Txs[k],rbw,rbw)
 	 && fabsf(Txs[k].level - sig[a].top) <= 6
 	 && (double)(now - Txs[k].clean) / BILLION <= Shadow_max){ // (and not for long: a steady skirt mustn't keep it open)
 	only = &Txs[k];
@@ -1225,6 +1263,7 @@ static void process(double start,double rbw,int n,float base,float step,uint8_t 
       }
     if(candidates == 1){
       only->last = now;
+      only->seen = Frames;
       only->matched = now; // (one shadow each)
     }
   }

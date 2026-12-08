@@ -320,6 +320,9 @@ same-detect-test: same-detect-test.c same-detect.h
 clip-test: clip-test.c clip.h
 	$(CC) $(CFLAGS) -o $@ clip-test.c -lopus -logg -lm
 
+activity-raster-test: activity-raster-test.c activity.c libstatus.a libradio.a
+	$(CC) $(CFLAGS) -Wno-unused-function -o $@ activity-raster-test.c libstatus.a libradio.a -lm -lpthread $(LDLIBS)
+
 unitid-detect-test: unitid-detect-test.c unitid-detect.h
 	$(CC) $(CFLAGS) -o $@ unitid-detect-test.c -lm
 
