@@ -66,10 +66,12 @@ import re
 import sys
 
 # RadioReference mode -> radiod preset. Analog voice is pre-emphasised: pm.
+# AM is amsq (squelched: the airband, AM CB), not am, which streams noise
+# between transmissions
 # RadioReference's "NXDN" is the 12.5 kHz (9600 bit/s) kind, "NXDN48" the
 # 6.25 kHz one; radiod's nxdn is the latter and nxdn96 the former
 MODES = {
-    'USB': 'usb', 'AM': 'am', 'FM': 'pm', 'FMN': 'npm', 'DMR': 'dmr', 'P25': 'p25', 'NXDN': 'nxdn96',
+    'USB': 'usb', 'AM': 'amsq', 'FM': 'pm', 'FMN': 'npm', 'DMR': 'dmr', 'P25': 'p25', 'NXDN': 'nxdn96',
     'NXDN48': 'nxdn', 'YSF': 'ysf', 'D-STAR': 'dstar', 'DSTAR': 'dstar', 'LTR': 'ltr',
 }
 ANALOG = ('pm', 'npm')

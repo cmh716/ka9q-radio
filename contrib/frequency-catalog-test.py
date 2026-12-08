@@ -137,6 +137,22 @@ class CatalogTest(unittest.TestCase):
         self.assertIn('462m55', result.stdout)
         self.assertNotIn('mode = pm\n', result.stdout)
 
+    def test_am_is_squelched_in_radiod(self):
+        # AM (the airband, AM CB): amsq, not am, which streams noise between transmissions
+        self.rows[0]['Mode'] = 'AM'
+        self.stage()
+        inbox = self.read('inbox.csv')
+        for row in inbox:
+            row['Decision'] = 'Keep' if row['RX Mode'] == 'AM' else 'Ignore'
+        catalog.write_csv(self.w / 'inbox.csv', catalog.INBOX, inbox)
+        self.call(catalog.apply)
+        out = self.root / 'selected.csv'
+        self.call(catalog.export, profile='uhf', output=out)
+        result = self.radiod_export(catalog.read_csv(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('mode = amsq\n', result.stdout)
+        self.assertNotIn('mode = am\n', result.stdout)
+
     def radiod_export(self, entries):
         selected = self.root / 'notches.csv'
         catalog.write_csv(selected, catalog.RR_FIELDS, entries)
