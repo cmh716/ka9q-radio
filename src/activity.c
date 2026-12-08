@@ -32,7 +32,8 @@
 // Frequency Output column; a trunked system's site download, each site's
 // Frequencies). A transmission heard within 5 kHz of one (the
 // nearest) gets a channel in radiod for as long as it's busy: mode
-// "mixed" (analog FM with no tone squelch, and every digital mode), sent to
+// "mixed" (analog FM with no tone squelch, and every digital mode; in the
+// airband, 118-137 MHz, "amsq", squelched AM), sent to
 // the audit group, where tone-survey measures its tone or digital IDs.
 // The channel is asked for again every 2 s while it's heard (each ask has
 // radiod send its status, which tone-survey reads: a digital transmission
@@ -122,6 +123,14 @@ static struct { double chan; int n; int64_t since; bool promoted; } Unlisted[MAX
 static int Nunlisted;
 static struct sockaddr_storage Audit_dest;
 static int Audit_max = 16;
+// The VHF aeronautical band, AM by regulation (118-137 MHz; 117.975 the
+// lowest channel's edge). Its transmissions are AM whatever their width, and
+// they're audited as AM (preset amsq: squelched, so tone-survey still sees
+// each transmission's start and end), not FM
+static bool airband(double freq){
+  return freq >= 117.975e6 && freq <= 137.0e6;
+}
+
 // The audit's channels' SSRCs: from the frequency, 125 Hz steps (to 8 GHz)
 #define AUDIT_SSRC_BASE 0x60000000u
 #define AUDIT_SSRC_END  (AUDIT_SSRC_BASE + 0x04000000u)
@@ -650,7 +659,8 @@ static void audit(double f,int64_t now){
   // (kHz) and the spectrum channels' (the top bit)
   encode_int(&bp,OUTPUT_SSRC,audit_ssrc(w->freq));
   encode_int(&bp,COMMAND_TAG,(uint32_t)random());
-  encode_string(&bp,PRESET,"mixed",5);
+  char const *preset = airband(w->freq) ? "amsq" : "mixed";
+  encode_string(&bp,PRESET,preset,strlen(preset));
   encode_double(&bp,RADIO_FREQUENCY,w->freq);
   encode_socket(&bp,OUTPUT_DATA_DEST_SOCKET,&Audit_dest);
   encode_int(&bp,LIFETIME,(int)lrint(Audit_life / Audit_blocktime));
@@ -822,7 +832,9 @@ static void csv_quote(char *out,size_t size,char const *in){
   out[k] = '\0';
 }
 
-static char const *mode_guess(double width){
+static char const *mode_guess(double freq,double width){
+  if(airband(freq))
+    return "AM (airband)";
   // From the width alone, in 6.25 kHz bins: a guess
   if(width <= 6250)
     return "narrow (NXDN48, dPMR, 6.25 kHz)";
@@ -861,7 +873,7 @@ static void close_tx(struct tx *t){
     if(ftell(fp) == 0)
       fprintf(fp,"start,end,frequency_mhz,channel_mhz,width_khz,seconds,db_over_floor,dbfs,known,mode_guess\n");
     fprintf(fp,"%s,%s,%.4f,%.5f,%.2f,%.1f,%.1f,%.1f,%s,\"%s\"\n",when(t->start,a,sizeof a),when(t->last,b,sizeof b),
-	    t->freq * 1e-6,chan * 1e-6,t->width * 1e-3,seconds,t->peak_over,t->peak_dbfs,kq,mode_guess(t->width));
+	    t->freq * 1e-6,chan * 1e-6,t->width * 1e-3,seconds,t->peak_over,t->peak_dbfs,kq,mode_guess(t->freq,t->width));
     ok = !ferror(fp);
     ok = fclose(fp) == 0 && ok;
   }

@@ -326,6 +326,12 @@ def trunked_site(s, hz, within=1000):
 SHARED_ENOUGH = 10  # its own tone heard this often on a trunked frequency: shared, not the system's
 
 
+def airband(hz):
+    """The VHF aeronautical band (118-137 MHz), AM by regulation: activity
+    audits it as AM, and a frequency there is added as AM"""
+    return 117.975e6 <= hz <= 137.0e6
+
+
 def tone_heard(results, hz, tone):
     """How often tone-survey heard this tone ("114.8 PL", "D243") at hz (within 1 kHz)"""
     heard = (near(results, hz) or ('', ''))[1]
@@ -592,8 +598,8 @@ def unlisted_rows(s, found, results):
         mhz = hz / 1e6
         row = dict.fromkeys(catalog.FIELDS, '')
         row.update({'ID': f'unlisted-{round(hz / 125)}', 'Name': f'Unknown {mhz:.5f}', 'RX MHz': f'{mhz:.6f}',
-                    'RX Mode': 'FM' if 'wide' in (u.get('mode_guess') or '') else 'FMN',
-                    'Service': 'Unknown', 'Group': 'unknown', 'Profiles': 'uhf', 'Receive Only': 'yes',
+                    'RX Mode': 'AM' if airband(hz) else 'FM' if 'wide' in (u.get('mode_guess') or '') else 'FMN',
+                    'Service': 'Unknown', 'Group': 'unknown', 'Profiles': s['profile'], 'Receive Only': 'yes',
                     'Operation': 'Unknown', 'Source': 'freqs: heard, in no list',
                     'Description': 'heard on the air, in no list (freqs)'})
         row = catalog.upgrade(row)
@@ -654,6 +660,14 @@ def add_verdict(r, voice_only=False):
                     changes['P25 NAC'] = nac
             return (f'Add as {mode}' + (f' (listed {was})' if was and was != mode else ''), changes,
                     f'heard {word} on {n} of {total} transmissions')
+    if (r.get('RX Mode') or '').upper() == 'AM':
+        # AM (the airband, audited as AM): no tones to confirm; someone heard
+        # talking is the case
+        voiced = sum(k for w, k in survey.heard_kinds(r.get('Heard')) if w == 'voice')
+        if voiced < survey.ENOUGH or voiced < survey.SHARE * total:
+            return None
+        return ('Add as AM', {'RX Squelch Type': 'Carrier', 'RX Squelch Value': '', 'RX DCS Polarity': ''},
+                f'heard talking on {voiced} of {total} transmissions')
     values = [(w, n) for w, n in kinds if w != 'other' and w.split()[0] not in survey.DIGITAL_MODES]
     if not values or (r.get('RX Mode') or '').upper() not in ('FM', 'FMN'):
         return None
@@ -906,7 +920,7 @@ def identify_rows(s, results, others):
                 row = dict.fromkeys(catalog.FIELDS, '')
                 row.update({'ID': f'id-{call.lower()}-{round(hz / 125)}',
                             'Name': licensee_name(lic) if lic is not None else f'Unknown {mhz:.5f} {call}',
-                            'RX MHz': f'{mhz:.6f}', 'RX Mode': 'FM' if wide else 'FMN',
+                            'RX MHz': f'{mhz:.6f}', 'RX Mode': 'AM' if airband(hz) else 'FM' if wide else 'FMN',
                             'Service': ULS_SERVICES.get(lic['service'], 'Unknown') if lic else 'Unknown',
                             'Group': 'unknown', 'Profiles': s['profile'], 'Receive Only': 'yes', 'Operation': 'Unknown',
                             'Source': 'freqs: Morse ID heard', 'Description': f'{call}, heard in Morse (freqs)',

@@ -7,6 +7,7 @@ import csv
 import datetime
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
@@ -94,10 +95,13 @@ with open(log, 'w', newline='') as f:
         t = 3600 * 24 + 1700 * k + (k * k * 97) % 1500
         stamp = (datetime.datetime(2026, 11, 24, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=t)).strftime('%Y-%m-%d %H:%M:%SZ')
         w.writerow([stamp, stamp, '455.5000', '455.50000', '12.5', 4, 20, -90, '', 'narrow'])
+        # in no list, in the airband: AM, whatever an older log's guess
+        air = (datetime.datetime(2026, 11, 24, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=t + 700)).strftime('%Y-%m-%d %H:%M:%SZ')
+        w.writerow([air, air, '126.1500', '126.15000', '25.0', 4, 20, -90, '', 'wide (25 kHz FM)'])
 with open(d / 'activity-coverage.csv', 'w', newline='') as f:
     w = csv.writer(f)
     w.writerow(['start', 'end', 'lo_mhz', 'hi_mhz'])
-    w.writerow(['2026-11-24 00:00:00Z', '2026-11-26 12:00:00Z', '422.00000', '469.00000'])
+    w.writerow(['2026-11-24 00:00:00Z', '2026-11-26 12:00:00Z', '117.00000', '469.00000'])
 tones = d / 'tone-survey.csv'
 with open(tones, 'w', newline='') as f:
     w = csv.writer(f)
@@ -107,6 +111,7 @@ with open(tones, 'w', newline='') as f:
     w.writerow(['461.20000', '40', '', '', 'DMR TG 5', 'DMR TG 5 x40'])
     w.writerow(['424.30000', '40', '', '', 'P25 TG 1', 'P25 TG 1 x40'])
     w.writerow(['455.50000', '30', '', '', '127.3 PL', '127.3 PL x30'])
+    w.writerow(['126.15000', '30', '', '', 'voice', 'voice x30'])
     w.writerow(['456.00000', '20', '', '', '100.0 PL', '100.0 PL x20'])
     w.writerow(['456.50000', '20', '', '', '88.5 PL', '88.5 PL x20'])
     w.writerow(['457.00000', '15', '', '', 'P25 NAC 469 (no voice)', 'P25 NAC 469 (no voice) x15'])
@@ -137,6 +142,12 @@ check('Works B' not in by, "a county list's TRS row away from Master: a listing 
 check('Parks C' not in by, 'a listing 600 Hz from a trunked site: its evidence not taken for its own')
 check('On a trunk' not in by, "a catalog channel on a trunked site's frequency: the system's DMR not taken for its own")
 check('Fire Tac' not in by and not any(n.startswith('Site 008') for n in by), "a county list's TRS row: neither it nor a listing sharing it added")
+air = by.get('Unknown 126.15000')
+air_row = json.loads(air['Payload'])['row'] if air else {}
+check(air_row.get('RX Mode') == 'AM', f"a busy airband frequency in no list: added as AM ({air and air['Proposal']}, {air_row.get('RX Mode')})")
+check(air_row.get('Profiles') == s['profile'], f"an unlisted add: in the settings' profile ({air_row.get('Profiles')})")
+check(freqs.airband(118e6) and freqs.airband(136.975e6) and not freqs.airband(144.39e6) and not freqs.airband(108e6),
+      'the airband: 118-137 MHz')
 check(by.get('Unknown 455.50000', {}).get('Proposal') == 'Add (in no list) with 127.3 PL',
       'a busy frequency in no list, measured: added under a placeholder')
 
@@ -154,7 +165,7 @@ sheet = cat / 'review.csv'
 marked = []
 for r in catalog.read_csv(sheet):
     r['Decision'] = {'Wrong tone': 'Approve', 'Twn Hwy': 'approve', 'Twn PD': 'Reject', 'Unknown 455.50000': 'Approve',
-                     'Off the air': 'Approve', 'Switched off': 'Reject'}.get(r['Name'], '')
+                     'Off the air': 'Approve', 'Switched off': 'Reject', 'Unknown 126.15000': 'Approve'}.get(r['Name'], '')
     marked.append(r)
 catalog.write_csv(sheet, freqs.COLUMNS, marked)
 quiet(freqs.apply, s)
@@ -164,6 +175,8 @@ check('Twn Hwy' in master and master['Twn Hwy']['RX Squelch Value'] == '151.4', 
 check('Twn PD' not in master and 'Silent' in master, 'the rejected not added; the undecided left')
 check(master.get('Unknown 455.50000', {}).get('Service') == 'Unknown' and master['Unknown 455.50000']['RX Squelch Value'] == '127.3',
       'the unlisted one in the catalog: Service Unknown, its tone')
+check(master.get('Unknown 126.15000', {}).get('RX Mode') == 'AM' and master['Unknown 126.15000']['RX Squelch Type'] == 'Carrier',
+      'the unlisted airband one in the catalog: AM, carrier squelch')
 left = {r['Name']: r for r in catalog.read_csv(sheet)}
 check(master['Off the air']['Profiles'] == 'uhf' and master['Switched off']['Profiles'] == '',
       'put on the air when approved; left off when rejected')
