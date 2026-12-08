@@ -38,6 +38,14 @@ MEMORY_FIELDS = ['Channel ID', 'Device', 'Bank', 'Memory Number', 'Short Name',
                  'Favorite', 'Scan', 'Notes']
 SCHEMA_VERSION = 2
 MODES = {'USB', 'AM', 'FM', 'FMN', 'DMR', 'P25', 'NXDN', 'NXDN48', 'YSF', 'D-STAR', 'LTR'}
+
+
+def catalog_mode(mode):
+    """A listing's mode in the catalog's words: RadioReference's NXDN96 (the
+    12.5 kHz kind) is the catalog's NXDN (rr2radiod makes it nxdn96), an E
+    (encrypted) kept"""
+    base, e = (mode[:-1], 'E') if mode.endswith('E') and mode[:-1] in ('NXDN96',) else (mode, '')
+    return ('NXDN' if base == 'NXDN96' else base) + e
 RR_FIELDS = ['Frequency Output', 'Frequency Input', 'Alpha Tag', 'Description',
              'Mode', 'PL Output Tone', 'PL Input Tone', 'Agency/Category', 'Tag', 'CTCSS Notch Hz']
 
@@ -318,11 +326,13 @@ def source_rows(paths, rules):
                         raise ValueError(f'{path}:{line}: {e}') from e
                     name = raw.get('Alpha Tag', '').strip()
                     mode = raw.get('Mode', '').upper().strip().replace('DSTAR', 'D-STAR')
+                    listed_mode = mode  # (as listed: the listing's identity, below)
+                    mode = catalog_mode(mode)
                     service = rules.get(path.name, {}).get('Service') or ('Ham' if book else raw.get('Tag') or 'Other')
                     group = rules.get(path.name, {}).get('Group') or rr.slug(service)
                     # Identity includes source, label, frequency and mode. Same-frequency
                     # listings from different services/sources remain separate records.
-                    identity = [path.name, name or raw.get('Description', ''), rx, mode,
+                    identity = [path.name, name or raw.get('Description', ''), rx, listed_mode,
                                 raw.get('PL Output Tone', '').strip(), tx,
                                 raw.get('Agency/Category', ''), original.get('Location', '')]
                     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]

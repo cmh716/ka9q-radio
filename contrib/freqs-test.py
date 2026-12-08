@@ -81,6 +81,7 @@ with open(downloads / 'County.csv', 'w', newline='') as f:
     w.writerow(['464.400000', '', '', 'Town', 'Town Works', 'Works B', '', '', 'FMN', 'FB', 'Public Works'])
     w.writerow(['465.500000', '', '', 'SaiaNet', 'Site 010', '', '', '', 'DMR', '', 'TRS'])          # a site...
     w.writerow(['465.500600', '', '', 'Town', 'Town Parks', 'Parks C', '', '', 'FMN', 'FB', 'Public Works'])  # ...a listing 600 Hz off
+    w.writerow(['466.600000', '', '', 'Farm', 'Farm NXDN', 'Farm', '', '', 'NXDN96', 'BM', 'Business'])  # RadioReference's NXDN96
 with open(downloads / 'sites' / 'trs_sites_1.csv', 'w', newline='') as f:
     f.write('Site Dec,Site Hex,Description,County Name,Lat,Lon,Range,Frequencies\n001,1,"Site","County",43,-78,10,424.300000c\n')
 # The evidence: two days watched; transmissions on each heard one
@@ -88,7 +89,7 @@ log = d / 'activity.csv'
 with open(log, 'w', newline='') as f:
     w = csv.writer(f)
     w.writerow(['start', 'end', 'frequency_mhz', 'channel_mhz', 'width_khz', 'seconds', 'db_over_floor', 'dbfs', 'known', 'mode_guess'])
-    for mhz in (453.475, 460.1, 461.2, 424.3, 463.3, 456.0, 456.5, 457.0, 457.5, 458.0, 464.4, 465.501):
+    for mhz in (453.475, 460.1, 461.2, 424.3, 463.3, 456.0, 456.5, 457.0, 457.5, 458.0, 464.4, 465.501, 466.6):
         stamp = '2026-11-25 10:00:00Z'
         w.writerow([stamp, stamp, f'{mhz:.4f}', f'{mhz:.5f}', '12.5', 3, 20, -90, '', ''])
     for k in range(100):  # in no list, busy (40 a day), irregular: audited by activity -U
@@ -120,6 +121,7 @@ with open(tones, 'w', newline='') as f:
     w.writerow(['464.40000', '30', '', '', 'DMR TG 3', 'DMR TG 3 x30'])
     w.writerow(['465.50100', '30', '', '', 'DMR TG 4', 'DMR TG 4 x30'])
     w.writerow(['463.30000', '40', '', '', 'DMR TG 9', 'DMR TG 9 x40'])
+    w.writerow(['466.60000', '30', '', '', 'NXDN TG 65535', 'NXDN TG 65535 x30'])
 conf = d / 'freqs.conf'
 conf.write_text(f'[freqs]\ncatalog = {cat}\ndownloads = {downloads}\nsites = {downloads / "sites"}\n'
                 f'activity = {log}\ntones = {tones}\nbase = {d}\nconfig = {d / "conv.conf"}\nnames = {d / "names.csv"}\n'
@@ -138,6 +140,9 @@ check(by.get('Wrong tone', {}).get('Proposal') == 'Change tone D364 -> 127.3 PL'
 check(by.get('Silent', {}).get('Proposal') == 'Remove', 'a silent one: remove')
 check(by.get('Twn Hwy', {}).get('Proposal') == 'Add (151.4 PL, as listed)', 'a download heard with its tone: add')
 check(by.get('Twn PD', {}).get('Proposal') == 'Add as DMR (listed FMN)', 'a download heard digital: add as that')
+farm = by.get('Farm', {})
+check(farm.get('Proposal') == 'Add as NXDN' and json.loads(farm['Payload'])['row'].get('RX Mode') == 'NXDN',
+      f"a listing's NXDN96 (RadioReference): the catalog's NXDN ({farm.get('Proposal')})")
 check('Quiet' not in by and 'Trunk' not in by, 'neither the unheard nor a trunked system\'s channel proposed')
 check(by.get('Off the air', {}).get('Proposal') == 'Put on the air (uhf profile)' and by.get('Switched off', {}).get('Proposal', '').startswith('Put on the air'),
       'catalog channels off the air, heard as listed: proposed for the profile')
@@ -170,7 +175,8 @@ sheet = cat / 'review.csv'
 marked = []
 for r in catalog.read_csv(sheet):
     r['Decision'] = {'Wrong tone': 'Approve', 'Twn Hwy': 'approve', 'Twn PD': 'Reject', 'Unknown 455.50000': 'Approve',
-                     'Off the air': 'Approve', 'Switched off': 'Reject', 'Unknown 126.15000': 'Approve'}.get(r['Name'], '')
+                     'Off the air': 'Approve', 'Switched off': 'Reject', 'Unknown 126.15000': 'Approve',
+                     'Farm': 'Approve'}.get(r['Name'], '')
     marked.append(r)
 catalog.write_csv(sheet, freqs.COLUMNS, marked)
 quiet(freqs.apply, s)
@@ -178,6 +184,7 @@ master = {r['Name']: r for r in catalog.read_csv(cat / 'master.csv')}
 check((master['Wrong tone']['RX Squelch Type'], master['Wrong tone']['RX Squelch Value']) == ('CTCSS', '127.3'), 'the change applied')
 check('Twn Hwy' in master and master['Twn Hwy']['RX Squelch Value'] == '151.4', 'the add applied')
 check('Twn PD' not in master and 'Silent' in master, 'the rejected not added; the undecided left')
+check(master.get('Farm', {}).get('RX Mode') == 'NXDN', "an NXDN96 listing approved: applied, as the catalog's NXDN")
 check(master.get('Unknown 455.50000', {}).get('Service') == 'Unknown' and master['Unknown 455.50000']['RX Squelch Value'] == '127.3',
       'the unlisted one in the catalog: Service Unknown, its tone')
 check(master.get('Unknown 126.15000', {}).get('RX Mode') == 'AM' and master['Unknown 126.15000']['RX Squelch Type'] == 'Carrier',
