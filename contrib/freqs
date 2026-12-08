@@ -124,6 +124,11 @@ REJECT = {'reject', 'rejected', 'no', 'n', 'r', 'ignore'}
 def settings(path=None):
     cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'))
     cp.read_dict({'freqs': DEFAULTS})
+    # A file named (--settings) must be there: one missing would leave every
+    # default in place, uhf's profile and folders, and config --write would
+    # write uhf's config. The default file is optional
+    if path is not None and not os.path.isfile(os.path.expanduser(path)):
+        sys.exit(f'{path}: no such settings file')
     cp.read(os.path.expanduser(path or '~/Frequencies/freqs.conf'))
     s = dict(cp['freqs'])
     for k in ('catalog', 'downloads', 'sites', 'activity', 'tones', 'base', 'config', 'names', 'uls', 'talkers', 'talkgroups', 'samples'):

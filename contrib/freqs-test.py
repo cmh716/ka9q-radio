@@ -126,6 +126,11 @@ conf.write_text(f'[freqs]\ncatalog = {cat}\ndownloads = {downloads}\nsites = {do
                 # (never the real tally, talkgroups or journal)
                 f'talkers = {d / "talkers.csv"}\ntalkgroups = {d / "talkgroups"}\nradiod_unit = freqs-test-no-such-unit\n')
 s = freqs.settings(str(conf))
+try:
+    freqs.settings(str(d / 'no-such-freqs.conf'))
+    check(False, 'a missing --settings file: refused, not the defaults (uhf) used')
+except SystemExit as e:
+    check('no such settings file' in str(e), f'a missing --settings file: said so ({e})')
 
 rows = quiet(freqs.review, s)
 by = {r['Name']: r for r in rows}
