@@ -78,6 +78,15 @@ Membership in a few other groups can minimize the need to run as root:
 
 And of course you need to be a member of the *sudo* group to execute programs as root.
 
+If a configuration sets `static = yes` in `[global]`, `radiod` (running as *radio*) publishes its stream names by writing to **/etc/avahi/hosts** (each name and multicast address) and **/etc/avahi/services**. Both are owned by root, so give the *radio* group write access, then restart `radiod`:
+
+```
+sudo chgrp radio /etc/avahi/services /etc/avahi/hosts
+sudo chmod g+w /etc/avahi/services /etc/avahi/hosts
+```
+
+Without this, `radiod` logs `Permission denied` for those files, and a new stream's name (e.g., **weather.local**) never resolves, so programs that use it (`same`, `pcmrecord`, `monitor`) keep retrying `Name or service not known`. Names left by an earlier `radiod` run as root still resolve, which can make the problem look intermittent.
+
 ## Configuring *radiod*
 
 This is the most complex part of the setup, and I'm still writing documentation.
