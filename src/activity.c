@@ -19,7 +19,7 @@
 // ends it; under half a second is noise.
 //
 // Each transmission is logged: when, frequency (and the nearest 6.25 kHz
-// channel), width, length, how far above the floor, and whether it's on a
+// channel; in the airband, 25/3 kHz), width, length, how far above the floor, and whether it's on a
 // frequency known from the configuration (-c: radiod's config files or
 // directory; every frequency in them, trunked systems' channel plans too,
 // named by section) or radiod's channels. The summary (rewritten every
@@ -129,6 +129,14 @@ static int Audit_max = 16;
 // each transmission's start and end), not FM
 static bool airband(double freq){
   return freq >= 117.975e6 && freq <= 137.0e6;
+}
+
+// The raster a transmission's channel is rounded to: 6.25 kHz, but in the
+// airband 25/3 kHz, which holds both its 25 kHz channels and the 8.33 kHz
+// ones between them (118.008333 MHz rounded to 6.25 kHz would be 2 kHz off,
+// and audited so, half a sideband outside amsq's +/-3 kHz)
+static double raster(double freq){
+  return airband(freq) ? 25000.0 / 3 : Raster;
 }
 
 // The audit's channels' SSRCs: from the frequency, 125 Hz steps (to 8 GHz)
@@ -850,7 +858,8 @@ static void close_tx(struct tx *t){
   double const seconds = (double)(t->last - t->start) / BILLION + Poll_s;
   if(seconds < Min_seconds)
     return;
-  double const chan = Raster * round(t->freq / Raster);
+  double const r = raster(t->freq);
+  double const chan = r * round(t->freq / r);
   char const *known = known_at(t->freq);
   char a[32],b[32],kq[160];
   csv_quote(kq,sizeof kq,known != NULL ? known : "");

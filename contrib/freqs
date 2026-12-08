@@ -915,7 +915,8 @@ def identify_rows(s, results, others):
                 added.add(hz)
                 # A frequency in no list: added under the licensee's name
                 mhz = hz / 1e6
-                tone, squelch = id_tone((near(results, hz) or ('', ''))[1])
+                # (AM, in the airband: no tone squelch, whatever was heard there)
+                tone, squelch = id_tone('' if airband(hz) else (near(results, hz) or ('', ''))[1])
                 wide = lic is not None and re.match(r'(1[3-9]|2\d)K', lic['emission'] or '')
                 row = dict.fromkeys(catalog.FIELDS, '')
                 row.update({'ID': f'id-{call.lower()}-{round(hz / 125)}',
@@ -927,7 +928,7 @@ def identify_rows(s, results, others):
                             'Notes': note, **squelch})
                 row = catalog.upgrade(row)
                 out.append({'Frequency': f'{mhz:.4f}', 'Name': row['Name'],
-                            'Proposal': f'Add (ID {call})' + (f' with {tone}' if tone else ' (no tone)'),
+                            'Proposal': f'Add (ID {call})' + (f' with {tone}' if tone else ' as AM' if airband(hz) else ' (no tone)'),
                             'Why': why, 'List': '(none)', 'Key': key_of('add', row['ID'], {k: row[k] for k in sorted(row)}),
                             'Payload': json.dumps({'kind': 'add', 'row': row, 'source': row})})
     finally:

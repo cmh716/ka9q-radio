@@ -369,11 +369,13 @@ db.executescript(uls.SCHEMA)
 db.executemany('INSERT INTO license VALUES(?,?,?,?,?,?,?,?,?)', [
     (1, 'WQAB123', 'IG', 'A', '2030', 'ACME TRUCKING COMPANY', 'TOWN', 'NY', 0),
     (2, 'KNEN375', 'PW', 'A', '2033', 'NEW YORK STATE DEPARTMENT OF CORRECTIONS AND COMMUNITY SUPERVISION', 'ALBANY', 'NY', 0),
-    (3, 'W2ABC', 'HA', 'A', '2032', 'A HAM', 'TOWN', 'NY', 1)])
+    (3, 'W2ABC', 'HA', 'A', '2032', 'A HAM', 'TOWN', 'NY', 1),
+    (4, 'WQZZ100', 'IG', 'A', '2031', 'AIRPORT UNICOM', 'TOWN', 'NY', 0)])
 db.executemany('INSERT INTO site VALUES(?,?,?,?,?,?,?,?,?,?)', [
     (1, 1, 'F', '', 'TOWN', '', 'NY', 43, -78, None), (2, 1, 'F', '', 'ALDEN', '', 'NY', 42.9, -78.5, None)])
 db.executemany('INSERT INTO freq VALUES(?,?,?,?,?,?,?,?,?)', [
-    (1, 1, 1, 455.5, 'FB2', 50, None, None, '11K2F3E'), (2, 1, 1, 466.0, 'FB2', 100, None, None, '16K0F3E')])
+    (1, 1, 1, 455.5, 'FB2', 50, None, None, '11K2F3E'), (2, 1, 1, 466.0, 'FB2', 100, None, None, '16K0F3E'),
+    (4, 1, 1, 118.008333, 'FB', 10, None, None, '6K00A3E')])
 db.commit()
 db.close()
 conf.write_text(conf.read_text() + f'uls = {d / "uls.db"}\n')
@@ -386,6 +388,7 @@ with open(tones, 'w', newline='') as f:
     w.writerow(['466.00000', '30', '', '', '114.8 PL', '114.8 PL x12; NXDN (no voice) x10; none x8', 'KNEN375 x1'])  # in no list
     w.writerow(['467.00000', '3', '', '', 'none', 'none x3', 'W2ABC x1; KZZ999 x1'])       # once each, not licensed here: misreads?
     w.writerow(['468.00000', '3', '', '', 'none', 'none x3', 'KZZ999 x2'])                 # not in the database
+    w.writerow(['118.00833', '30', '', '', '114.8 PL', '114.8 PL x30', 'WQZZ100 x3'])     # the airband (8.33 kHz): AM, a tone never
 rows = quiet(freqs.review, s)
 by = {(r['Frequency'], r['Proposal'].split(' ')[0]): r for r in rows}
 r = by.get(('455.5000', 'Identify'))
@@ -394,6 +397,11 @@ check(r is not None and r['Proposal'] == 'Identify WQAB123 (renamed Acme Truckin
 r = by.get(('453.9000', 'Identify'))
 check(r is not None and r['Proposal'] == 'Identify KNEN375' and 'NOT licensed on this frequency' in r['Why'],
       'heard 3 times on a named channel its license doesn\'t list: identified, not renamed, said so')
+r = by.get(('118.0083', 'Add'))
+row = json.loads(r['Payload'])['row'] if r else {}
+check(r is not None and r['Proposal'] == 'Add (ID WQZZ100) as AM' and row.get('RX Mode') == 'AM'
+      and row.get('RX Squelch Type') == 'Carrier' and row.get('RX Squelch Value') == '',
+      f"an airband Morse ID in no list: AM, carrier squelch, whatever tone was measured ({r and r['Proposal']}, {row.get('RX Squelch Type')})")
 r = by.get(('466.0000', 'Add'))
 check(r is not None and r['Proposal'] == 'Add (ID KNEN375) with 114.8 PL' and r['Name'] == 'NYSDCCS Alden', 'in no list: added, named from the license')
 row = json.loads(r['Payload'])['row'] if r else {}
