@@ -119,6 +119,14 @@ static int Audit_enough = 10;          // (-N) transmissions judged
 static int Unlisted_min;               // 0: off
 static double Frame_fe_center;         // the front end's centre, as read (under Lock) for the spectrum being processed
 #define MAX_UNLISTED 4096
+// Wideband noise (a switching supply, an arc: bursts of hundreds of kHz,
+// 10-20 dB over the floor) isn't a channel: not audited, not counted. A
+// strong station is as wide (its skirts, at 25 dB and more over), and is
+static double const Audit_max_width = 50e3; // Hz
+static float const Wide_real_db = 25;       // over the floor: wider, but this strong, a station
+static bool channel_like(double width,float over){
+  return width <= Audit_max_width || over >= Wide_real_db;
+}
 static struct { double chan; int n; int64_t since; bool promoted; } Unlisted[MAX_UNLISTED];
 static int Nunlisted;
 static struct sockaddr_storage Audit_dest;
@@ -586,10 +594,11 @@ static struct watch *watch_near(double f){
 
 // A transmission ended at chan, in no list (-U): counted, and once heard
 // Unlisted_min times in a day, its channel is audited too. Only what looks
-// real counts: a second or more, no wider than 50 kHz, not the receiver's
-// centre (its DC spur), not the 433.92 MHz devices' band
-static void unlisted_heard(double chan,double seconds,double width,int64_t now){
-  if(!Audit || Unlisted_min <= 0 || seconds < 1.0 || width > 50e3)
+// real counts: a second or more, channel_like() (no wider than 50 kHz,
+// unless strong), not the receiver's centre (its DC spur), not the
+// 433.92 MHz devices' band
+static void unlisted_heard(double chan,double seconds,double width,float over,int64_t now){
+  if(!Audit || Unlisted_min <= 0 || seconds < 1.0 || !channel_like(width,over))
     return;
   if(fabs(chan - Frame_fe_center) <= 12500 || fabs(chan - 433.92e6) <= 250e3)
     return;
@@ -913,7 +922,7 @@ static void close_tx(struct tx *t){
     printf("%s  %.4f MHz  %4.1f s  +%.0f dB  %s\n",when(t->start,a,sizeof a),t->freq * 1e-6,seconds,t->peak_over,
 	   known != NULL ? known : "UNKNOWN");
   tally(chan,seconds,t->start,t->last,t->peak_over,known);
-  unlisted_heard(chan,seconds,t->width,t->last);
+  unlisted_heard(chan,seconds,t->width,t->peak_over,t->last);
 }
 
 static int by_chan(void const *a,void const *b){
@@ -1239,7 +1248,11 @@ static void process(double start,double rbw,int n,float base,float step,uint8_t 
 	t->peak_over = over;
       if(top > t->peak_dbfs)
 	t->peak_dbfs = top;
-      audit(t->freq,now);
+      // Not for a burst of wideband noise over a listed frequency (it would
+      // take its audit, and tone-survey would judge the noise: "NXDN" off
+      // its short sync): channel_like(), as unlisted_heard()
+      if(channel_like(width,over))
+	audit(t->freq,now);
     }
   }
   // Then shadows: one begins nothing, but keeps a transmission already

@@ -15,6 +15,10 @@
 //    its own transmission
 //  - unlisted watches (-U): one per channel, 2.5 kHz apart each its own,
 //    none within Known_hz of a listed frequency
+//  - a wideband burst (500 kHz of impulse noise, 20 dB) over a listed
+//    frequency: not audited (tone-survey would judge the noise); as wide but
+//    strong (a near station's skirts, 40 dB), or channel-wide, it is; and
+//    unlisted: the noise not counted, the strong one counted
 // Run from src/ after make activity-raster-test.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE 1
@@ -144,6 +148,49 @@ static void reset(char const *log){
   remove(log);
   Log_path = log;
   Frame_fe_center = 140.5e6;
+}
+
+// A listed frequency under a wideband burst (81 bins, 500 kHz), then under a
+// channel-wide signal: audited for the second only. 0 if so
+static int wideband(double shift,char const *log){
+  reset(log);
+  Audit = true; Nwatch = 0;
+  double const f0 = 151.2300e6,rbw = 6250;
+  Watch[Nwatch++] = (struct watch){ .freq = f0 };
+  double const start = rbw * floor(f0 / rbw) - 200 * rbw + shift * rbw;
+  double wide[81],snr[81];
+  for(int k = 0; k < 81; k++){
+    wide[k] = f0 + (k - 40) * rbw;
+    snr[k] = 20;
+  }
+  int64_t now = 1000LL * BILLION;
+  int64_t const dt = (int64_t)(Poll_s * BILLION);
+  for(int k = 0; k < 8; k++,now += dt)
+    frame(start,401,wide,snr,0,now); // noise: the floor
+  for(int k = 0; k < 8; k++,now += dt)
+    frame(start,401,wide,snr,81,now);
+  bool const wide_audited = Watch[0].asked != 0;
+  for(int k = 0; k < 8; k++,now += dt)
+    frame(start,401,wide,snr,0,now);
+  double one = f0,s1 = 25;
+  for(int k = 0; k < 8; k++,now += dt)
+    frame(start,401,&one,&s1,1,now);
+  bool const narrow_audited = Watch[0].asked != 0;
+  Watch[0].asked = 0;
+  for(int k = 0; k < 8; k++,now += dt)
+    frame(start,401,wide,snr,0,now);
+  for(int k = 0; k < 81; k++)
+    snr[k] = 40;
+  for(int k = 0; k < 8; k++,now += dt)
+    frame(start,401,wide,snr,81,now);
+  bool const strong_audited = Watch[0].asked != 0;
+  Nwatch = 0;
+  Audit = false;
+  if(wide_audited || !narrow_audited || !strong_audited){
+    printf("FAIL wideband shift %.2f: wide noise audited %d, channel-wide signal audited %d, strong wide audited %d\n",shift,wide_audited,narrow_audited,strong_audited);
+    return 1;
+  }
+  return 0;
 }
 
 // Traffic moving to another channel within the hang time: each its own
@@ -293,6 +340,8 @@ int main(void){
     fails += slow(152.5475e6,shift,log);
     runs++;
     fails += shadowed(152.5475e6,152.5500e6,shift,log);
+    runs++;
+    fails += wideband(shift,log);
     for(double snr = 18; snr <= 30; snr += 12){
       runs += 2;
       fails += flicker(152.5475e6,snr,shift,log);
@@ -305,20 +354,23 @@ int main(void){
   Frame_fe_center = 140.5e6;
   Watch[Nwatch++] = (struct watch){ .freq = 152.600e6 }; // listed
   int64_t now = 2000LL * BILLION;
-  unlisted_heard(152.5475e6,3,11e3,now);
-  unlisted_heard(152.5500e6,3,11e3,now);   // 2.5 kHz up: its own
-  unlisted_heard(152.5475e6,3,11e3,now);   // again: not twice
-  unlisted_heard(152.6025e6,3,11e3,now);   // 2.5 kHz from a listed one: that one
-  int nun = 0; bool a = false,b = false;
+  unlisted_heard(152.5475e6,3,11e3,20,now);
+  unlisted_heard(152.5500e6,3,11e3,20,now);   // 2.5 kHz up: its own
+  unlisted_heard(152.5475e6,3,11e3,20,now);   // again: not twice
+  unlisted_heard(152.6025e6,3,11e3,20,now);
+  unlisted_heard(151.2300e6,3,500e3,12,now);   // wideband noise: not counted
+  unlisted_heard(154.8750e6,3,700e3,60,now);   // a strong station's skirts: counted   // 2.5 kHz from a listed one: that one
+  int nun = 0; bool a = false,b = false,c = false;
   for(int j = 0; j < Nwatch; j++)
     if(Watch[j].unlisted){
       nun++;
       a |= fabs(Watch[j].freq - 152.5475e6) < 1;
       b |= fabs(Watch[j].freq - 152.5500e6) < 1;
+      c |= fabs(Watch[j].freq - 154.8750e6) < 1;
     }
   runs++;
-  if(nun != 2 || !a || !b){
-    printf("FAIL unlisted watches: %d (152.5475 %d, 152.5500 %d)\n",nun,a,b);
+  if(nun != 3 || !a || !b || !c){
+    printf("FAIL unlisted watches: %d (152.5475 %d, 152.5500 %d, 154.875 strong %d)\n",nun,a,b,c);
     fails++;
   }
   remove(log);
