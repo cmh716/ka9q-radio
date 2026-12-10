@@ -230,6 +230,7 @@ private:
     next_fsw_ = i + kFrameSymbols;
     fresh_ = true;
     bad_ = 0;
+    confirmed_ = false;
   }
 
   void unlock()
@@ -323,6 +324,7 @@ private:
     // them (structure 3..0) make one 72-bit message
     uint8_t sacch[26];
     if (decode_channel(&viterbi_, kSacch, bits + kSacchAt, sacch)) {
+      confirmed_ = true;
       int const structure = (sacch[0] << 1) | sacch[1];
       uint32_t data = 0;
       for (int k = 8; k < 26; k++)
@@ -351,6 +353,7 @@ private:
       if (facch[h]) {
         uint8_t info[80];
         if (decode_channel(&viterbi_, kFacch1, bits + kHalfAt[h], info)) {
+          confirmed_ = true;
           uint8_t msg[10];
           for (int k = 0; k < 10; k++) {
             msg[k] = 0;
@@ -405,6 +408,7 @@ private:
     }
     cacs_++;
     cac_frame_++;
+    confirmed_ = true;
     int ran = 0;
     for (int k = 2; k < 8; k++)
       ran = (ran << 1) | info[k];
@@ -590,7 +594,8 @@ private:
   {
     int16_t pcm[DV_PCM_SAMPLES];
     bool const ok = ambe_.decode(dibits, pcm);
-    if (encrypted_ || !ok) {
+    // Not voice until the lock is confirmed (see confirmed_)
+    if (encrypted_ || !ok || !confirmed_) {
       std::memset(pcm, 0, sizeof pcm);
       voice_muted_++;
     } else {
@@ -634,6 +639,14 @@ private:
   uint64_t frame_end_ = 0;
   bool pending_sync_ = false;
   bool fresh_ = false;
+  // A CRC-checked channel (SACCH, FACCH1, CAC) decoded since this lock. A
+  // 20-bit FSW and a LICH with one parity bit are a lock any noise or other
+  // data (AIS, an FM carrier's audio) makes now and then, and the AMBE
+  // decoder takes garbage for voice: counted as voice, one such frame made
+  // NXDN the mode DV_AUTO played (tone-survey: "NXDN (no voice)", 10 of 10,
+  // on analog and data channels). A voice frame's SACCH comes before its
+  // voice, so a real call is confirmed by its first frame
+  bool confirmed_ = false;
   int bad_ = 0;
   int last_lich_ = -1;
   int previous_lich_ = -1;     // the one before it
