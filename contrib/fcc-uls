@@ -286,7 +286,7 @@ def open_db(s):
 
 def site_text(row, home):
     where = ', '.join(x for x in (row['city'], row['state']) if x)
-    if row['lat'] is not None and home:
+    if row['lat'] is not None and row['lon'] is not None and home:
         where += f" ({km(home, (row['lat'], row['lon'])):.0f} km)"
     return where
 
@@ -333,7 +333,7 @@ def licensed_on(db, mhz, tol, home, limit_km=None):
                          WHERE f.mhz BETWEEN ? AND ?''', (mhz - tol, mhz + tol)).fetchall()
     best = {}
     for r in rows:
-        d = km(home, (r['lat'], r['lon'])) if home and r['lat'] is not None else None
+        d = km(home, (r['lat'], r['lon'])) if home and r['lat'] is not None and r['lon'] is not None else None
         if r['usi'] not in best or (d is not None and (best[r['usi']] is None or d < best[r['usi']])):
             best[r['usi']] = d
     out = []
