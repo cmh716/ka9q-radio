@@ -5,6 +5,7 @@ import contextlib
 import csv
 import importlib.util
 import io
+import re
 from pathlib import Path
 import tempfile
 import sys
@@ -152,6 +153,25 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('mode = amsq\n', result.stdout)
         self.assertNotIn('mode = am\n', result.stdout)
+
+    def test_big_group_split_into_sections_radiod_reads(self):
+        # radiod reads freq and freq0..freq9: 11 lines of 8, so 88 a section
+        entries = [{'Frequency Output': '%.6f' % (462.0 + i * 0.0125), 'Alpha Tag': 'Ch %d' % i,
+                    'Mode': 'AM', 'Tag': 'Aircraft'} for i in range(100)]
+        result = self.radiod_export(entries)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('[aircraft-amsq]\n', result.stdout)
+        self.assertIn('[aircraft-amsq-2]\n', result.stdout)
+        sections = result.stdout.split('\n[')[1:]
+        listed = []
+        for section in sections:
+            lines = [l for l in section.splitlines() if re.match(r'freq\d? = ', l)]
+            self.assertLessEqual(len(lines), 11)
+            self.assertNotIn('freq10 = ', section)
+            self.assertIn('data = aircraft.local\n', section)
+            listed += [f for l in lines for f in l.split('"')[1].split()]
+        self.assertEqual(len(listed), 100)
+        self.assertEqual(len(set(listed)), 100)
 
     def radiod_export(self, entries):
         selected = self.root / 'notches.csv'

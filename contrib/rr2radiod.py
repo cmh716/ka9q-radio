@@ -449,8 +449,17 @@ def main():
     out.append('\n%s from %s\n' % (GENERATED, ', '.join(args.csv)))
     out.append('# front end %s, %s samples/s: %s to %s\n' % (format_freq(centre), int(samprate), format_freq(low), format_freq(high)))
     counts = collections.Counter()
+    # radiod reads freq and freq0..freq9 (11 lines); 8 to a line keeps them a
+    # readable length, so a section holds 88 and a bigger group is split into
+    # sections name, name-2, ... with the same settings and stream
+    per_line, per_section = 8, 8 * 11
+    sections = []
     for (stream, mode, options, label), channels in groups.items():
         name = '-'.join(x for x in (stream, mode, label) if x)
+        for i in range(0, len(channels), per_section):
+            part = name if i == 0 else '%s-%d' % (name, i // per_section + 1)
+            sections.append((part, stream, mode, options, channels[i:i + per_section]))
+    for name, stream, mode, options, channels in sections:
         out.append('\n[%s]\n' % name)
         out.append('mode = %s\n' % mode)
         for key, value in options:
@@ -476,10 +485,7 @@ def main():
                     said.add(line)
                     out.append(line)
         freqs = [hz for hz, rows in channels]
-        # radiod reads freq and freq0..freq9; keep the lines a readable length
-        chunks = [freqs[i:i + 8] for i in range(0, len(freqs), 8)]
-        if len(chunks) > 11:
-            sys.exit('%s: too many frequencies for one section' % name)
+        chunks = [freqs[i:i + per_line] for i in range(0, len(freqs), per_line)]
         for i, chunk in enumerate(chunks):
             out.append('%s = "%s"\n' % ('freq' if i == 0 else 'freq%d' % (i - 1), ' '.join(format_freq(f) for f in chunk)))
         counts[args.prefix + stream + '.local'] += len(channels)
