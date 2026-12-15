@@ -348,6 +348,166 @@ def between_text(pair):
     return f'between {pair[0] / 1e6:.4f} and {pair[1] / 1e6:.4f}, both trunked'
 
 
+# --- a silent channel's history: the archives, and the gain it was heard at ---
+
+SILENT_DAYS = 2        # (frequency-survey's: this long silent, a removal proposed)
+SAME_GAIN_DB = 0.5     # (activity's step: a smaller difference is the same setting)
+
+
+def archives(s):
+    """The activity log's archives and its coverage's (freqs rotate's), oldest first"""
+    log = s['activity']
+    folder = log.parent / 'activity-archive'
+    stamp = '-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.csv.gz'
+    if not folder.is_dir():
+        return [], []
+    return (sorted(folder.glob(log.stem + stamp)),
+            sorted(folder.glob(coverage_path(log).stem + stamp)))
+
+
+def archive_heard(path):
+    """An archived log's transmissions, summarised: {frequency (100 Hz
+    steps): [last end, count]} and the first start. Cached beside it
+    (archives don't change once written; the cache follows its size and time)"""
+    import gzip
+    st = path.stat()
+    cache = path.with_name(f'.{path.name}.heard.json')
+    try:
+        c = json.loads(cache.read_text())
+        if c.get('size') == st.st_size and c.get('mtime') == st.st_mtime:
+            return c
+    except (OSError, ValueError):
+        pass
+    heard, first = {}, None
+    with gzip.open(path, 'rt', newline='') as f:
+        for r in csv.DictReader(f):
+            try:
+                hz = round(float(r['frequency_mhz']) * 1e4) * 100
+                start, end = r['start'], r['end']
+                survey.parse_time(start), survey.parse_time(end)
+            except (KeyError, ValueError, TypeError):
+                continue
+            first = start if first is None or start < first else first
+            if survey.too_wide(r):
+                continue  # (a broadband event: not a transmission on any frequency)
+            h = heard.setdefault(str(hz), [end, 0])
+            h[0] = max(h[0], end)
+            h[1] += 1
+    c = {'size': st.st_size, 'mtime': st.st_mtime, 'first': first, 'heard': heard}
+    try:
+        tmp = cache.with_name(cache.name + '.new')
+        tmp.write_text(json.dumps(c))
+        os.replace(tmp, cache)
+    except OSError:
+        pass  # (no cache: read again next time)
+    return c
+
+
+def last_heard_archived(s, rows):
+    """{frequency Hz: (last heard, transmissions)} for the catalog's rows,
+    from the archives, each transmission going to the nearest catalog
+    frequency within frequency-survey's match, as a survey does; and the
+    archives' first time (None: no archives)"""
+    import bisect
+    logs, _ = archives(s)
+    for p in logs[0].parent.glob('.*.heard.json') if logs else ():
+        # (an archive freqs rotate has deleted: its cache too)
+        if p.name[1:-len('.heard.json')] not in {q.name for q in logs}:
+            p.unlink(missing_ok=True)
+    keys = sorted({f for f in (survey.frequency_of(r) for r in rows) if f is not None})
+    out, first = {}, None
+    for p in logs:
+        c = archive_heard(p)
+        if c['first'] and (first is None or c['first'] < first):
+            first = c['first']
+        for hz, (end, n) in c['heard'].items():
+            hz = float(hz)
+            k = bisect.bisect_left(keys, hz)
+            near = [keys[j] for j in (k - 1, k) if 0 <= j < len(keys) and abs(keys[j] - hz) <= survey.MATCH_HZ]
+            if not near:
+                continue
+            f = min(near, key=lambda x: abs(x - hz))
+            last, total = out.get(f, ('', 0))
+            out[f] = (max(last, end), total + n)
+    return ({f: (survey.parse_time(t), n) for f, (t, n) in out.items()},
+            survey.parse_time(first) if first else None)
+
+
+def gain_history(s):
+    """Every coverage row with its gains, the archives' and the current log's"""
+    _, covers = archives(s)
+    rows = []
+    for p in covers + [coverage_path(s['activity'])]:
+        if p.exists():
+            rows += survey.read_gains(p)
+    return rows
+
+
+def setting_at(gains, hz, when):
+    """The (gain, LNA gain) the front end had at when, watching hz, or None
+    (the gain not recorded). The LNA gain may be None: a front end that
+    doesn't report one (radiod sends it only when it or the mixer or IF
+    gain isn't 0)"""
+    for start, end, lo, hi, g, lna in gains:
+        if lo <= hz <= hi and start - survey.SLACK <= when <= end + survey.SLACK:
+            return (g, lna) if g is not None else None
+    return None
+
+
+def watched_as_sensitive(gains, hz, since, setting):
+    """Seconds hz was watched since since, at that setting's gain and LNA
+    gain or more"""
+    g0, l0 = setting
+    spans = [(max(start, since), end) for start, end, lo, hi, g, lna in gains
+             if end > since and lo <= hz <= hi and g is not None and g >= g0 - SAME_GAIN_DB
+             # (the LNA judged when it was known then; unknown since, not counted)
+             and (l0 is None or (lna is not None and lna >= l0 - SAME_GAIN_DB))]
+    return survey.merged_seconds(spans)
+
+
+def setting_text(setting):
+    g, lna = setting
+    return f'gain {g:.0f} dB' + (f' (LNA {lna:.0f})' if lna is not None else '')
+
+
+def silent_history(s, rows, found, by_id):
+    """A removal for silence, judged against the archives: its Why says when
+    the channel was last heard; one heard last at a higher gain or LNA gain
+    than the receiver has had since (for SILENT_DAYS) is held back, not
+    proposed: the receiver stopped hearing it, it didn't stop. Returns the
+    held: (row, last heard, transmissions, (gain, LNA gain) then, days
+    watched since at that setting)"""
+    silent = [i for i, cs in found.items()
+              if cs[0]['Action'] == 'remove' and cs[0]['Evidence'].startswith('no RF activity')]
+    if not silent:
+        return []
+    heard, first = last_heard_archived(s, rows)
+    gains = gain_history(s) if heard else []
+    held = []
+    for ident in silent:
+        r = by_id[ident]
+        hz = survey.frequency_of(r)
+        c = found[ident][0]
+        if hz not in heard:
+            c['Evidence'] += (f'; not heard in the archives either (since {first:%Y-%m-%d})'
+                              if first else '; no archives to look back in')
+            continue
+        last, n = heard[hz]
+        when = f'last heard {last.astimezone():%Y-%m-%d %H:%M} ({n} transmission{"s" if n != 1 else ""} in the archives)'
+        setting = setting_at(gains, hz, last)
+        if setting is None:
+            c['Evidence'] += f'; {when}, the gain then not recorded'
+            continue
+        watched = watched_as_sensitive(gains, hz, last, setting)
+        if watched < SILENT_DAYS * 86400:
+            held.append((r, last, n, setting, watched / 86400))
+            del found[ident]
+        else:
+            c['Evidence'] += (f'; {when}, at {setting_text(setting)}, '
+                              f'and silent {watched / 86400:.1f} days at that or more since')
+    return held
+
+
 def change_rows(s, logged_tx, coverage, results):
     """Catalog channels to change or remove: frequency-survey's corrections,
     one sheet row a channel"""
@@ -401,6 +561,7 @@ def change_rows(s, logged_tx, coverage, results):
                                'Evidence': f'a trunked system\'s frequency ({where}): what\'s heard here is the system\'s'
                                            + (', followed by its own section' if any(abs(f - hz) <= 1000 for f in followed)
                                               else '')}]
+    s['held'] = silent_history(s, rows, found, by_id)
     for ident, cs in found.items():
         r = by_id[ident]
         payload = [{k: c[k] for k in ('ID', 'Action', 'Field', 'From', 'To')} for c in cs]
@@ -1060,8 +1221,21 @@ def review(s, quiet=False):
               f"{kinds['remove']} to remove, "
               f"{kinds['add']} to add.")
         print('Type Approve or Reject in the Decision column, save and close it, then: freqs apply')
+        held_summary(s.get('held') or [])
         unknown_summary(found, {r['Frequency'] for r in rows if r['List'] == '(none)'})
     return rows
+
+
+def held_summary(held):
+    """The removals held back: silent only since the receiver was made less sensitive"""
+    if not held:
+        return
+    print(f'{len(held)} silent channels not proposed for removal: last heard at a higher gain or LNA gain '
+          f'than the receiver has had for {SILENT_DAYS} days since:')
+    for r, last, n, setting, days in sorted(held, key=lambda h: survey.frequency_of(h[0])):
+        print(f"  {survey.frequency_of(r) / 1e6:.5f} {r.get('Name', '')[:28]:28} last heard "
+              f"{last.astimezone():%Y-%m-%d %H:%M} at {setting_text(setting)}, "
+              f"{days:.1f} days at that or more since ({n} transmission{'s' if n != 1 else ''} archived)")
 
 
 def unknown_list(s, coverage, since=None):

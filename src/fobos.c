@@ -139,6 +139,7 @@ static void *fobos_agc(void *p);
 static void *fobos_watchdog(void *p);
 static bool set_stages(struct sdrstate *sdr,int lna,int vga);
 static int lna_dB(int lna);
+static void set_gains(struct frontend *frontend,struct sdrstate const *sdr);
 
 static int find_serial_position(const char *serials, const char *serialnumcfg) {
   if (serialnumcfg == NULL)
@@ -334,7 +335,7 @@ int fobos_setup(struct frontend *const frontend, dictionary const * const dictio
       fprintf(stderr, "fobos_rx_set_vga_gain(%d): %s\n",sdr->vga_gain, fobos_rx_error_name(result));
       goto quit;
     }
-    frontend->rf_gain = 2 * sdr->vga_gain + lna_dB(sdr->lna_gain);
+    set_gains(frontend,sdr);
     frontend->rf_atten = 0;
     frontend->rf_level_cal = -7.1; // very rough approximation, needs to be measured
     frontend->rf_agc = config_getboolean(dictionary, section, "agc", false);
@@ -387,7 +388,7 @@ int fobos_setup(struct frontend *const frontend, dictionary const * const dictio
 	}
 	fprintf(stderr,"fobos AGC: vga_gain %d is outside that, starting at %d\n",sdr->vga_gain,start);
 	sdr->vga_gain = start;
-	frontend->rf_gain = 2 * sdr->vga_gain + lna;
+	set_gains(frontend,sdr);
       }
     }
   }
@@ -442,6 +443,14 @@ int fobos_setup(struct frontend *const frontend, dictionary const * const dictio
 static int lna_dB(int lna){
   return lna == 3 ? 33 : lna == 2 ? 16 : 0;
 }
+// The front end's gains from the settings, in dB: the total, and the LNA's
+// and VGA's as status reports them (an LNA turned down costs sensitivity
+// that the VGA's gain doesn't give back: activity's coverage notes it)
+static void set_gains(struct frontend *frontend,struct sdrstate const *sdr){
+  frontend->lna_gain = lna_dB(sdr->lna_gain);
+  frontend->if_gain = 2 * sdr->vga_gain;
+  frontend->rf_gain = (float)(frontend->if_gain + frontend->lna_gain);
+}
 
 // Set the MAX2830's LNA (0-3) and VGA (0-31, 2 dB steps), with gain_lock
 // held; a stage already so isn't written. The A/D scaling follows so that
@@ -471,7 +480,7 @@ static bool set_stages(struct sdrstate *sdr,int lna,int vga){
   }
   if(!changed)
     return ok; // the gain is as it was: so are the scaling and the clip cutoff
-  frontend->rf_gain = 2 * sdr->vga_gain + lna_dB(sdr->lna_gain);
+  set_gains(frontend,sdr);
   atomic_store_explicit(&sdr->scale, scale_AD(frontend), memory_order_relaxed);
   // Samples up to those now in the library's buffers (and one more buffer,
   // for the device's) were taken at the old gain

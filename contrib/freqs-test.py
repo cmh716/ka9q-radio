@@ -1208,5 +1208,93 @@ check(not freqs.read_store(sw).get('announce'), 'watch: ...and then cleared')
 ev1 = freqs.watched_new(sw, {('dmr 424712', 'TG 511401', '6')}, freqs.read_store(sw)['tally'])
 check(ev1 and ev1[0]['event'] == retried[0]['event'], 'watch: the event ID the same each time')
 
+# --- a silent channel judged against the archives and the gain it was heard at ---
+import gzip
+hd = Path(tempfile.mkdtemp())
+hcat = hd / 'catalog'
+catalog.write_csv(hcat / 'source-rules.csv', ['File', 'Service', 'Group'], [])
+hrows = []
+for ident, name, mhz in (('h1', 'Gain cut', '442.575000'), ('h2', 'Gone', '443.300000'),
+                         ('h3', 'Never', '444.000000'), ('h4', 'Before gains', '444.500000'),
+                         ('h5', 'No LNA kept', '469.500000'), ('h6', 'No LNA cut', '470.500000')):
+    r = dict.fromkeys(catalog.FIELDS, '')
+    r.update({'ID': ident, 'Name': name, 'RX MHz': mhz, 'RX Mode': 'FMN', 'RX Squelch Type': 'Carrier',
+              'Service': 'Business', 'Group': 'business', 'Receive Only': 'yes', 'Operation': 'Unknown',
+              'Profiles': 'uhf'})
+    hrows.append(catalog.upgrade(r))
+catalog.write_csv(hcat / 'master.csv', catalog.FIELDS, hrows)
+catalog.write_csv(hcat / 'ignored.csv', catalog.FIELDS, [])
+LOGHEAD = ['start', 'end', 'frequency_mhz', 'channel_mhz', 'width_khz', 'seconds', 'db_over_floor', 'dbfs', 'known', 'mode_guess']
+COVHEAD = ['start', 'end', 'lo_mhz', 'hi_mhz', 'gain_db', 'lna_db']
+arch = hd / 'activity-archive'
+arch.mkdir()
+# The archive: 442.575 and 443.3 heard at gain 20 (LNA 16); 444.5 in a
+# stretch from before gains were logged
+with gzip.open(arch / 'activity-2026-12-06T040000Z.csv.gz', 'wt', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(LOGHEAD)
+    w.writerow(['2026-12-01 10:00:00Z', '2026-12-01 10:00:05Z', '444.5001', '444.50000', '12.5', 5, 12, -95, '', ''])
+    for k in range(10):
+        w.writerow([f'2026-12-04 1{k}:00:00Z', f'2026-12-04 1{k}:00:05Z', '442.5751', '442.57500', '12.5', 5, 12, -95, '', ''])
+        w.writerow([f'2026-12-04 1{k}:01:00Z', f'2026-12-04 1{k}:01:05Z', '443.3000', '443.30000', '12.5', 5, 12, -95, '', ''])
+    w.writerow(['2026-12-04 12:00:00Z', '2026-12-04 12:00:01Z', '443.9990', '443.99900', '900', 1, 12, -95, '', ''])  # broadband: not 444.0
+    for mhz in ('469.5000', '470.5000'):   # (a front end reporting no LNA gain)
+        w.writerow(['2026-12-04 10:00:00Z', '2026-12-04 10:00:05Z', mhz, mhz + '0', '12.5', 5, 12, -95, '', ''])
+with gzip.open(arch / 'activity-coverage-2026-12-06T040000Z.csv.gz', 'wt', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(['start', 'end', 'lo_mhz', 'hi_mhz'])           # (an archive from before the gain columns)
+    w.writerow(['2026-11-30 00:00:00Z', '2026-12-03 00:00:00Z', '422.10000', '469.10000'])
+with gzip.open(arch / 'activity-coverage-2026-12-07T040000Z.csv.gz', 'wt', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(COVHEAD)
+    w.writerow(['2026-12-03 00:00:00Z', '2026-12-05 00:00:00Z', '422.10000', '469.10000', '20.0', '16.0'])
+    w.writerow(['2026-12-03 00:00:00Z', '2026-12-05 00:00:00Z', '469.10000', '471.00000', '30.0', ''])
+hlog = hd / 'activity.csv'
+with open(hlog, 'w', newline='') as f:
+    csv.writer(f).writerow(LOGHEAD)                         # the current log: nothing heard on any of them
+with open(hd / 'activity-coverage.csv', 'w', newline='') as f:
+    w = csv.writer(f)
+    w.writerow(COVHEAD)
+    # 443.3 stays at LNA 16 for 3 days (its silence real); 442.575 is cut to
+    # LNA 0 after a day (the same total gain, the VGA making it up): held
+    w.writerow(['2026-12-05 00:00:00Z', '2026-12-06 00:00:00Z', '422.10000', '469.10000', '20.0', '16.0'])
+    w.writerow(['2026-12-06 00:00:00Z', '2026-12-09 00:00:00Z', '443.00000', '469.10000', '20.0', '16.0'])
+    w.writerow(['2026-12-06 00:00:00Z', '2026-12-09 00:00:00Z', '422.10000', '443.00000', '20.0', '0.0'])
+    # no LNA gain reported: judged by the gain alone (469.5 kept at 30, 470.5 cut to 20)
+    w.writerow(['2026-12-05 00:00:00Z', '2026-12-09 00:00:00Z', '469.10000', '470.00000', '30.0', ''])
+    w.writerow(['2026-12-05 00:00:00Z', '2026-12-09 00:00:00Z', '470.00000', '471.00000', '20.0', ''])
+hconf = hd / 'freqs.conf'
+hconf.write_text(f'[freqs]\ncatalog = {hcat}\ndownloads = {hd / "none"}\nsites = {hd / "none"}\n'
+                 f'activity = {hlog}\ntones = {hd / "tones.csv"}\nbase = {hd}\nconfig = {hd / "conv.conf"}\n'
+                 f'names = {hd / "names.csv"}\ntalkers = {hd / "talkers.csv"}\ntalkgroups = {hd / "talkgroups"}\n'
+                 'radiod_unit = freqs-test-no-such-unit\n')
+hs = freqs.settings(str(hconf))
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    hby = {r['Name']: r for r in freqs.review(hs)}
+check('Gain cut' not in hby, f'heard at LNA 16, silent since only at LNA 0: held, not proposed ({hby.get("Gain cut")})')
+check('442.57500 Gain cut' in out.getvalue() and 'LNA 16' in out.getvalue(),
+      f'...and listed as held, with its setting ({out.getvalue()})')
+gone = hby.get('Gone', {})
+check(gone.get('Proposal') == 'Remove' and 'last heard 2026-12-04' in gone.get('Why', '')
+      and 'silent 4.' in gone.get('Why', ''), f'silent days at the same setting: removed, its history in Why ({gone.get("Why")})')
+never = hby.get('Never', {})
+check(never.get('Proposal') == 'Remove' and 'not heard in the archives either (since 2026-12-01)' in never.get('Why', ''),
+      f'never heard (a broadband event near it not counted): removed, said so ({never.get("Why")})')
+before = hby.get('Before gains', {})
+check(before.get('Proposal') == 'Remove' and 'the gain then not recorded' in before.get('Why', ''),
+      f'heard before gains were logged: removed, said so ({before.get("Why")})')
+kept = hby.get('No LNA kept', {})
+check(kept.get('Proposal') == 'Remove' and 'at gain 30 dB, and silent' in kept.get('Why', ''),
+      f'no LNA gain reported, silent at the same gain: removed, judged by the gain alone ({kept.get("Why")})')
+check('No LNA cut' not in hby and '470.50000 No LNA cut' in out.getvalue() and 'at gain 30 dB, 0.6 days' in out.getvalue() and '(1 transmission archived)' in out.getvalue(),
+      f'no LNA gain reported, the gain cut since: held ({hby.get("No LNA cut")}; {out.getvalue()})')
+check(len(list(arch.glob('.*.heard.json'))) == 1, 'the archive summarised in a cache')
+(arch / '.activity-2026-01-01T000000Z.csv.gz.heard.json').write_text('{}')
+with contextlib.redirect_stdout(io.StringIO()):
+    hby2 = {r['Name']: r for r in freqs.review(hs)}
+check(hby2.get('Gone', {}).get('Why') == gone.get('Why'), 'the cached summary gives the same history')
+check(not (arch / '.activity-2026-01-01T000000Z.csv.gz.heard.json').exists(), "a deleted archive's cache: removed")
+
 print('freqs tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)

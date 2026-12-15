@@ -55,6 +55,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE 1
 #include <ctype.h>
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -188,6 +189,10 @@ static uint32_t Fresh_tag;
 static double F_freq,F_rbw;
 static int F_n;
 static float F_base,F_step;
+// The front end's gains with that spectrum (dB; NAN: not reported): the
+// coverage notes them, since a carrier missed at a lower LNA gain says
+// less than one missed at the usual setting
+static double F_gain = NAN, F_lna = NAN;
 static uint8_t F_bins[MAX_BINS];
 
 // --- known frequencies: the configuration's, and radiod's channels ---
@@ -343,6 +348,8 @@ static void *status_thread(void *arg){
     memset(&fe,0,sizeof fe);
     memset(&chan,0,sizeof chan);
     chan.spectrum.base = chan.spectrum.step = NAN;
+    fe.rf_gain = NAN;      // (unset: not in this status)
+    fe.lna_gain = INT_MIN;
     decode_radio_status(&fe,&chan,buffer + 1,(int)length - 1);
     uint32_t const ssrc = chan.output.rtp.ssrc;
     pthread_mutex_lock(&Lock);
@@ -366,6 +373,8 @@ static void *status_thread(void *arg){
 	F_n = n;
 	F_base = chan.spectrum.base;
 	F_step = chan.spectrum.step;
+	F_gain = isfinite(fe.rf_gain) ? fe.rf_gain : NAN;
+	F_lna = fe.lna_gain != INT_MIN ? fe.lna_gain : NAN;
 	memcpy(F_bins,bins,(size_t)n);
 	Fresh = true;
 	pthread_cond_broadcast(&Fresh_cond);
@@ -1028,31 +1037,51 @@ static void reload_log(void){
 // watched. A stretch ends with a gap in spectra (Cover_gap), a change of
 // span (the front end retuned), or Cover_chunk (rows are written as they
 // close: a crash loses at most that), and when activity stops. What the log
-// can't say (how long a quiet frequency was watched) this does
+// can't say (how long a quiet frequency was watched) this does. Each row
+// has the front end's gain and LNA gain (dB, blank if not reported): a
+// change of either ends a stretch too, so that freqs can tell a channel gone
+// quiet from one the receiver stopped hearing when its gain was cut
 static double const Cover_gap = 5;     // s without a spectrum: an outage
 static double const Cover_chunk = 600; // s, the longest row
-static struct { bool open; int64_t start,last; double lo,hi; } Cover;
+static double const Cover_gain_step = 0.5; // dB: a change of gain
+static char const Cover_header[] = "start,end,lo_mhz,hi_mhz,gain_db,lna_db\n";
+static char const Cover_header_old[] = "start,end,lo_mhz,hi_mhz\n";
+static struct { bool open; int64_t start,last; double lo,hi,gain,lna; } Cover;
+
+static bool same_gain(double a,double b){
+  return isnan(a) ? isnan(b) : !isnan(b) && fabs(a - b) < Cover_gain_step;
+}
+static void db_field(char *out,size_t size,double db){
+  if(isnan(db))
+    out[0] = '\0';
+  else
+    snprintf(out,size,"%.1f",db);
+}
 
 static void cover_close(void){
   if(!Cover.open)
     return;
   Cover.open = false;
-  char a[32],b[32];
+  char a[32],b[32],g[16],l[16];
+  db_field(g,sizeof g,Cover.gain);
+  db_field(l,sizeof l,Cover.lna);
   FILE *fp = fopen(Coverage_path,"a");
   bool ok = fp != NULL;
   if(ok){
     if(ftell(fp) == 0)
-      fprintf(fp,"start,end,lo_mhz,hi_mhz\n");
-    fprintf(fp,"%s,%s,%.5f,%.5f\n",when(Cover.start,a,sizeof a),when(Cover.last,b,sizeof b),Cover.lo * 1e-6,Cover.hi * 1e-6);
+      fputs(Cover_header,fp);
+    fprintf(fp,"%s,%s,%.5f,%.5f,%s,%s\n",when(Cover.start,a,sizeof a),when(Cover.last,b,sizeof b),Cover.lo * 1e-6,Cover.hi * 1e-6,g,l);
     ok = !ferror(fp);
     ok = fclose(fp) == 0 && ok;
   }
   if(!ok)
     fprintf(stderr,"%s: can't write the coverage: %s\n",Coverage_path,strerror(errno));
 }
-// A spectrum came, covering lo-hi, at now (none: cover_close() after a gap)
-static void cover_frame(double lo,double hi,int64_t now){
+// A spectrum came, covering lo-hi, at now, the front end at gain and lna
+// dB (none: cover_close() after a gap)
+static void cover_frame(double lo,double hi,double gain,double lna,int64_t now){
   if(Cover.open && (fabs(lo - Cover.lo) > Rbw || fabs(hi - Cover.hi) > Rbw
+		    || !same_gain(gain,Cover.gain) || !same_gain(lna,Cover.lna)
 		    || (double)(now - Cover.last) / BILLION > Cover_gap
 		    || (double)(now - Cover.start) / BILLION >= Cover_chunk))
     cover_close();
@@ -1061,8 +1090,46 @@ static void cover_frame(double lo,double hi,int64_t now){
     Cover.start = now;
     Cover.lo = lo;
     Cover.hi = hi;
+    Cover.gain = gain;
+    Cover.lna = lna;
   }
   Cover.last = now;
+}
+// A coverage file from before the gain columns: its header given them (its
+// rows' left blank: not known), once, under the log's lock, so the rows
+// written now match their header
+static void cover_upgrade(void){
+  FILE *fp = fopen(Coverage_path,"r");
+  if(fp == NULL)
+    return; // (none yet: made with the new header)
+  char line[256];
+  bool const old = fgets(line,sizeof line,fp) != NULL && strcmp(line,Cover_header_old) == 0;
+  if(!old){
+    fclose(fp);
+    return;
+  }
+  char tmp[4096];
+  snprintf(tmp,sizeof tmp,"%s.new",Coverage_path);
+  FILE *out = fopen(tmp,"w");
+  bool ok = out != NULL;
+  if(ok){
+    fputs(Cover_header,out);
+    char buf[65536];
+    size_t n;
+    while((n = fread(buf,1,sizeof buf,fp)) > 0)
+      if(fwrite(buf,1,n,out) != n)
+	break;
+    ok = !ferror(fp) && !ferror(out);
+    ok = fclose(out) == 0 && ok;
+  }
+  fclose(fp);
+  if(ok && rename(tmp,Coverage_path) == 0){
+    fprintf(stderr,"%s: gain columns added to its header\n",Coverage_path);
+    return;
+  }
+  fprintf(stderr,"%s: can't add the gain columns to its header: %s\n",Coverage_path,strerror(errno));
+  unlink(tmp);
+  exit(EX_CANTCREAT); // (rows with gains under the old header would be misread)
 }
 static void cover_idle(int64_t now){
   if(Cover.open && (double)(now - Cover.last) / BILLION > Cover_gap)
@@ -1461,6 +1528,7 @@ int main(int argc,char *argv[]){
     // (fd stays open: the lock goes when this does)
   }
   reload_log();
+  cover_upgrade();
   {
     // The log made now, with its header, so a run that hears nothing still
     // leaves one (frequency-survey.py reads it with the coverage)
@@ -1538,7 +1606,7 @@ int main(int argc,char *argv[]){
     bool const have = Fresh && Fresh_tag == tag;
     static uint8_t bins_copy[MAX_BINS];
     int n = 0;
-    double freq = 0,rbw = 0;
+    double freq = 0,rbw = 0,gain = NAN,lna = NAN;
     float base = 0,step = 0;
     if(have){
       Fresh = false;
@@ -1547,6 +1615,8 @@ int main(int argc,char *argv[]){
       rbw = F_rbw;
       base = F_base;
       step = F_step;
+      gain = F_gain;
+      lna = F_lna;
       memcpy(bins_copy,F_bins,(size_t)n);
     }
     pthread_mutex_unlock(&Lock);
@@ -1554,7 +1624,7 @@ int main(int argc,char *argv[]){
     if(have && rbw > 0){
       double const lo = freq - rbw * (n / 2); // (radiod's one-byte bins run low to high from -n/2)
       process(lo,rbw,n,base,step,bins_copy,now);
-      cover_frame(lo,lo + rbw * n,now);
+      cover_frame(lo,lo + rbw * n,gain,lna,now);
     } else {
       expire(now); // no spectrum: time still passes
       cover_idle(now);

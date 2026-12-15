@@ -29,7 +29,14 @@ cd ~/ka9q-radio/contrib
      Profiles) that's heard as listed, confirmed as strongly as an addition.
      Approve, and it joins the profile.
    - **Remove**: a catalog channel silent for 2 days or more. Fire, EMS and
-     other rare-use channels are never proposed for removal.
+     other rare-use channels are never proposed for removal. Why also says
+     when it was last heard, from the archives (`~/activity-archive/`). A
+     channel last heard at a higher gain, or a higher LNA gain, than the
+     receiver has had for 2 days since isn't proposed: lowering the gain
+     makes weak stations disappear, but that doesn't mean they've gone off
+     the air. The review lists these at the end. (activity records the gain
+     in its coverage from 2026-12-15: before that it's unknown, and a
+     channel last heard then is judged by its silence alone.)
    - **Add**: a downloaded listing heard on the air, with its tone or mode
      confirmed, at a frequency the catalog doesn't have.
    - **Add (in no list)**: a busy frequency that no list has, with its tone or
@@ -448,7 +455,9 @@ long as a review (minutes, on a week's log).
   a day's count for a busy frequency in no list). activity is stopped for the
   couple of minutes it takes and started again. The whole log and its
   coverage, as they were, go to `~/activity-archive/`, compressed (about 25 MB
-  a week), and archives older than 4 weeks are deleted. By hand:
+  a week), and archives older than 4 weeks are deleted. A review summarises each
+  archive the first time it reads it (about 10 s each) in a hidden
+  `.*.heard.json` beside it, used after that. By hand:
   `systemctl --user start freqs-rotate`, or with other limits,
   `freqs rotate --keep-days 3 --keep-weeks 4` with freqs-activity stopped.
   activity holds `activity.csv.lock` while it runs, and the rotation takes it

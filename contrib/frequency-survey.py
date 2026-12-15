@@ -113,6 +113,33 @@ def read_coverage(path):
     return out
 
 
+def read_gains(path):
+    """activity's coverage rows with the front end's gains: (start, end, lo
+    Hz, hi Hz, gain dB, LNA gain dB), each gain None where not recorded (a
+    row from before activity logged them). path: a .csv, or a .csv.gz
+    (an archive)"""
+    import gzip
+    out = []
+    opener = gzip.open if str(path).endswith('.gz') else open
+    with opener(path, 'rt', newline='') as f:
+        for r in csv.DictReader(f):
+            try:
+                start = parse_time(r['start'])
+                end = parse_time(r['end'])
+                lo, hi = float(r['lo_mhz']) * 1e6, float(r['hi_mhz']) * 1e6
+            except (KeyError, ValueError, TypeError):
+                continue
+            gains = []
+            for k in ('gain_db', 'lna_db'):
+                try:
+                    gains.append(float(r.get(k) or ''))
+                except ValueError:
+                    gains.append(None)
+            if end >= start and hi > lo:
+                out.append((start, end, lo, hi, *gains))
+    return out
+
+
 def merged_seconds(spans):
     """The time a set of (start, end) spans covers, overlaps counted once"""
     spans = sorted(spans)
