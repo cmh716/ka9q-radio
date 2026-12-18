@@ -2,6 +2,7 @@
 // Spectral analysis service for ka9q-radio's radiod
 // Copyright 2023-2026, Phil Karn, KA9Q
 #include <assert.h>
+#include <limits.h>
 #include <pthread.h>
 #include <string.h>
 #include <math.h>
@@ -44,8 +45,7 @@ int demod_spectrum(void *arg){
 
   // Parameters set by system input side
   assert(Blocktime != 0);
-  int const prio = chan->prio >= 10 ? chan->prio - 10 : 0; // don't let it go negative
-  realtime(prio); // Drop below demods
+  norealtime(); // Not urgent, don't block demods
   chan->status.output_interval = 0; // No automatic status updates
   chan->status.output_timer = 0; // No automatic status updates
   chan->output.silent = true; // we don't send anything there
@@ -74,7 +74,15 @@ int demod_spectrum(void *arg){
     // Must handle possible parameter changes from decode_radio_commands() BEFORE executing the downconverter,
     // which will act immediately on those changes. Otherwise segfaults occur when crossing between wideband and narrowband
     // modes because things are not properly set up for the poll when it comes
-    if(chan->spectrum.bin_count < 1 || chan->spectrum.rbw == 0){
+    // Also wait if BIN_COUNT, RESOLUTION_BW and CROSSOVER (all from the network) need more than the front end
+    // can supply. Wideband reads fft_n = samprate/rbw samples from the A/D input ring; a tiny rbw overflowed
+    // fft_n and crashed in wideband_poll(). Narrowband runs a channel at about bin_count * rbw Hz; a huge
+    // product overflowed the demod thread's stack in set_filter()
+    bool const wideband = chan->spectrum.rbw > chan->spectrum.crossover;
+    if(chan->spectrum.bin_count < 1 || chan->spectrum.rbw == 0
+       || (wideband && chan->frontend->samprate / chan->spectrum.rbw
+	   > chan->frontend->in.input_buffer_size / (chan->frontend->isreal ? sizeof (float) : sizeof (float complex)))
+       || (!wideband && chan->spectrum.bin_count * chan->spectrum.rbw > chan->frontend->samprate)){
       // can't do anything yet; wait for another command
       useconds_t s = 1e6 * Blocktime;
       usleep(s);
@@ -116,6 +124,12 @@ int demod_spectrum(void *arg){
     // r == 0 is normal return
     // Process receiver data only in narrowband mode
     if(chan->spectrum.rbw <= chan->spectrum.crossover && chan->baseband != NULL){
+      if(chan->spectrum.fft_n > 0){
+	// fft_avg is not limited by the command in this mode; keep the ring size in bytes within an int
+	size_t const avg_max = INT_MAX / (chan->spectrum.fft_n * sizeof *chan->spectrum.ring);
+	if((size_t)chan->spectrum.fft_avg > avg_max)
+	  chan->spectrum.fft_avg = avg_max > 0 ? (int)avg_max : 1;
+      }
       if(chan->spectrum.ring == NULL || chan->spectrum.ring_size < chan->spectrum.fft_avg * chan->spectrum.fft_n){
 
 	// Need a new or bigger baseband ring buffer
@@ -372,12 +386,12 @@ static void wideband_poll(chan_t *chan){
       // Start with DC + positive frequencies, then wrap to negative
       int binp = shift >= 0 ? shift : fft_n/2 + shift; // what if fft_n is odd?
       assert(binp >= 0);
-      for(int i=0;i < bin_count && binp < fft_n/2+1 ; i++,binp++){
+      for(int i=0; i < bin_count; i++,binp++){
 	if(i == bin_count/2)
-	  binp -= bin_count; // crossed into negative output rang, Wrap input back to lowest frequency requested
+	  binp -= bin_count; // crossed into negative output range, Wrap input back to lowest frequency requested
 
 	if(binp < 0 || binp > fft_n/2)
-	  continue;
+	  continue; // Outside the front end passband, but the negative half may still be inside it
 	float const p = cnrmf(fft_out[binp]);
 	assert(isfinite(p));
 	if(isfinite(p))

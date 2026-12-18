@@ -266,8 +266,10 @@ int loadpreset(chan_t *chan,dictionary const *table,char const *sname){
   char const * demod_name = config_getstring(table,sname,"demod",NULL);
   if(demod_name){
     int const x = demod_type_from_name(demod_name);
-    if(chan->demod_type >= 0)
+    if(x >= 0)
       chan->demod_type = x;
+    else
+      fprintf(stderr,"[%s] demod = %s unknown, ignored\n",sname,demod_name);
     snprintf(chan->name, sizeof chan->name, "%s %u", demod_name, chan->output.rtp.ssrc);
   }
   {
@@ -442,7 +444,13 @@ int loadpreset(chan_t *chan,dictionary const *table,char const *sname){
     }
   }
   assert(chan->output.samprate > 0); // should have been set at least by default
-  chan->output.channels = config_getint(table,sname,"channels",chan->output.channels);
+  {
+    int const channels = config_getint(table,sname,"channels",chan->output.channels);
+    if(channels == 1 || channels == 2)
+      chan->output.channels = channels;
+    else if(channels != chan->output.channels)
+      fprintf(stderr,"[%s] channels = %d ignored, must be 1 or 2\n",sname,channels);
+  }
   if(config_getboolean(table,sname,"mono",false))
     chan->output.channels = 1;
   if(config_getboolean(table,sname,"stereo",false))
@@ -705,10 +713,7 @@ int loadpreset(chan_t *chan,dictionary const *table,char const *sname){
     sin->sin_family = AF_INET;
     sin->sin_addr.s_addr = htonl(make_maddr(data));
     sin->sin_port = htons(DEFAULT_RTP_PORT);
-  } else {
-    fprintf(stderr,"Can't resolve data = %s\n",data);
-    return 0;
-  }
+  } // else resolve_mcast() succeeded and filled in dest_socket
   strlcpy(chan->output.dest_string, data, sizeof chan->output.dest_string);
   // --> Should ensure the channel data stream is distinct from the radiod status port !!
   // Status sent to same data stream group, different port

@@ -99,8 +99,14 @@ float estimate_noise(chan_t const *chan,int shift){
   if(nbins < Min_noise_bins)
     nbins = Min_noise_bins;
 
-  float energies[nbins];
   struct filter_in const * const master = slave->master;
+  // Never look at more bins than the master has. A channel's output can be wider
+  // than the front end (e.g., OUTPUT_SAMPRATE above the A/D bandwidth from a command,
+  // or a narrowband spectrum with many bins), and then slave->bins > master->bins and
+  // the loops below read past the end of master->fdomain[]
+  if(nbins > master->bins)
+    nbins = master->bins;
+  float energies[nbins];
   // slave->next_jobnum already incremented by execute_filter_output
   float complex const * const fdomain = master->fdomain[(slave->next_jobnum - 1) % master->nd];
 
@@ -131,13 +137,16 @@ float estimate_noise(chan_t const *chan,int shift){
     if(mbin < 0 || mbin >= master->bins)
       return 0; // wraparound gives me a headache. Just give up
 
-    for(int i=0; i < nbins; i++){
+    int i;
+    for(i=0; i < nbins; i++){
       energies[i] = cnrmf(fdomain[mbin]);
       if(++mbin == master->bins)
 	mbin = 0; // wrap around from neg freq to pos freq
       if(mbin == master->bins/2)
 	break; // fallen off the right edge
     }
+    if(i < nbins)
+      nbins = i + 1; // Stopped at the edge; use only the bins we filled in
   }
   static float correction = 0;
   if(correction == 0){

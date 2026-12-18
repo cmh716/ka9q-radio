@@ -160,7 +160,7 @@ struct call_change {
 struct session {
   struct session *prev;
   struct session *next;
-  struct sockaddr sender;      // Sender's IP address and source port
+  struct sockaddr_storage sender;      // Sender's IP address and source port
 
   char filename[PATH_MAX+10];  // allow room for suffixes
   bool can_seek;               // file is regular; can seek on it
@@ -202,7 +202,7 @@ struct session {
   uint64_t current_segment_samples; // total samples in this segment without skips in timestamp
   uint64_t samples_written;
   uint64_t total_file_samples;
-  uint64_t samples_remaining;   // Samples remaining before file is closed; 0 means indefinite
+  int64_t samples_remaining;    // Samples remaining before file is closed; goes negative when a whole Opus packet passes the limit
   int64_t file_time;
   bool complete;
 
@@ -269,7 +269,7 @@ static void process_data(int);
 static void scan_sessions(void);
 
 static void cleanup(void);
-static int session_file_init(struct session *sp,struct sockaddr const *sender,int64_t timestamp);
+static int session_file_init(struct session *sp,struct sockaddr_storage const *sender,int64_t timestamp);
 static int close_session(struct session **spp);
 static int close_file(struct session *sp,char const *reason);
 static void call_adopt(struct session *sp);
@@ -279,6 +279,7 @@ static bool call_gate(struct session *sp,struct reseq const *qp,bool flush);
 static void drain_queue(struct session *sp);
 static bool queue_busy(struct session const *sp);
 static void call_file(struct session *sp,char const *tempfile);
+static uint8_t *put32_le(uint8_t *out,uint32_t x);
 static uint8_t *encodeTagString(uint8_t *out,size_t size,const char *string);
 static int start_ogg_opus_stream(struct session *sp);
 static int emit_ogg_opus_tags(struct session *sp);
@@ -662,9 +663,9 @@ static void input_loop(){
 static void process_status(int fd){
   // Process status packet, if present
   uint8_t buffer[PKTSIZE];
-  struct sockaddr sender;
+  struct sockaddr_storage sender;
   socklen_t socksize = sizeof(sender);
-  ssize_t const length = recvfrom(fd, buffer, sizeof buffer, 0, &sender,&socksize);
+  ssize_t const length = recvfrom(fd, buffer, sizeof buffer, 0, (struct sockaddr *)&sender,&socksize);
   if(length < 0){    // ??
     perror("recvfrom");
     return; // Some sort of error
@@ -823,7 +824,7 @@ static void process_status(int fd){
   }
 }
 // Open the session's next file, for a stream position (RTP timestamp)
-static int open_stream(struct session *sp,struct sockaddr const *sender,uint32_t timestamp){
+static int open_stream(struct session *sp,struct sockaddr_storage const *sender,uint32_t timestamp){
   if(sp->fp != NULL || sp->complete)
     return 0;
   sp->skip_gap = By_talkgroup;
@@ -890,9 +891,9 @@ static int open_stream(struct session *sp,struct sockaddr const *sender,uint32_t
 static void process_data(int fd){
   // Process data packet, if any
   uint8_t buffer[PKTSIZE];
-  struct sockaddr sender;
+  struct sockaddr_storage sender;
   socklen_t socksize = sizeof(sender);
-  ssize_t size = recvfrom(fd,buffer,sizeof(buffer),0,&sender,&socksize);
+  ssize_t size = recvfrom(fd,buffer,sizeof(buffer),0,(struct sockaddr *)&sender,&socksize);
   if(size <= 0){    // ??
     perror("recvfrom");
     return;
@@ -914,6 +915,7 @@ static void process_data(int fd){
 
   struct rtp_header rtp;
   uint8_t const * const dp = (uint8_t *)ntoh_rtp(&rtp,buffer);
+  size -= (dp - buffer);
   if(rtp.pad){
     // Remove padding
     size -= dp[size-1];
@@ -921,8 +923,6 @@ static void process_data(int fd){
   }
   if(size <= 0)
     return; // Bogus RTP header
-
-  size -= (dp - buffer);
 
   if(Ssrc != 0 && rtp.ssrc != Ssrc)
     return;
@@ -951,6 +951,32 @@ static void process_data(int fd){
     sp->next = Sessions;
     sp->prev = NULL;
     Sessions = sp;
+  }
+  int framesize = 0; // Bytes per sample time, not used for Opus
+  if(sp->encoding != OPUS && sp->encoding != OPUS_VOIP){
+    int sampsize;
+    switch (sp->encoding) {
+    case F32LE:
+    case F32BE:
+      sampsize = sizeof(float);
+      break;
+    case S16LE:
+    case S16BE:
+    case F16LE:
+    case F16BE:
+      sampsize = sizeof(int16_t);
+      break;
+    case MULAW:
+    case ALAW:
+      sampsize = sizeof(uint8_t);
+      break;
+    default:
+      sampsize = 0;
+      break;
+    }
+    framesize = sp->channels * sampsize;
+    if(framesize == 0)
+      return; // invalid, can't process; don't create a file or queue the packet
   }
   clock_gettime(CLOCK_REALTIME,&sp->last_active);
   if(sp->fp == NULL && !sp->complete){
@@ -1019,6 +1045,7 @@ static void process_data(int fd){
     clock_gettime(CLOCK_MONOTONIC,&now);
     qp->received = (int64_t)now.tv_sec * BILLION + now.tv_nsec;
   }
+  FREE(qp->data); // Slot may still hold a duplicate, or a packet never sent. OK if NULL
   qp->data = malloc(size);
   assert(qp->data != NULL);
   qp->size = size;
@@ -1115,6 +1142,8 @@ static uint8_t OpusSilence20[] = {0xf8,0xff,0xfe}; // 20 ms Silence
 static uint8_t OpusSilence40[] = {0xf9,0xff,0xfe,0xff,0xfe}; // 40 ms Silence (2x 20 ms silence frames)
 static uint8_t OpusSilence60[] = {0xfb,0x03,0xff,0xfe,0xff,0xfe,0xff,0xfe}; // 60 ms Silence (3 x 20ms silence frames)
 
+// Returns number of samples emitted, which can be more than asked for if that's not a multiple of 2.5 ms
+// Caller updates the RTP timestamp and file sample counts
 static int emit_opus_silence(struct session * const sp,int samples,bool plc_ok){
   if(sp == NULL || sp->fp == NULL || (sp->encoding != OPUS && sp->encoding != OPUS_VOIP))
     return -1;
@@ -1125,6 +1154,7 @@ static int emit_opus_silence(struct session * const sp,int samples,bool plc_ok){
   ogg_packet oggPacket = { 0 }; // b_o_s and e_o_s are 0
   int samples_since_flush = 0;
   int plc_samples_generated = 0;
+  int emitted = 0;
   uint8_t buffer[128] = {0}; // much longer than needed
   int length = 0;
   while(samples > 0){
@@ -1213,10 +1243,7 @@ static int emit_opus_silence(struct session * const sp,int samples,bool plc_ok){
     (void)ret;
     assert(ret == 0);
 
-    sp->rtp_state.timestamp += chunk; // also ready for next
-    sp->total_file_samples += chunk;
-    sp->samples_written += chunk;
-    sp->samples_remaining -= chunk;
+    emitted += chunk;
     samples -= chunk;
     samples_since_flush += chunk;
     if(Flushmode || samples_since_flush >= OPUS_SAMPRATE){
@@ -1225,7 +1252,7 @@ static int emit_opus_silence(struct session * const sp,int samples,bool plc_ok){
       ogg_flush(sp);
     }
   }
-  return 0;
+  return emitted;
 }
 
 
@@ -1285,7 +1312,7 @@ static int send_opus_queue(struct session * const sp,bool const flush){
     if(jump > 0){
       // Timestamp jumped since last frame
       // Catch up by emitting silence padding
-      if((uint64_t)jump > sp->samples_remaining)
+      if(jump > sp->samples_remaining)
 	jump = (int32_t)sp->samples_remaining; // can't overflow in conversion
 
       if(Verbose > 2 || (Verbose > 1  && flush))
@@ -1295,7 +1322,7 @@ static int send_opus_queue(struct session * const sp,bool const flush){
       // to indicate an actual packet loss. Don't send a PLC if the sender had merely
       // paused due to DTX or a squelch closure, that causes annoying artifacts
       bool const plc_ok = (qp->rtp.seq != sp->rtp_state.seq);
-      emit_opus_silence(sp,jump,plc_ok); // Might emit more if not on a frame boundary
+      jump = emit_opus_silence(sp,jump,plc_ok); // Might emit more if not on a frame boundary
       sp->current_segment_samples = 0; // gap resets
       sp->rtp_state.timestamp += jump; // also ready for next
       sp->total_file_samples += jump;
@@ -1399,7 +1426,7 @@ static int send_wav_queue(struct session * const sp,bool flush){
     if(jump > 0){
       // Timestamp jumped since last frame
       // Catch up by emitting silence padding
-      if((uint64_t)jump > sp->samples_remaining) // confirmed positive
+      if(jump > sp->samples_remaining)
 	jump = (int32_t)sp->samples_remaining; // Can't overflow
       assert(jump > 0); // already checked sp->samples_remaining above
       if(Verbose > 2 || (Verbose > 1  && flush))
@@ -1425,7 +1452,7 @@ static int send_wav_queue(struct session * const sp,bool flush){
     // end of timestamp jump catch-up, send actual packets on queue
     size_t const avail_frames = qp->size / framesize;  // One PCM frame per sample time
     size_t frames = avail_frames;
-    if(frames > sp->samples_remaining)
+    if((int64_t)frames > sp->samples_remaining) // confirmed positive
       frames = sp->samples_remaining;
 
     if(frames <= 0)
@@ -1468,7 +1495,7 @@ static void cleanup(void){
     Sessions = next_s;
   }
 }
-static int session_file_init(struct session *sp,struct sockaddr const *sender,int64_t timestamp){
+static int session_file_init(struct session *sp,struct sockaddr_storage const *sender,int64_t timestamp){
   if(sp->fp != NULL)
     return 0;
 
@@ -1610,7 +1637,8 @@ static int session_file_init(struct session *sp,struct sockaddr const *sender,in
       }
       intmax_t const offset = llrint((double)sp->samprate * skip_ns * 1e-9); // Samples to skip
       sp->samples_remaining = llrint(Max_length * sp->samprate) - offset;
-    }
+    } else
+      sp->samples_remaining = llrint(Max_length * sp->samprate);
   }
   char filename[PATH_MAX] = {0}; // file pathname except for suffix. Must clear so strlen(filename) will always work
 
@@ -1885,8 +1913,8 @@ static int close_file(struct session *sp,char const *reason){
 
   if(sp->encoding == OPUS || sp->encoding == OPUS_VOIP)
     end_ogg_opus_stream(sp);
-  else
-    end_wav_stream(sp);
+  else if(!Raw)
+    end_wav_stream(sp); // There's no header to update in --raw
 
   if(Catmode)
     fclose(sp->fp); // Just close stdout
@@ -2260,9 +2288,7 @@ static int emit_ogg_opus_tags(struct session *sp){
   uint8_t opusTags[2048] = { "OpusTags" }; // Variable length, not easily represented as a structure
   uint8_t *wp = opusTags + 8;
   wp = encodeTagString(wp,sizeof(opusTags) - (wp - opusTags),"KA9Q-radio"); // Vendor - don't bother computing actual remaining sp
-  int32_t *np = (int32_t *)wp;
-  *np++ = 8; // Number of tags follows
-  wp = (uint8_t *)np;
+  wp = put32_le(wp,8); // Number of tags follows
   {
     char temp[256];
     snprintf(temp,sizeof(temp),"ENCODER=KA9Q radiod - %s",opus_get_version_string());
@@ -2367,6 +2393,16 @@ static int end_ogg_opus_stream(struct session *sp){
 }
 
 
+// Store a 32-bit integer in 4 bytes, little endian, at any alignment
+// Return pointer to first unused byte in output
+static uint8_t *put32_le(uint8_t *out,uint32_t x){
+  *out++ = (uint8_t)x;
+  *out++ = (uint8_t)(x >> 8);
+  *out++ = (uint8_t)(x >> 16);
+  *out++ = (uint8_t)(x >> 24);
+  return out;
+}
+
 // Encode a string as {length,string}, with length in 4 bytes, little endian, string without terminating null
 // Return pointer to first unused byte in output
 // Used in writing Ogg tags
@@ -2374,13 +2410,11 @@ static uint8_t *encodeTagString(uint8_t *out,size_t size,const char *string){
   if(out == NULL || string == NULL || size <= sizeof(uint32_t))
     return out;
 
-  size_t const len = strlen(string);
-  uint32_t * const wp = (uint32_t *)out;
-  *wp = (uint32_t)len;
-  uint8_t *sp = out + sizeof(uint32_t);
   size -= sizeof(uint32_t);
-  memcpy(sp,string,min(len,size));
-  sp += min(len,size);
+  size_t const len = min(strlen(string),size); // the length written is the length copied
+  uint8_t *sp = put32_le(out,(uint32_t)len);
+  memcpy(sp,string,len);
+  sp += len;
   return sp;
 }
 // Write WAV header at start of file

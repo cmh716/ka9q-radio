@@ -154,7 +154,7 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
 
   // First pass to execute any PRESET command first
   uint8_t const *cp = buffer;
-  while(cp < buffer + length){
+  while(cp < buffer + length - 1){ // need at least a type and a length byte
     enum status_type const type = *cp++; // increment cp to length field
     if(type == EOL)
       break; // end of list, no length
@@ -162,6 +162,8 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
     if(optlen & 0x80){
       // length is >= 128 bytes; fetch actual length from next N bytes, where N is low 7 bits of optlen
       int length_of_length = optlen & 0x7f;
+      if(length_of_length > (int)sizeof(optlen) || cp + length_of_length > buffer + length)
+	break; // length field runs off the end of the packet; don't read past it
       optlen = 0;
       while(length_of_length > 0){
 	optlen <<= 8;
@@ -195,7 +197,7 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
   }
   // Second pass
   cp = buffer;
-  while(cp < buffer + length){
+  while(cp < buffer + length - 1){ // need at least a type and a length byte
     enum status_type const type = *cp++; // increment cp to length field
 
     if(type == EOL)
@@ -205,6 +207,8 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
     if(optlen & 0x80){
       // length is >= 128 bytes; fetch actual length from next N bytes, where N is low 7 bits of optlen
       int length_of_length = optlen & 0x7f;
+      if(length_of_length > (int)sizeof(optlen) || cp + length_of_length > buffer + length)
+	break; // length field runs off the end of the packet; don't read past it
       optlen = 0;
       while(length_of_length > 0){
 	optlen <<= 8;
@@ -225,8 +229,11 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
 	if(chan->demod_type == SPECT_DEMOD || chan->demod_type == SPECT2_DEMOD)
 	  break; // Output samprate is automatically calculated, if used at all
 	int const new_sample_rate = round_samprate(decode_int(cp,optlen)); // Force to multiple of block rate
-	if(new_sample_rate == 0)
-	  break; // invalid
+	// Also refuse rates above the front end's own sample rate, which can't carry any more signal.
+	// The filter sizes grow with the rate, and set_filter() puts an M-float Kaiser window on the
+	// demod thread's stack: 2 GHz (M ~ 10 million) ran far off the stack and crashed radiod
+	if(new_sample_rate <= 0 || new_sample_rate > chan->frontend->samprate)
+	  break; // invalid; anything over INT_MAX comes out negative
 	if(Verbose)
 	  fprintf(stderr,"%s change samprate %'u -> %'u\n",chan->name,chan->output.samprate,new_sample_rate);
 	chan->output.samprate = new_sample_rate;
@@ -238,7 +245,7 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
 	if(isnan(f) || !isfinite(f))
 	  break;
 
-	if(Verbose > 1)
+	if(Verbose > 1 && f != chan->tune.freq)
 	  fprintf(stderr,"%s change freq = %'.3lf Hz\n",chan->name,f);
 
 	set_freq(chan,f); // still call even if freq hasn't changed, to possibly reassert front end tuner control
@@ -442,7 +449,7 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
     case RESOLUTION_BW:
       {
 	float const x = fabsf(decode_float(cp,optlen));
-	if(isnan(x) || !isfinite(x))
+	if(isnan(x) || !isfinite(x) || x == chan->spectrum.rbw)
 	  break;
 	if(Verbose > 1)
 	  fprintf(stderr,"%s bin bw %'.1lf -> %'.1lf Hz\n",chan->name,chan->spectrum.rbw,x);
@@ -452,7 +459,7 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
     case BIN_COUNT:
       {
 	int const x = abs(decode_int(cp,optlen));
-	if(x <= 0)
+	if(x <= 0 || x == chan->spectrum.bin_count)
 	  break;
 	if(Verbose > 1)
 	  fprintf(stderr,"%s bin count %d -> %d\n",chan->name,chan->spectrum.bin_count,x);
@@ -582,18 +589,18 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
       break;
     case MAXDELAY:
       {
-	int const i = abs(decode_int(cp,optlen));
-	if(i > 12)
+	int const i = decode_int(cp,optlen);
+	if(i < -12 || i > 12)
 	  break;
-	chan->output.maxdelay = i;
+	chan->output.maxdelay = abs(i);
       }
       break;
     case FILTER2:
       {
-	int const i = abs(decode_int(cp,optlen));
-	if(i > 10)
+	int const i = decode_int(cp,optlen);
+	if(i < -10 || i > 10)
 	  break;
-	chan->filter2.blocking = i;
+	chan->filter2.blocking = abs(i);
       }
       break;
     case OUTPUT_DATA_DEST_SOCKET:
@@ -626,11 +633,8 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
 	      demod_name_from_type(old.demod_type),old.demod_type,demod_name_from_type(chan->demod_type),chan->demod_type);
     restart_needed = true;
   }
-  if(restart_needed){
-    if(Verbose > 1)
-      fprintf(stderr,"%s restart needed\n",chan->name);
-    return true; // A new filter will also be needed but the demod will set that up
-  }
+  if(restart_needed && Verbose > 1)
+    fprintf(stderr,"%s restart needed\n",chan->name);
   // Look for filter changes that require resetting them
   bool new_filters_needed = false;
   if(chan->filter.min_IF != old.filter.min_IF || chan->filter.max_IF != old.filter.max_IF || chan->filter.kaiser_beta != old.filter.kaiser_beta)
@@ -651,12 +655,15 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
      || chan->filter2.kaiser_beta != old.filter2.kaiser_beta)
     new_filters_needed = true;
 
-  if(new_filters_needed){
+  if(new_filters_needed && !restart_needed){ // On a restart the demod will set up the new filter
     set_channel_filter(chan);
     // Retune if necessary to accommodate edge of passband
     // but only if a change was commanded, to prevent a tuning war
     set_freq(chan,chan->tune.freq);
   }
+  if(chan->demod_type == FM_DEMOD)
+    chan->output.channels = 1; // demod_fm() is mono only; it sends one sample per frame whatever this says
+
   // changes in samprae, channel count or encoding require a new RTP payload type
   bool new_pt_needed = false;
   if(chan->output.samprate != old.output.samprate || chan->output.channels != old.output.channels || chan->output.encoding != old.output.encoding)
@@ -674,7 +681,7 @@ bool decode_radio_commands(chan_t * const chan,uint8_t const * const buffer,int 
     } else
       chan->output.rtp.type = pt;
   }
-  return false;
+  return restart_needed;
 }
 // Return TRUE if command is invalid or a simple poll not requiring a dedicated response
 bool is_poll(uint8_t const * const buffer,int const length){
@@ -683,7 +690,7 @@ bool is_poll(uint8_t const * const buffer,int const length){
 
   // First pass to execute any PRESET command first
   uint8_t const *cp = buffer;
-  while(cp < buffer + length){
+  while(cp < buffer + length - 1){ // need at least a type and a length byte
     enum status_type const type = *cp++; // increment cp to length field
     if(type == EOL)
       break; // end of list, no length
@@ -691,6 +698,8 @@ bool is_poll(uint8_t const * const buffer,int const length){
     if(optlen & 0x80){
       // length is >= 128 bytes; fetch actual length from next N bytes, where N is low 7 bits of optlen
       int length_of_length = optlen & 0x7f;
+      if(length_of_length > (int)sizeof(optlen) || cp + length_of_length > buffer + length)
+	break; // length field runs off the end of the packet; don't read past it
       optlen = 0;
       while(length_of_length > 0){
 	optlen <<= 8;
@@ -916,6 +925,15 @@ static unsigned long encode_radio_status(struct frontend const * const frontend,
     if(chan->spectrum.bin_data == NULL || chan->spectrum.bins_ready != chan->spectrum.bin_count
        || chan->spectrum.bin_data_size < chan->spectrum.bin_count)
       break;
+    // BIN_COUNT comes straight from the network and isn't limited, but the packet buffer
+    // (PKTSIZE on the caller's stack) is. 17,000 float bins wrote past the end of it and
+    // crashed radiod. Leave the bin data out of a status that can't hold it, keeping room
+    // for the bin data header, base/step and the few fields that follow (at most ~70 bytes)
+    if((unsigned long)(bp - packet) + 100 + chan->spectrum.bin_count * (chan->demod_type == SPECT_DEMOD ? sizeof(float) : 1) > len){
+      if(Verbose > 1)
+	fprintf(stderr,"%s: %d bins won't fit in a status packet\n",chan->name,chan->spectrum.bin_count);
+      break;
+    }
     if(chan->demod_type == SPECT_DEMOD)
       encode_vector(&bp,BIN_DATA,chan->spectrum.bin_data,chan->spectrum.bin_count);
     else {
@@ -928,8 +946,8 @@ static unsigned long encode_radio_status(struct frontend const * const frontend,
 	encode_float(&bp,SPECTRUM_STEP, chan->spectrum.step);
 	encode_byte_data(chan,bins);
 	encode_string(&bp,BIN_BYTE_DATA,bins,chan->spectrum.bin_count);
-	free(bins);
       }
+      FREE(bins); // here, not just above, or it leaked whenever base or step wasn't finite
     }
     break;
   default:

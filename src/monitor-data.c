@@ -75,7 +75,7 @@ void *dataproc(void *arg){
   int input_fd;
   {
     char iface[1024];
-    struct sockaddr group = {0};
+    struct sockaddr_storage group = {0}; // big enough for an IPv6 address
     resolve_mcast(mcast_address_text,&group,DEFAULT_RTP_PORT,iface,sizeof(iface),0);
     input_fd = listen_mcast(Source_socket,&group,iface);
   }
@@ -107,13 +107,14 @@ void *dataproc(void *arg){
     // Convert RTP header to host format
     uint8_t const *dp = ntoh_rtp(&pkt->rtp,pkt->content);
     pkt->data = dp;
-    pkt->len = size - (dp - pkt->content);
-    if(pkt->rtp.pad){
-      pkt->len -= dp[pkt->len-1];
+    ssize_t len = size - (dp - pkt->content); // Signed: a bad header or pad count can take it below zero
+    if(len > 0 && pkt->rtp.pad){
+      len -= dp[len-1];
       pkt->rtp.pad = 0;
     }
-    if(pkt->len <= 0)
+    if(len <= 0)
       continue; // Used to be an assert, but would be triggered by bogus packets
+    pkt->len = len;
     kick_output(); // Ensure output thread is running
     // Find appropriate session; create new one if necessary
     sess_t * const sp = lookup_or_create_session(&sender,pkt->rtp.ssrc);
@@ -472,6 +473,12 @@ static int decode_rtp_data(sess_t * const sp,struct packet const * const pkt){
   // This section processes the signal in the current RTP frame, copying and/or decoding it into a sp->bounce buffer
   // for mixing with the output ring buffer
   enum encoding const encoding = sp->pt_table[sp->type].encoding;
+  // PCM is at most one sample per byte, so this much always fits in the bounce buffer
+  if(encoding != OPUS && encoding != OPUS_VOIP && pkt->len > 2 * BBSIZE){
+    sp->frame_size = 0;
+    sp->drops++;
+    return -2;
+  }
   switch(encoding){
   case OPUS:
   case OPUS_VOIP:
@@ -551,13 +558,13 @@ static int decode_rtp_data(sess_t * const sp,struct packet const * const pkt){
 #ifdef HAS_FLOAT16
   case F16LE: // 16-bit floats
     sp->frame_size = pkt->len / (sizeof(float16_t) * sp->channels); // mono/stereo samples in frame
-    import_f16_le(sp->bounce, pkt->data, sizeof(float16_t) * sp->frame_size);
+    import_f16_le(sp->bounce, pkt->data, sp->channels * sp->frame_size);
     sp->datarate = 8 * sp->channels * sizeof(float16_t) * sp->samprate; // fixed rate
     sp->bandwidth = sp->samprate / 2; // Nyquist
     break;
   case F16BE:
     sp->frame_size = pkt->len / (sizeof(float16_t) * sp->channels); // mono/stereo samples in frame
-    import_f16_be(sp->bounce, pkt->data, sizeof(float16_t) * sp->frame_size);
+    import_f16_be(sp->bounce, pkt->data, sp->channels * sp->frame_size);
     sp->datarate = 8 * sp->channels * sizeof(float16_t) * sp->samprate; // fixed rate
     sp->bandwidth = sp->samprate / 2; // Nyquist
     break;
