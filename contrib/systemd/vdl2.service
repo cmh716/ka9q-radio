@@ -1,0 +1,32 @@
+# vdl2: VDL Mode 2 (aircraft data link, 136.650-136.975 MHz) decoded by
+# dumpvdl2 from radiod's IQ channel (contrib/vdl2.md). contrib/vdl2-pipe runs
+# pcmrecord, passing the channel's IQ (16-bit, the section's encoding = s16le)
+# to dumpvdl2, which logs every message in ~/vdl2/vdl2_YYYYMMDD.log (text) and
+# .json, and sends the JSON on to airframes.io if its settings say so.
+# Its settings in ~/.config/vdl2.conf (contrib/vdl2.md), eg
+#   VDL2_GROUP=vdl2.local
+#   VDL2_SSRC=136812
+#   VDL2_CENTER=136812500
+#   VDL2_STATION_ID=
+#   VDL2_FEED=
+#   cp vdl2.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now vdl2
+#   sudo loginctl enable-linger $USER      # (to start at boot, logged in or not)
+# Messages as they come: tail -f ~/vdl2/vdl2_$(date -u +%Y%m%d).log
+[Unit]
+Description=vdl2: VDL Mode 2 messages decoded by dumpvdl2 from radiod's channel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=%E/vdl2.conf
+WorkingDirectory=%h
+# (vdl2-pipe: pcmrecord's IQ to dumpvdl2, both its children; it exits when
+# either does, stopping the other, so systemd restarts the pair)
+ExecStart=%h/ka9q-radio/contrib/vdl2-pipe
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

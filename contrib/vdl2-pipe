@@ -1,0 +1,85 @@
+#!/bin/bash
+# vdl2-pipe: radiod's VDL Mode 2 IQ channel to dumpvdl2 (contrib/vdl2.md), as
+# contrib/systemd/vdl2.service runs it: pcmrecord passes the channel's IQ
+# (16-bit, the section's encoding = s16le) raw to dumpvdl2 on standard
+# input; dumpvdl2 splits out the VDL2 channels and decodes them.
+#
+# Its settings come from the environment (~/.config/vdl2.conf, by the
+# service):
+#   VDL2_GROUP       radiod's data group (vdl2.local)
+#   VDL2_SSRC        the channel's SSRC (136812: radiod's, from its kHz)
+#   VDL2_CENTER      the channel's frequency, Hz (136812500)
+#   VDL2_OVERSAMPLE  the channel's sample rate / 105000 (5: 525 kHz)
+#   VDL2_FREQS       the VDL2 channels decoded, Hz, space-separated
+#   VDL2_DIR         logs: vdl2_YYYYMMDD.log (text), vdl2_YYYYMMDD.json
+#                    (one JSON object a line), a file a day (~/vdl2)
+#   VDL2_KEEP_DAYS   logs older than this deleted, checked hourly (7)
+#   VDL2_STATION_ID  your station's name in the JSON and on airframes.io
+#   VDL2_FEED        host:port to send JSON to by UDP, eg
+#                    feed.airframes.io:5552; empty, none
+#
+# Both run as children of this script, which exits as soon as either one
+# does, stopping the other (as aprs-pipe: a pipe alone can outlive its
+# reader). Under systemd, the exit restarts the pair.
+# pcmrecord's idle timeout is a year (-t): radiod's IQ channel never
+# squelches, but a radiod restart mustn't end the pipe (--reacquire).
+# PCMRECORD and DUMPVDL2, if set, are the programs to run (a test's).
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -u
+group=${VDL2_GROUP:-vdl2.local} ssrc=${VDL2_SSRC:-136812}
+center=${VDL2_CENTER:-136812500} oversample=${VDL2_OVERSAMPLE:-5}
+freqs=${VDL2_FREQS:-136650000 136725000 136775000 136800000 136875000 136975000}
+dir=${VDL2_DIR:-$HOME/vdl2} keep=${VDL2_KEEP_DAYS:-7}
+station=${VDL2_STATION_ID:-} feed=${VDL2_FEED:-}
+here=$(cd "$(dirname "$0")" && pwd)
+pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
+dumpvdl2=${DUMPVDL2:-$(command -v dumpvdl2 || echo "$HOME/.local/bin/dumpvdl2")}
+[ -x "$dumpvdl2" ] || { echo "dumpvdl2 isn't installed: contrib/vdl2.md" >&2; exit 69; }
+mkdir -p "$dir"
+args=(--iq-file - --sample-format S16_LE --oversample "$oversample"
+      --centerfreq "$center" --utc --decode-fragments
+      --output "decoded:text:file:path=$dir/vdl2.log,rotate=daily"
+      --output "decoded:json:file:path=$dir/vdl2.json,rotate=daily")
+[ -n "$station" ] && args+=(--station-id "$station")
+if [ -n "$feed" ]; then
+  args+=(--output "decoded:json:udp:address=${feed%:*},port=${feed##*:}")
+fi
+# shellcheck disable=SC2206  # (the frequencies: one word each)
+args+=($freqs)
+tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "vdl2-pipe: can't make a temporary directory" >&2; exit 75; }
+fifo=$tmp/iq
+mkfifo "$fifo" || { echo "vdl2-pipe: can't make $fifo" >&2; rm -rf "$tmp"; exit 75; }
+"$pcmrecord" --stdout --raw --reacquire --ssrc "$ssrc" -t 31536000 "$group" > "$fifo" &
+p1=$!
+"$dumpvdl2" "${args[@]}" < "$fifo" &
+p2=$!
+running() { jobs -rp | wc -l; }
+stop() {
+  kill -TERM "$p1" "$p2" 2>/dev/null
+  for t in $(seq 1 50); do
+    [ "$(running)" = 0 ] && break
+    sleep 0.1
+  done
+  if [ "$(running)" != 0 ]; then
+    echo "vdl2-pipe: $(running) still running after SIGTERM: SIGKILL" >&2
+    kill -KILL "$p1" "$p2" 2>/dev/null
+  fi
+  wait "$p1" "$p2" 2>/dev/null
+  rm -rf "$tmp"
+}
+trap 'stop; exit 143' TERM INT
+# Old logs deleted now and hourly (dumpvdl2's daily files are named
+# vdl2_YYYYMMDD.log and .json)
+prune() { find "$dir" -maxdepth 1 -name 'vdl2_*' -mtime +"$keep" -delete; }
+prune
+n=0
+while [ "$(running)" = 2 ]; do
+  sleep 0.5
+  n=$((n + 1))
+  [ $((n % 7200)) = 0 ] && prune
+done
+which=pcmrecord
+jobs -rp | grep -qx "$p1" && which=dumpvdl2
+echo "vdl2-pipe: $which exited: stopping the other" >&2
+stop
+exit 1
