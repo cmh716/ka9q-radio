@@ -1,0 +1,128 @@
+# Home Assistant package: the VHF receiver's data decoders (dumpvdl2,
+# acarsdec, AIS-catcher, Dire Wolf), from radio-mqtt's acars, ais, aprs and
+# rates messages. See contrib/home-assistant/README.md ("The VHF decoders").
+#
+# Topics are under ka9q/vhf (radio-mqtt's ka9q/<host> on the host vhf):
+# change every "ka9q/vhf" if yours differs. The rates' sensors aren't here:
+# radio-mqtt announces them itself (MQTT discovery), on the device
+# "ka9q-radio vhf".
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+mqtt:
+  binary_sensor:
+    - name: VHF radio bridge
+      unique_id: vhf_radio_bridge_online
+      state_topic: ka9q/vhf/status
+      payload_on: online
+      payload_off: offline
+      device_class: connectivity
+
+template:
+  # The last aircraft message (ACARS, or VDL2 carrying it). About one a
+  # second: leave it out of the recorder (README.md).
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/vhf/acars
+    sensor:
+      - name: VHF last aircraft message
+        unique_id: vhf_last_aircraft_message
+        icon: mdi:airplane
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.get('flight') or j.get('tail') or j.get('aircraft') or 'unknown' }}
+          {{- (' (' ~ j.tail ~ ')') if j.get('flight') and j.get('tail') else '' }}
+          {{- ' label ' ~ j.get('label', '?') }} on {{ j.frequency }}
+        attributes:
+          via: "{{ trigger.payload_json.get('via') }}"
+          flight: "{{ trigger.payload_json.get('flight') }}"
+          tail: "{{ trigger.payload_json.get('tail') }}"
+          aircraft: "{{ trigger.payload_json.get('aircraft') }}"
+          direction: "{{ trigger.payload_json.get('direction') }}"
+          label: "{{ trigger.payload_json.get('label') }}"
+          text: "{{ (trigger.payload_json.get('text') or '')[:250] }}"
+
+  # The last ship heard: its name once a static report has given one (a
+  # position report carries only the MMSI)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/vhf/ais
+        value_template: "{{ value_json.type != 4 }}"
+        payload: "True"
+    sensor:
+      - name: VHF last ship
+        unique_id: vhf_last_ship
+        icon: mdi:ferry
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.get('shipname') or ('MMSI ' ~ j.mmsi) }}
+          {{- (', ' ~ j.speed ~ ' kn') if j.get('speed') is not none else '' }}
+        attributes:
+          mmsi: "{{ trigger.payload_json.mmsi }}"
+          shipname: "{{ trigger.payload_json.get('shipname') }}"
+          type: "{{ trigger.payload_json.get('shiptype_text') }}"
+          destination: "{{ trigger.payload_json.get('destination') }}"
+          speed: "{{ trigger.payload_json.get('speed') }}"
+          course: "{{ trigger.payload_json.get('course') }}"
+          status: "{{ trigger.payload_json.get('status_text') }}"
+          latitude: "{{ trigger.payload_json.get('lat') }}"
+          longitude: "{{ trigger.payload_json.get('lon') }}"
+
+  # The last APRS packet (the 144.390 iGate's and the ISS's)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/vhf/aprs
+    sensor:
+      - name: VHF last APRS station
+        unique_id: vhf_last_aprs_station
+        icon: mdi:map-marker-radius
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- j.source }}{{ ' (ISS)' if j.channel == 'iss' else '' }}
+        attributes:
+          channel: "{{ trigger.payload_json.channel }}"
+          heard_via: "{{ trigger.payload_json.get('heard') }}"
+          symbol: "{{ trigger.payload_json.get('symbol') }}"
+          comment: "{{ trigger.payload_json.get('comment') }}"
+          latitude: "{{ trigger.payload_json.get('latitude') }}"
+          longitude: "{{ trigger.payload_json.get('longitude') }}"
+          speed: "{{ trigger.payload_json.get('speed') }}"
+
+automation:
+  # A decoder stopped: its rate at 0 for 30 minutes while radio-mqtt is up.
+  # (The entity IDs are Home Assistant's from the discovered sensors' names:
+  # check them on the "ka9q-radio vhf" device's page.) The ISS and the
+  # packet channels are left out: they're quiet for hours.
+  - alias: VHF decoder stopped
+    id: vhf_decoder_stopped
+    mode: queued
+    triggers:
+      - trigger: numeric_state
+        entity_id:
+          - sensor.ka9q_radio_vhf_vdl2_frames_per_hour
+          - sensor.ka9q_radio_vhf_aircraft_messages_per_hour
+          - sensor.ka9q_radio_vhf_ais_messages_per_hour
+          - sensor.ka9q_radio_vhf_aprs_packets_per_hour
+        below: 1
+        for: "00:30:00"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.vhf_radio_bridge
+        state: "on"
+    actions:
+      - action: notify.notify
+        data:
+          title: VHF decoder stopped
+          message: "{{ state_attr(trigger.entity_id, 'friendly_name') }}: none in the last hour"
+
+  - alias: VHF radio bridge offline
+    id: vhf_radio_bridge_offline
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.vhf_radio_bridge
+        to: "off"
+        for: "00:05:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: VHF radio bridge offline
+          message: radio-mqtt on vhf has been offline for 5 minutes

@@ -54,6 +54,7 @@ import collections
 import csv
 import datetime
 import glob
+import http.server
 import json
 import math
 import os
@@ -1299,7 +1300,88 @@ class Rates:
         self.emit(f'{self.prefix}/rates', json.dumps(out, separators=(',', ':')))
 
 
-def decoder_line(source, msg, path, now, emit, rates):
+class Positions:
+    """The latest position of each ship (AIS) and APRS station, as GeoJSON:
+    Home Assistant's GeoJSON integration (geo_json_events) polls it and keeps
+    a map entity for each, gone once it ages out (`--geojson-age`). A ship's
+    name comes in its static reports, apart from its positions: kept by
+    MMSI and joined to them. AIS base stations (type 4) are left out."""
+
+    def __init__(self, max_age=3600.0, names=5000):
+        self.max_age = max_age
+        self.lock = threading.Lock()
+        self.points = {}               # id -> (time, lon, lat, properties)
+        self.names = collections.OrderedDict()   # mmsi -> name (the latest few thousand)
+        self.max_names = names
+
+    def ais(self, p, now):
+        mmsi = p.get('mmsi')
+        with self.lock:
+            if p.get('shipname'):
+                self.names[mmsi] = p['shipname']
+                self.names.move_to_end(mmsi)
+                while len(self.names) > self.max_names:
+                    self.names.popitem(last=False)
+                key = f'ais-{mmsi}'
+                if key in self.points:   # (a name for one already on the map)
+                    t, lon, lat, props = self.points[key]
+                    props['title'] = p['shipname']
+            if p.get('type') == 4 or not isinstance(p.get('lat'), (int, float)) \
+                    or not isinstance(p.get('lon'), (int, float)):
+                return
+            name = self.names.get(mmsi) or str(mmsi)
+            props = {'title': name, 'source': 'ais', 'mmsi': mmsi}
+            for k in ('speed', 'course', 'heading', 'status_text', 'country'):
+                if k in p:
+                    props[k] = p[k]
+            self.points[f'ais-{mmsi}'] = (now, p['lon'], p['lat'], props)
+
+    def aprs(self, p, now):
+        lat, lon = p.get('latitude'), p.get('longitude')
+        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) or not p.get('source'):
+            return
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return
+        props = {'title': p['source'], 'source': 'aprs', 'channel': p.get('channel')}
+        for k in ('symbol', 'speed', 'course', 'altitude', 'comment', 'status'):
+            if k in p:
+                props[k] = p[k]
+        with self.lock:
+            self.points[f'aprs-{p["source"]}'] = (now, lon, lat, props)
+
+    def geojson(self, now):
+        with self.lock:
+            for k in [k for k, v in self.points.items() if now - v[0] > self.max_age]:
+                del self.points[k]
+            features = [{'type': 'Feature', 'id': k,
+                         'geometry': {'type': 'Point', 'coordinates': [lon, lat]},
+                         'properties': dict(props, id=k, age=int(now - t), time=int(t))}
+                        for k, (t, lon, lat, props) in self.points.items()]
+        return json.dumps({'type': 'FeatureCollection', 'features': features}, separators=(',', ':'))
+
+
+def serve_geojson(positions, host, port):
+    """The positions over HTTP: GET / (or any path) is the GeoJSON"""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = positions.geojson(time.time()).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/geo+json')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):   # (not every poll in the journal)
+            pass
+
+    server = http.server.ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def decoder_line(source, msg, path, now, emit, rates, positions=None):
     """One decoder log line: its message emitted, its rate counted"""
     if source == 'vdl2':
         rates.count('vdl2', now)
@@ -1317,6 +1399,8 @@ def decoder_line(source, msg, path, now, emit, rates):
         if p:
             rates.count('ais', now)
             emit('ais', p)
+            if positions is not None:
+                positions.ais(p, now)
     elif source == 'direwolf':
         channel = direwolf_channel(path)
         p = direwolf_message(msg, channel)
@@ -1324,6 +1408,8 @@ def decoder_line(source, msg, path, now, emit, rates):
             kind = 'packet' if channel.startswith('packet') else 'aprs'
             rates.count('iss' if channel == 'iss' else kind, now)
             emit(kind, p)
+            if positions is not None and kind == 'aprs':
+                positions.aprs(p, now)
 
 
 def main(argv=None):
@@ -1348,6 +1434,11 @@ def main(argv=None):
                     help="the data decoders' logs (dumpvdl2's ~/vdl2, acarsdec's ~/acars, AIS-catcher's ~/ais, "
                          "Dire Wolf's ~/aprs, ~/aprs-iss, ~/packet/*): acars, ais, aprs, packet and rates messages, "
                          "and Home Assistant discovery for the rates (default on, where they are)")
+    ap.add_argument('--geojson', metavar='[HOST:]PORT',
+                    help="serve the ships' and APRS stations' latest positions as GeoJSON on this port, for "
+                         "Home Assistant's GeoJSON integration and its map (with --decoders; default off)")
+    ap.add_argument('--geojson-age', type=float, default=3600.0,
+                    help='seconds a position stays in the GeoJSON after it was last heard (default 3600)')
     ap.add_argument('--print', action='store_true', help='print the messages too')
     a = ap.parse_args(argv)
     host, _, port = a.broker.partition(':')
@@ -1376,6 +1467,11 @@ def main(argv=None):
         sender.put(topic, text, retain=True)
 
     rates = Rates(emit_retained, prefix, socket.gethostname().split('.')[0])
+    positions = None
+    if a.geojson and a.decoders:
+        ghost, _, gport = a.geojson.rpartition(':')
+        positions = Positions(a.geojson_age)
+        serve_geojson(positions, ghost or '0.0.0.0', int(gport))
 
     rtl433_base = (a.rtl433_prefix or f'rtl_433/{socket.gethostname().split(".")[0]}').rstrip('/')
 
@@ -1413,7 +1509,7 @@ def main(argv=None):
             source, t, msg, path = q.get(timeout=1)
             if source in ('vdl2', 'acars', 'ais', 'direwolf'):
                 try:
-                    decoder_line(source, msg, path, t, emit, rates)
+                    decoder_line(source, msg, path, t, emit, rates, positions)
                 except Exception as e:   # (one odd record mustn't stop the bridge: skipped, said)
                     print(f'radio-mqtt: {path}: a line skipped ({type(e).__name__}: {e}): {msg[:200]!r}',
                           file=sys.stderr, flush=True)

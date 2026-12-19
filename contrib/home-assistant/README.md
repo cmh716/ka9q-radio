@@ -96,6 +96,66 @@ and paste `radio-dashboard.yaml` as one more entry under `views:`
 The "By system" logbook leaves out the busiest systems: their calls come
 every few seconds. Add yours as you like.
 
+## The VHF decoders
+
+A second receiver's data decoders (dumpvdl2, acarsdec, AIS-catcher, Dire
+Wolf: contrib/acars-vdl2.md, ais.md, aprs.md), from its own radio-mqtt
+(radio-mqtt.md, "The data decoders"):
+
+- `vhf-package.yaml`: its bridge's status, the last aircraft message, ship
+  and APRS station, and alerts for a decoder stopped and the bridge offline.
+  Copy it to `/config/packages/vhf.yaml`. Its topics are under `ka9q/vhf`:
+  change them if your host's name differs.
+- `vhf-dashboard.yaml`: a view, pasted under `views:` like
+  `radio-dashboard.yaml`. It has:
+  - the latest of each kind
+  - the decoders' hourly rates (sensors radio-mqtt announces itself)
+  - a map of ships and APRS stations
+  - AIS-catcher's own map (change `http://vhf:8100` to its address)
+
+The last aircraft message changes about once a second. Leave it out of the
+recorder:
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.vhf_last_aircraft_message
+```
+
+The rate sensors' entity IDs come from their names on the device
+`ka9q-radio vhf`, such as `sensor.ka9q_radio_vhf_ais_messages_per_hour`. If
+yours differ, change them in the package's automation and in the dashboard.
+
+### The map
+
+radio-mqtt with `--geojson 8101` serves the ships' and APRS stations'
+latest positions as GeoJSON, at `http://<host>:8101/`. Home Assistant's
+GeoJSON integration turns each one into a map entity:
+
+1. Settings, Devices & services, Add integration, **GeoJSON**.
+2. Its URL: `http://<host>:8101/`.
+3. Its centre: your home's latitude and longitude.
+4. Its radius in km: 100 takes in Lake Erie and Lake Ontario's shore, while
+   APRS stations heard through digipeaters can be much farther.
+
+It looks every 5 minutes. A position stays in the feed for an hour after
+it was last heard (`--geojson-age`). The feed starts empty when radio-mqtt
+starts, and fills as ships and stations are heard.
+
+Each point is a `geo_location` entity named for the ship (once AIS has
+given its name, otherwise its MMSI) or the APRS callsign. Its attributes
+include its source (`ais`, `aprs`), and its speed and course when known.
+
+The dashboard's map card shows them (`geo_location_sources:
+geo_json_events`), with your home. They can trigger automations too, such
+as a ship coming within a few km: a `geo_location` trigger with source
+`geo_json_events` and a zone.
+
+AIS-catcher's own map has more: tracks, every ship's details and signal
+levels. It's plain HTTP, though, so the dashboard shows it only while Home
+Assistant is opened over HTTP too, on the home network.
+
 ### rtl_433
 
 radio-mqtt publishes rtl_433's readings in rtl_433's own MQTT layout

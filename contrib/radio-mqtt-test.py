@@ -1014,6 +1014,37 @@ for _ in range(100):
 check(sorted(got2) == ['A1\n', 'B\n', 'a2\n'],
       f'follow_glob: a file replaced under its name, and one cut short, read again from their start ({sorted(got2)})')
 
+# Positions: ships (a name from static reports joined), APRS stations; aged out; over HTTP
+pos = rm.Positions(max_age=100.0)
+pos.ais({'mmsi': 5, 'type': 1, 'lat': 42.9, 'lon': -78.9, 'speed': 7.8}, 1000.0)
+pos.ais({'mmsi': 5, 'type': 5, 'shipname': 'JONCAIRE II'}, 1001.0)
+pos.ais({'mmsi': 6, 'type': 4, 'lat': 42.6, 'lon': -78.8}, 1001.0)          # (a base station)
+pos.aprs({'source': 'W2PW-9', 'latitude': 42.8, 'longitude': -78.7, 'symbol': '/>', 'channel': 'aprs'}, 1002.0)
+pos.aprs({'source': 'NOPOS', 'comment': 'x'}, 1002.0)
+g = _json.loads(pos.geojson(1050.0))
+feats = {f['id']: f for f in g['features']}
+check(g['type'] == 'FeatureCollection' and sorted(feats) == ['ais-5', 'aprs-W2PW-9']
+      and feats['ais-5']['properties']['title'] == 'JONCAIRE II'
+      and feats['ais-5']['geometry']['coordinates'] == [-78.9, 42.9]
+      and feats['aprs-W2PW-9']['properties']['title'] == 'W2PW-9' and feats['ais-5']['properties']['age'] == 50,
+      f"positions: a ship (its name from a static report), an APRS station; no base station, none without a position ({g})")
+check(_json.loads(pos.geojson(1101.5))['features'] and
+      [f['id'] for f in _json.loads(pos.geojson(1101.5))['features']] == ['aprs-W2PW-9'],
+      '...a position older than the age left out')
+import urllib.request as _ur
+srv = rm.serve_geojson(pos, '127.0.0.1', 0)
+with _ur.urlopen(f'http://127.0.0.1:{srv.server_address[1]}/') as r:
+    body, ctype = _json.loads(r.read()), r.headers['Content-Type']
+srv.shutdown()
+check(body['type'] == 'FeatureCollection' and ctype == 'application/geo+json',
+      f'...served over HTTP as GeoJSON ({ctype})')
+pos2 = rm.Positions()
+out_p = []
+rm.decoder_line('ais', '{"mmsi":7,"type":1,"lat":42.1,"lon":-78.1}', None, 10.0, lambda k, p: out_p.append(k),
+                rm.Rates(lambda t, x: None, 'p', 'h'), pos2)
+check([f['id'] for f in _json.loads(pos2.geojson(10.0))['features']] == ['ais-7'],
+      'decoder lines: positions kept as they come')
+
 # Sender: a retained message sent retained
 class RetainMqtt(FakeMqtt):
     def publish(self, topic, payload, retain=False, qos=0, prepare=None):
