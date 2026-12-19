@@ -1,0 +1,31 @@
+# ais: AIS (ships, 161.975 and 162.025 MHz) decoded by AIS-catcher from
+# radiod's IQ channel (contrib/ais.md). contrib/ais-pipe runs pcmrecord,
+# passing the channel's IQ to AIS-catcher, which serves a map of the ships
+# heard (AIS_WEB_PORT) and can share them (AIS_OPTIONS); every message is
+# logged in ~/ais/ais_YYYYMMDD.json.
+# Its settings in ~/.config/ais.conf (contrib/ais.md), eg
+#   AIS_GROUP=ais.local
+#   AIS_SSRC=162000
+#   AIS_WEB_PORT=8100
+#   AIS_OPTIONS=
+#   cp ais.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ais
+#   sudo loginctl enable-linger $USER      # (to start at boot, logged in or not)
+# Counts each minute: journalctl --user -u ais -f
+[Unit]
+Description=ais: AIS messages decoded by AIS-catcher from radiod's channel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=%E/ais.conf
+WorkingDirectory=%h
+# (ais-pipe: pcmrecord, AIS-catcher and a logger, its children; it exits
+# when any does, stopping the rest, so systemd restarts them)
+ExecStart=%h/ka9q-radio/contrib/ais-pipe
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

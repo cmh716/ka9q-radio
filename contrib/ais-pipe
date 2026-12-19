@@ -1,0 +1,90 @@
+#!/bin/bash
+# ais-pipe: radiod's AIS IQ channel to AIS-catcher (contrib/ais.md), as
+# contrib/systemd/ais.service runs it: pcmrecord passes the channel's IQ
+# (96 kHz, 16-bit, centred on 162.000 MHz) raw to AIS-catcher, which
+# decodes AIS 1 and 2 (161.975, 162.025 MHz) and serves a map of the ships
+# heard; its messages, JSON, are logged a file a day.
+#
+# Its settings come from the environment (~/.config/ais.conf, by the
+# service):
+#   AIS_GROUP      radiod's data group (ais.local)
+#   AIS_SSRC       the channel's SSRC (162000)
+#   AIS_RATE       its sample rate (96000)
+#   AIS_DIR        logs: ais_YYYYMMDD.json, a JSON object a line, UTC days (~/ais)
+#   AIS_KEEP_DAYS  logs older than this deleted, checked hourly (30)
+#   AIS_WEB_PORT   AIS-catcher's web map and API on this port; empty, none
+#   AIS_LAT AIS_LON  the receiver's position, for the map (decimal degrees)
+#   AIS_OPTIONS    more AIS-catcher options, as words: sharing (-X, -u host
+#                  port, -H url ...), MQTT (-Q url ...); empty, none
+#
+# The three, pcmrecord, AIS-catcher and the logger, run as children of this
+# script, which exits as soon as any does, stopping the others (as
+# aprs-pipe: a pipe alone can outlive its reader). Under systemd, the exit
+# restarts them. pcmrecord's idle timeout is a year (-t); --reacquire
+# follows a radiod restart.
+# PCMRECORD and AISCATCHER, if set, are the programs to run (a test's).
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -u
+group=${AIS_GROUP:-ais.local} ssrc=${AIS_SSRC:-162000} rate=${AIS_RATE:-96000}
+dir=${AIS_DIR:-$HOME/ais} keep=${AIS_KEEP_DAYS:-30}
+web=${AIS_WEB_PORT:-} lat=${AIS_LAT:-} lon=${AIS_LON:-} options=${AIS_OPTIONS:-}
+here=$(cd "$(dirname "$0")" && pwd)
+pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
+ais=${AISCATCHER:-$(command -v AIS-catcher || echo "$HOME/.local/bin/AIS-catcher")}
+[ -x "$ais" ] || { echo "AIS-catcher isn't installed: contrib/ais.md" >&2; exit 69; }
+mkdir -p "$dir"
+# (-o 5: every message as JSON, in full, on standard output; -v 60: a count
+# of messages each minute, on standard error, in the journal)
+args=(-r CS16 . -s "$rate" -o 5 -v 60)
+[ -n "$web" ] && args+=(-N "$web")
+[ -n "$lat" ] && [ -n "$lon" ] && args+=(-Z "$lat" "$lon")
+# shellcheck disable=SC2206  # (options: words, as AIS-catcher takes them)
+args+=($options)
+tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "ais-pipe: can't make a temporary directory" >&2; exit 75; }
+iq=$tmp/iq json=$tmp/json
+mkfifo "$iq" "$json" || { echo "ais-pipe: can't make the FIFOs in $tmp" >&2; rm -rf "$tmp"; exit 75; }
+"$pcmrecord" --stdout --raw --reacquire --ssrc "$ssrc" -t 31536000 "$group" > "$iq" &
+p1=$!
+"$ais" "${args[@]}" < "$iq" > "$json" &
+p2=$!
+# The logger: JSON lines to the day's file (UTC), opened for each line, so
+# a day's change or the file deleted needs nothing more
+log() {
+  local line
+  while IFS= read -r line; do
+    [[ $line == '{'* ]] || continue
+    printf '%s\n' "$line" >> "$dir/ais_$(TZ=UTC printf '%(%Y%m%d)T' -1).json"
+  done
+}
+log < "$json" &
+p3=$!
+running() { jobs -rp | wc -l; }
+stop() {
+  kill -TERM "$p1" "$p2" "$p3" 2>/dev/null
+  for t in $(seq 1 50); do
+    [ "$(running)" = 0 ] && break
+    sleep 0.1
+  done
+  if [ "$(running)" != 0 ]; then
+    echo "ais-pipe: $(running) still running after SIGTERM: SIGKILL" >&2
+    kill -KILL "$p1" "$p2" "$p3" 2>/dev/null
+  fi
+  wait "$p1" "$p2" "$p3" 2>/dev/null
+  rm -rf "$tmp"
+}
+trap 'stop; exit 143' TERM INT
+prune() { find "$dir" -maxdepth 1 -name 'ais_*' -mtime +"$keep" -delete; }
+prune
+n=0
+while [ "$(running)" = 3 ]; do
+  sleep 0.5
+  n=$((n + 1))
+  [ $((n % 7200)) = 0 ] && prune
+done
+which=
+for p in "$p1:pcmrecord" "$p2:AIS-catcher" "$p3:the logger"; do
+  jobs -rp | grep -qx "${p%%:*}" || which+=" ${p#*:}"
+done
+echo "ais-pipe:$which exited: stopping the rest" >&2
+stop
+exit 1
