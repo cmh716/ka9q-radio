@@ -1,0 +1,31 @@
+# packet@: 1200-baud packet on one of radiod's channels, decoded by its own
+# Dire Wolf (contrib/aprs-pipe, as aprs.service runs it). One instance per
+# channel, each with its settings in ~/.config/packet-<instance>.conf, eg
+# packet-145090.conf:
+#   PACKET_GROUP=packet.local
+#   PACKET_SSRC=145090
+#   PACKET_RATE=24000
+#   PACKET_DWCONF=/home/you/.config/direwolf-packet-145090.conf
+#   PACKET_LOGDIR=/home/you/packet/145090
+# Each Dire Wolf needs its own KISSPORT, after a "KISSPORT 0" (Dire Wolf 1.7
+# otherwise opens 8001 too, the iGate's), and an iGate its own
+# callsign-SSID in IGLOGIN: APRS-IS drops an earlier login of the same one.
+#   cp packet@.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now packet@145090
+# Packets as they come: journalctl --user -u packet@145090 -f
+[Unit]
+Description=packet@%i: 1200-baud packet decoded by Dire Wolf from radiod's channel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=%E/packet-%i.conf
+WorkingDirectory=%h
+ExecStart=%h/ka9q-radio/contrib/aprs-pipe $PACKET_GROUP $PACKET_SSRC $PACKET_RATE $PACKET_DWCONF $PACKET_LOGDIR
+SuccessExitStatus=143
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -57,8 +57,8 @@ encoding = s16le
 data = aprs.local
 freq = 144m390
 ssrc = 144390
-squelch-open = -100
-squelch-close = -100
+squelch-open = -1000
+squelch-close = -1000
 ```
 
 - `encoding = s16le`: pcmrecord's `--raw` passes the samples through as
@@ -69,6 +69,10 @@ squelch-close = -100
   needs before it passes any audio on) only while the channel is open, and
   pcmrecord's pipe mode ends after an idle spell. Dire Wolf decodes better
   with the squelch open anyway, as from a radio's discriminator.
+  It must be -1000, not -100. radiod clamps its FM SNR estimate at 0, and
+  -100 dB is 1e-10, still above 0, so with no signal the squelch closes
+  anyway. -1000 dB underflows to exactly 0, which holds it open
+  (docs/ka9q-radio-3.md, squelch-close).
 
 Restart radiod, and listen: `monitor aprs.local` (the noise, and every few
 seconds a packet's buzz).
@@ -147,6 +151,81 @@ megabytes.
   them with zeros, which the test finds); if no run completes, the test
   says "inconclusive" (exit 77), not passed. A packet missed with no
   dropout fails.
+
+## More channels: packet@.service
+
+Other 1200-baud channels each get their own Dire Wolf, run by the same
+`aprs-pipe` through the template unit `systemd/packet@.service`. Each
+instance reads `~/.config/packet-<instance>.conf`:
+
+```
+PACKET_GROUP=packet.local
+PACKET_SSRC=145090
+PACKET_RATE=24000
+PACKET_DWCONF=/home/you/.config/direwolf-packet-145090.conf
+PACKET_LOGDIR=/home/you/packet/145090
+```
+
+The radiod section (in `30-APRS.conf`) has one FM channel per frequency,
+squelch held open; SSRCs come from the kHz:
+
+```
+[packet]
+mode = fm
+encoding = s16le
+data = packet.local
+freq = "145m010 145m090 145m825"
+squelch-open = -1000
+squelch-close = -1000
+```
+
+| Instance | Frequency | Dire Wolf config | Logs | APRS-IS |
+|---|---|---|---|---|
+| `packet@145010` | 145.010 | `direwolf-packet-145010.conf`, KISS 8002 | `~/packet/145010` | no |
+| `packet@145090` | 145.090 | `direwolf-packet-145090.conf`, KISS 8003 | `~/packet/145090` | no |
+| `packet@iss` | 145.825 (ISS digipeater) | `direwolf-iss.conf`, KISS 8004 | `~/aprs-iss` | yes, as `-11` |
+
+145.010 and 145.090 carry ordinary packet (nodes, BBSes, Winlink), not APRS,
+so their configs have no `IGSERVER`: nothing of theirs is sent to APRS-IS.
+The log-only configs are just:
+
+```
+ADEVICE stdin null
+ACHANNELS 1
+MODEM 1200
+MYCALL YOURCALL-10
+KISSPORT 0
+KISSPORT 8003
+AGWPORT 0
+```
+
+`KISSPORT 0` comes first because Dire Wolf 1.7 otherwise opens the default
+port 8001 as well. That's the iGate's port: whichever Dire Wolf started
+first would get it.
+
+The ISS config is a copy of the iGate's, with three changes:
+
+- `MYCALL` and `IGLOGIN` use a different SSID (`-11`). APRS-IS drops an
+  earlier login with the same callsign-SSID, so the two iGates would keep
+  replacing each other. The passcode stays the same, because it depends
+  only on the callsign.
+- The `KISSPORT` is changed.
+- There's no `PBEACON`: one beacon, from `-10`, is enough.
+
+```
+cd ~/.config
+sed -e '/^\s*IGLOGIN/s/YOURCALL-10/YOURCALL-11/' -e 's/^MYCALL YOURCALL-10/MYCALL YOURCALL-11/' \
+    -e 's/^\s*KISSPORT.*/KISSPORT 0\nKISSPORT 8004/' -e '/^\s*PBEACON/d' \
+    direwolf.conf > direwolf-iss.conf
+chmod 600 direwolf-iss.conf
+cp ~/ka9q-radio/contrib/systemd/packet@.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now packet@145010 packet@145090 packet@iss
+```
+
+radiod must be restarted to create the channels: channels made live with
+`tune` under a new SSRC sent nothing. The ISS login should show
+`logresp YOURCALL-11 verified` in `journalctl --user -u packet@iss`.
 
 ## Later
 
