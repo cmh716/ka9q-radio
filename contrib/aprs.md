@@ -128,8 +128,10 @@ before any audio comes, pcmrecord has nothing to write and never notices.)
 `~/aprs/YYYY-MM-DD.log`, a day's packets as CSV: the channel, time, source,
 the station heard directly (`heard`), audio level, position, symbol, speed,
 course, altitude, comment... (Dire Wolf's own format; its user guide
-describes the columns.) They aren't pruned: a busy area's day is a few
-megabytes.
+describes the columns.) `aprs-pipe` deletes logs older than 30 days, when it
+starts and then hourly. To keep them longer, set `APRS_KEEP_DAYS` in
+`~/.config/aprs.conf`, or in `packet-<instance>.conf` for the other packet
+channels. A busy area's day is about a megabyte.
 
 ## Checking it
 

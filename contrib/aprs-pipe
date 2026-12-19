@@ -14,12 +14,16 @@
 # systemd, the exit restarts the pair.
 # pcmrecord's idle timeout is a year (-t): a quiet channel doesn't end the
 # pipe (the section's squelch is held open anyway).
+# Dire Wolf's daily logs (logdir/YYYY-MM-DD.log) older than APRS_KEEP_DAYS
+# (default 30) are deleted, at the start and hourly.
 # PCMRECORD and DIREWOLF, if set, are the programs to run (a test's).
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -u
 [ $# -ge 2 ] || { echo "usage: aprs-pipe group ssrc [rate [direwolf.conf [logdir]]]" >&2; exit 64; }
 group=$1 ssrc=$2 rate=${3:-24000}
 conf=${4:-$HOME/.config/direwolf.conf} logdir=${5:-$HOME/aprs}
+keep=${APRS_KEEP_DAYS:-30}
+case $keep in ""|*[!0-9]*) echo "aprs-pipe: APRS_KEEP_DAYS must be a number of days" >&2; exit 64;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 direwolf=${DIREWOLF:-direwolf}
@@ -55,8 +59,13 @@ stop() {
 trap 'stop; exit 143' TERM INT
 # Until either ends. (Polled, not wait -n: one that ended before wait -n
 # was reached can be missed by it, leaving it waiting on the other)
+prune() { find "$logdir" -maxdepth 1 -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log' -mtime +"$keep" -delete; }
+prune
+n=0
 while [ "$(running)" = 2 ]; do
   sleep 0.5
+  n=$((n + 1))
+  [ $((n % 7200)) = 0 ] && prune
 done
 which=pcmrecord
 jobs -rp | grep -qx "$p1" && which=direwolf   # (pcmrecord still running: direwolf ended)
