@@ -35,6 +35,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 dumpvdl2=${DUMPVDL2:-$(command -v dumpvdl2 || echo "$HOME/.local/bin/dumpvdl2")}
 [ -x "$dumpvdl2" ] || { echo "dumpvdl2 isn't installed: contrib/acars-vdl2.md" >&2; exit 69; }
+# A feed that isn't host:port (eg a station's number from airframes.io in
+# its place) would be sent nowhere, silently: said, and decoding goes on
+# without it
+if [ -n "$feed" ] && ! [[ $feed =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]]; then
+  echo "vdl2-pipe: VDL2_FEED='$feed' isn't host:port (eg feed.airframes.io:5552): not sending" >&2
+  feed=
+fi
 mkdir -p "$dir"
 args=(--iq-file - --sample-format S16_LE --oversample "$oversample"
       --centerfreq "$center" --utc --decode-fragments

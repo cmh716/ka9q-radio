@@ -30,6 +30,13 @@ pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 acarsdec=${ACARSDEC:-$(command -v acarsdec || echo "$HOME/.local/bin/acarsdec")}
 [ -x "$acarsdec" ] || { echo "acarsdec isn't installed: contrib/acars-vdl2.md" >&2; exit 69; }
 mkdir -p "$dir"
+# A feed that isn't host:port (eg a station's number from airframes.io in
+# its place) would be sent nowhere, silently: said, and decoding goes on
+# without it
+if [ -n "$feed" ] && ! [[ $feed =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]]; then
+  echo "acars-pipe: ACARS_FEED='$feed' isn't host:port (eg feed.airframes.io:5550): not sending" >&2
+  feed=
+fi
 # (pcmrecord expands $s (SSRC), $m (MHz) and $r (sample rate) for each
 # channel; the rest is expanded here, once)
 cmd="$acarsdec --iqfile file=/dev/stdin,sr=\$r,format=S16 -c \$m -T"
