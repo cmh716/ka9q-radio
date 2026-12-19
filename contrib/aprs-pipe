@@ -59,7 +59,8 @@ stop() {
 trap 'stop; exit 143' TERM INT
 # Until either ends. (Polled, not wait -n: one that ended before wait -n
 # was reached can be missed by it, leaving it waiting on the other)
-prune() { find "$logdir" -maxdepth 1 -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log' -mtime +"$keep" -delete; }
+# (-mmin: exactly keep days; -mtime +N would be N+1 whole days)
+prune() { find "$logdir" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log' -mmin +$((keep * 1440)) -delete; }
 prune
 n=0
 while [ "$(running)" = 2 ]; do

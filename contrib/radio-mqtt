@@ -1045,15 +1045,49 @@ def follow_glob(patterns, q, poll=0.5, rescan=5.0, max_age=86400.0):
     (source, time, line, path) into q. The decoders begin a new file each
     day (vdl2_YYYYMMDD.json, Dire Wolf's YYYY-MM-DD.log): the patterns are
     looked at again every few seconds, and a file found then is read from
-    its start; those there when started, from their end. Files not written
-    in a day are let go."""
-    files = {}   # path -> (file, source)
+    its start; those there when started, from their end. A file made again
+    under the same name (another inode), or cut short, is read to its end
+    and then from the new one's start, as follow_file does. Files not
+    written in a day, or gone, are let go."""
+    files = {}   # path -> [file, source, (dev, inode)]
+
+    def drain(path, f, source):
+        """Its whole lines not read yet (a file being let go or replaced)"""
+        for line in f:
+            if line.endswith(b'\n'):
+                q.put((source, time.time(), line.decode(errors='replace'), path))
+
+    def opened(path, end):
+        f = open(path, 'rb')
+        st = os.fstat(f.fileno())
+        if end:
+            f.seek(0, os.SEEK_END)
+        return f, (st.st_dev, st.st_ino)
+
     first = True
     last = 0.0
     while True:
         now = time.time()
         if now - last >= rescan:
             last = now
+            for path, entry in list(files.items()):
+                f, source, ino = entry
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    st = None
+                if st is None or now - st.st_mtime > max_age * 1.1:
+                    drain(path, f, source)
+                    f.close()
+                    del files[path]
+                elif (st.st_dev, st.st_ino) != ino or st.st_size < f.tell():
+                    drain(path, f, source)   # (cut short: nothing; replaced: the old one's last lines)
+                    try:
+                        new, new_ino = opened(path, False)
+                    except OSError:
+                        continue   # (tried again at the next look)
+                    f.close()
+                    entry[0], entry[2] = new, new_ino
             for pattern, source in patterns:
                 for path in glob.glob(os.path.expanduser(pattern)):
                     if path in files:
@@ -1061,23 +1095,13 @@ def follow_glob(patterns, q, poll=0.5, rescan=5.0, max_age=86400.0):
                     try:
                         if now - os.stat(path).st_mtime > max_age:
                             continue
-                        f = open(path, 'rb')
+                        f, ino = opened(path, first)
                     except OSError:
                         continue
-                    if first:
-                        f.seek(0, os.SEEK_END)
-                    files[path] = (f, source)
-            for path, (f, _) in list(files.items()):
-                try:
-                    gone = now - os.stat(path).st_mtime > max_age * 1.1
-                except OSError:
-                    gone = True
-                if gone:
-                    f.close()
-                    del files[path]
+                    files[path] = [f, source, ino]
             first = False
         got = False
-        for path, (f, source) in files.items():
+        for path, (f, source, _) in files.items():
             while True:
                 at = f.tell()
                 line = f.readline()
@@ -1106,20 +1130,30 @@ def vdl2_message(line):
         v = json.loads(line)['vdl2']
     except (ValueError, KeyError, TypeError):
         return None
-    a = v.get('avlc') or {}
+    if not isinstance(v, dict) or not isinstance(v.get('avlc'), dict):
+        return None
+    a = v['avlc']
     acars = a.get('acars')
     if not isinstance(acars, dict):
         return None
     out = {'via': 'vdl2', 'frequency': _mhz(v.get('freq'))}
-    _set(out, 'tail', (acars.get('reg') or '').lstrip('.'))
+    _set(out, 'tail', str(acars.get('reg') or '').lstrip('.'))
     _set(out, 'flight', acars.get('flight'))
     _set(out, 'label', acars.get('label'))
     _set(out, 'text', acars.get('msg_text'))
-    _set(out, 'aircraft', (a.get('src') or {}).get('addr') if (a.get('src') or {}).get('type') == 'Aircraft' else None)
+    # (the aircraft's ICAO address: the sender's on a downlink, the
+    # addressee's on an uplink, from a ground station)
+    for end, direction in (('src', 'down'), ('dst', 'up')):
+        station = a.get(end)
+        if isinstance(station, dict) and station.get('type') == 'Aircraft':
+            _set(out, 'aircraft', station.get('addr'))
+            out['direction'] = direction
+            break
     if isinstance(v.get('sig_level'), (int, float)):
         out['level'] = round(v['sig_level'], 1)
-    t = v.get('t') or {}
-    _set(out, 'time', t.get('sec'))
+    t = v.get('t')
+    if isinstance(t, dict):
+        _set(out, 'time', t.get('sec'))
     return out
 
 
@@ -1132,7 +1166,7 @@ def acars_message(line):
     if not isinstance(j, dict):
         return None
     out = {'via': 'acars', 'frequency': j.get('freq')}
-    _set(out, 'tail', (j.get('tail') or '').lstrip('.'))
+    _set(out, 'tail', str(j.get('tail') or '').lstrip('.'))
     _set(out, 'flight', j.get('flight'))
     _set(out, 'label', j.get('label'))
     _set(out, 'text', j.get('text'))
@@ -1163,6 +1197,8 @@ def ais_message(line):
         if k == 'speed' and isinstance(v, (int, float)) and v >= 102.3:
             continue
         if k == 'heading' and v == 511:
+            continue
+        if isinstance(v, (dict, list)):
             continue
         _set(out, k, v.strip() if isinstance(v, str) else v)
     if isinstance(j.get('signalpower'), (int, float)):
@@ -1376,7 +1412,11 @@ def main(argv=None):
         try:
             source, t, msg, path = q.get(timeout=1)
             if source in ('vdl2', 'acars', 'ais', 'direwolf'):
-                decoder_line(source, msg, path, t, emit, rates)
+                try:
+                    decoder_line(source, msg, path, t, emit, rates)
+                except Exception as e:   # (one odd record mustn't stop the bridge: skipped, said)
+                    print(f'radio-mqtt: {path}: a line skipped ({type(e).__name__}: {e}): {msg[:200]!r}',
+                          file=sys.stderr, flush=True)
             elif source == 'radiod':
                 radiod_line(msg, t, calls, emit)
             elif source == 'rtl433':

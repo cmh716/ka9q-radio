@@ -749,12 +749,12 @@ check(sends[:1] == [False] and True in sends and rm.read_cursor(sdir2 / 'same.cu
 fm4 = FakeMqtt()
 fm4.ok = False
 snd4 = rm.Sender(fm4)
-p4 = '{"type":"alert","text":"ZCZC","expired":false,"until":%d}' % int(_t.time() + 1)
+p4 = '{"type":"alert","text":"ZCZC","expired":false,"until":%d}' % int(_t.time() + 3)   # (3 s: a busy machine's pause before the first check mustn't pass it)
 got = []
 rm.same_line(p4, lambda k, p: got.append(p))
 check(got and got[0]['expired'] is False, 'an alert still in force when read: not expired')
 snd4.put('ka9q/t/same', p4, 'same', rm.same_fresh)
-_t.sleep(2.5)                     # (past its until, the broker away)
+_t.sleep(4.5)                     # (past its until, the broker away)
 fm4.ok = True
 for _ in range(100):
     if fm4.sent:
@@ -901,9 +901,19 @@ vdl2_line = ('{"vdl2":{"freq":136975000,"sig_level":-21.23,"t":{"sec":1797689058
              '"avlc":{"src":{"addr":"A33741","type":"Aircraft"},"acars":{"reg":".N306SW","flight":"AA2723",'
              '"label":"H1","msg_text":"HELLO"}}}}')
 check(rm.vdl2_message(vdl2_line) == {'via': 'vdl2', 'frequency': 136.975, 'tail': 'N306SW', 'flight': 'AA2723',
-                                     'label': 'H1', 'text': 'HELLO', 'aircraft': 'A33741', 'level': -21.2,
+                                     'label': 'H1', 'text': 'HELLO', 'aircraft': 'A33741', 'direction': 'down', 'level': -21.2,
                                      'time': 1797689058},
       f'a VDL2 frame carrying ACARS: an acars message ({rm.vdl2_message(vdl2_line)})')
+up = rm.vdl2_message('{"vdl2":{"freq":136650000,"avlc":{"src":{"addr":"11512A","type":"Ground station"},'
+                     '"dst":{"addr":"A7C7A2","type":"Aircraft"},"acars":{"reg":".N1","label":"H1"}}}}')
+check(up.get('aircraft') == 'A7C7A2' and up.get('direction') == 'up'
+      and rm.vdl2_message(vdl2_line).get('direction') == 'down',
+      f"an uplink (ground to aircraft): the aircraft's address its addressee's, direction up ({up})")
+odd = ['{"vdl2":null}', '{"vdl2":{"avlc":null}}', '{"vdl2":{"avlc":{"acars":{"reg":5}},"t":3}}', '{"vdl2":[1]}']
+check(all(rm.vdl2_message(x) is None or isinstance(rm.vdl2_message(x), dict) for x in odd)
+      and rm.acars_message('{"tail":7}') == {'via': 'acars', 'frequency': None, 'tail': '7'}
+      and rm.ais_message('{"mmsi":1,"shipname":{"x":1},"lat":"n"}') == {'mmsi': 1},
+      'odd records (null, wrong types): no exception, skipped or what fits')
 check(rm.vdl2_message('{"vdl2":{"freq":136975000,"avlc":{"frame_type":"S"}}}') is None
       and rm.vdl2_message('not json') is None and rm.vdl2_message('[]') is None,
       "...the link's own frames, and what isn't dumpvdl2's, none")
@@ -980,6 +990,29 @@ for _ in range(100):
 lines = sorted((Path(p).name, m) for _, _, m, p in got)
 check(lines == [('new_2.json', 'first\n'), ('new_2.json', 'second\n'), ('old_1.json', 'more\n')],
       f'follow_glob: a file there at the start from its end, one begun since from its start, half a line held ({lines})')
+
+# follow_glob: a file made again under its name, and one cut short: each read again from its start
+rd = Path(_tf.mkdtemp())
+(rd / 'a.json').write_text('a1\n')
+(rd / 'b.json').write_text('b1\nb2\n')
+rq2 = _q.Queue()
+threading.Thread(target=rm.follow_glob, args=([(str(rd / '*.json'), 'x')], rq2, 0.02, 0.05), daemon=True).start()
+_t.sleep(0.2)
+with open(rd / 'a.json', 'a') as f:
+    f.write('a2\n')
+_t.sleep(0.2)
+(rd / 'a.json').rename(rd / 'a.old')
+(rd / 'a.json').write_text('A1\n')           # (a new inode, the same name)
+(rd / 'b.json').write_text('B\n')            # (cut short: shorter than read)
+got2 = []
+for _ in range(100):
+    try:
+        got2.append(rq2.get(timeout=0.05)[2])
+    except _q.Empty:
+        if len(got2) >= 3:
+            break
+check(sorted(got2) == ['A1\n', 'B\n', 'a2\n'],
+      f'follow_glob: a file replaced under its name, and one cut short, read again from their start ({sorted(got2)})')
 
 # Sender: a retained message sent retained
 class RetainMqtt(FakeMqtt):
