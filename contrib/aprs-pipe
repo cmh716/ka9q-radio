@@ -23,7 +23,11 @@ set -u
 group=$1 ssrc=$2 rate=${3:-24000}
 conf=${4:-$HOME/.config/direwolf.conf} logdir=${5:-$HOME/aprs}
 keep=${APRS_KEEP_DAYS:-30}
-case $keep in ""|*[!0-9]*) echo "aprs-pipe: APRS_KEEP_DAYS must be a number of days" >&2; exit 64;; esac
+# (a whole number of days, at least 1: 0 would delete the log being written;
+# read as decimal, "010" 10, not octal 8)
+case $keep in ""|*[!0-9]*) echo "aprs-pipe: APRS_KEEP_DAYS must be a whole number of days" >&2; exit 64;; esac
+keep=$((10#$keep))
+[ "$keep" -ge 1 ] || { echo "aprs-pipe: APRS_KEEP_DAYS must be at least 1" >&2; exit 64; }
 here=$(cd "$(dirname "$0")" && pwd)
 pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 direwolf=${DIREWOLF:-direwolf}
