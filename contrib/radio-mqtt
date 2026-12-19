@@ -1313,6 +1313,14 @@ class Positions:
         self.points = {}               # id -> (time, lon, lat, properties)
         self.names = collections.OrderedDict()   # mmsi -> name (the latest few thousand)
         self.max_names = names
+        self.pruned = 0.0
+
+    def _prune(self, now):
+        """(under the lock) Positions past their age let go: on each request,
+        and once a minute as they come, so they don't pile up unasked"""
+        self.pruned = now
+        for k in [k for k, v in self.points.items() if now - v[0] > self.max_age]:
+            del self.points[k]
 
     def ais(self, p, now):
         mmsi = p.get('mmsi')
@@ -1335,6 +1343,8 @@ class Positions:
                 if k in p:
                     props[k] = p[k]
             self.points[f'ais-{mmsi}'] = (now, p['lon'], p['lat'], props)
+            if now - self.pruned > 60:
+                self._prune(now)
 
     def aprs(self, p, now):
         lat, lon = p.get('latitude'), p.get('longitude')
@@ -1348,11 +1358,12 @@ class Positions:
                 props[k] = p[k]
         with self.lock:
             self.points[f'aprs-{p["source"]}'] = (now, lon, lat, props)
+            if now - self.pruned > 60:
+                self._prune(now)
 
     def geojson(self, now):
         with self.lock:
-            for k in [k for k, v in self.points.items() if now - v[0] > self.max_age]:
-                del self.points[k]
+            self._prune(now)
             features = [{'type': 'Feature', 'id': k,
                          'geometry': {'type': 'Point', 'coordinates': [lon, lat]},
                          'properties': dict(props, id=k, age=int(now - t), time=int(t))}
@@ -1361,8 +1372,14 @@ class Positions:
 
 
 def serve_geojson(positions, host, port):
-    """The positions over HTTP: GET / (or any path) is the GeoJSON"""
+    """The positions over HTTP: GET / (or any path) is the GeoJSON. One
+    request at a time, each given 10 s: Home Assistant asks every 5
+    minutes, and a slow or stuck client mustn't tie up threads. Read-only,
+    without a password: anyone on the network it's bound to can read the
+    positions (bind it to 127.0.0.1, or one interface's address, to keep it in)"""
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 10.0
+
         def do_GET(self):
             body = positions.geojson(time.time()).encode()
             self.send_response(200)
@@ -1375,8 +1392,7 @@ def serve_geojson(positions, host, port):
         def log_message(self, *args):   # (not every poll in the journal)
             pass
 
-    server = http.server.ThreadingHTTPServer((host, port), Handler)
-    server.daemon_threads = True
+    server = http.server.HTTPServer((host, port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -1436,7 +1452,8 @@ def main(argv=None):
                          "and Home Assistant discovery for the rates (default on, where they are)")
     ap.add_argument('--geojson', metavar='[HOST:]PORT',
                     help="serve the ships' and APRS stations' latest positions as GeoJSON on this port, for "
-                         "Home Assistant's GeoJSON integration and its map (with --decoders; default off)")
+                         "Home Assistant's GeoJSON integration and its map (with --decoders; default off). "
+                         "Without HOST, on every interface, and without a password: 127.0.0.1:PORT to keep it in")
     ap.add_argument('--geojson-age', type=float, default=3600.0,
                     help='seconds a position stays in the GeoJSON after it was last heard (default 3600)')
     ap.add_argument('--print', action='store_true', help='print the messages too')

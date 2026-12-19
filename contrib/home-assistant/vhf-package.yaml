@@ -114,6 +114,30 @@ automation:
           title: VHF decoder stopped
           message: "{{ state_attr(trigger.entity_id, 'friendly_name') }}: none in the last hour"
 
+  # (numeric_state fires only on crossing below 1: a decoder already at 0
+  # when Home Assistant starts would never be reported. So once more, 35
+  # minutes after it starts, long enough for the rates to fill.)
+  - alias: VHF decoder stopped (at start)
+    id: vhf_decoder_stopped_at_start
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - delay: "00:35:00"
+      - variables:
+          stopped: >-
+            {{ ['sensor.ka9q_radio_vhf_vdl2_frames_per_hour',
+                'sensor.ka9q_radio_vhf_aircraft_messages_per_hour',
+                'sensor.ka9q_radio_vhf_ais_messages_per_hour',
+                'sensor.ka9q_radio_vhf_aprs_packets_per_hour']
+               | select('is_state', '0') | map('state_attr', 'friendly_name') | list }}
+      - condition: template
+        value_template: "{{ stopped | length > 0 and is_state('binary_sensor.vhf_radio_bridge', 'on') }}"
+      - action: notify.notify
+        data:
+          title: VHF decoder stopped
+          message: "{{ stopped | join(', ') }}: none in the last hour"
+
   - alias: VHF radio bridge offline
     id: vhf_radio_bridge_offline
     triggers:

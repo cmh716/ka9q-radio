@@ -1032,12 +1032,19 @@ check(_json.loads(pos.geojson(1101.5))['features'] and
       [f['id'] for f in _json.loads(pos.geojson(1101.5))['features']] == ['aprs-W2PW-9'],
       '...a position older than the age left out')
 import urllib.request as _ur
-srv = rm.serve_geojson(pos, '127.0.0.1', 0)
+live = rm.Positions()
+live.aprs({'source': 'K2X', 'latitude': 42.5, 'longitude': -78.5}, _t.time())
+srv = rm.serve_geojson(live, '127.0.0.1', 0)
 with _ur.urlopen(f'http://127.0.0.1:{srv.server_address[1]}/') as r:
     body, ctype = _json.loads(r.read()), r.headers['Content-Type']
 srv.shutdown()
-check(body['type'] == 'FeatureCollection' and ctype == 'application/geo+json',
-      f'...served over HTTP as GeoJSON ({ctype})')
+check(body['type'] == 'FeatureCollection' and ctype == 'application/geo+json'
+      and [f['id'] for f in body['features']] == ['aprs-K2X'],
+      f'...served over HTTP as GeoJSON, with the positions ({ctype}, {body})')
+pp = rm.Positions(max_age=10.0)
+pp.aprs({'source': 'OLD', 'latitude': 1.0, 'longitude': 1.0}, 0.0)
+pp.aprs({'source': 'NEW', 'latitude': 1.0, 'longitude': 1.0}, 100.0)   # (a minute on: the old let go, unasked)
+check(sorted(pp.points) == ['aprs-NEW'], f'...aged-out positions let go as others come, not only when asked ({sorted(pp.points)})')
 pos2 = rm.Positions()
 out_p = []
 rm.decoder_line('ais', '{"mmsi":7,"type":1,"lat":42.1,"lon":-78.1}', None, 10.0, lambda k, p: out_p.append(k),

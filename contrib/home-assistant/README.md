@@ -144,8 +144,17 @@ it was last heard (`--geojson-age`). The feed starts empty when radio-mqtt
 starts, and fills as ships and stations are heard.
 
 Each point is a `geo_location` entity named for the ship (once AIS has
-given its name, otherwise its MMSI) or the APRS callsign. Its attributes
-include its source (`ais`, `aprs`), and its speed and course when known.
+given its name, otherwise its MMSI) or the APRS callsign. Home Assistant
+gives it only the standard attributes: its position, its distance from the
+centre, `source` (`geo_json_events`) and `external_id` (`ais-<MMSI>`,
+`aprs-<callsign>`, which tells a ship from a station). Speed, course and
+the rest are in the feed but not passed on: AIS-catcher's map and the
+package's last-ship and last-APRS sensors show those.
+
+The feed has no password, and with `--geojson PORT` it's on every
+interface: anyone on your network can read it. To keep it to one
+interface, use `--geojson ADDRESS:PORT`. If Home Assistant runs on the same
+machine, use `127.0.0.1:PORT`.
 
 The dashboard's map card shows them (`geo_location_sources:
 geo_json_events`), with your home. They can trigger automations too, such
