@@ -50,7 +50,10 @@ MQTT_PASSWORD (as rtl_433_mqtt_hass.py takes them).
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import collections
+import csv
 import datetime
+import glob
 import json
 import math
 import os
@@ -326,12 +329,12 @@ class Sender:
                 except queue.Empty:
                     pass
 
-    def put(self, topic, payload, source=None, prepare=None):
+    def put(self, topic, payload, source=None, prepare=None, retain=False):
         """A message; source: the alert source it came from (then it's an
         alert: never dropped, put() waiting while the alerts' queue is
         full; its checkpoints wait for it); prepare: the payload made afresh
         before each attempt to send it (it may have waited)"""
-        item = ('msg', topic, payload, source, prepare)
+        item = ('msg', topic, payload, source, prepare, retain)
         if source is None:
             self._put(item)
         else:
@@ -396,7 +399,8 @@ class Sender:
             if head[0] == 'mark':
                 self.checkpoint(head)  # (everything before it sent)
                 head = None
-            elif self.mqtt.publish(head[1], head[2], qos=1 if head[3] is not None else 0, prepare=head[4]):
+            elif self.mqtt.publish(head[1], head[2], retain=head[5], qos=1 if head[3] is not None else 0,
+                                   prepare=head[4]):
                 head = None  # (an alert at QoS 1: the broker has it)
             else:
                 self.failed()
@@ -1034,6 +1038,258 @@ def follow(argv, source, q, cursor_file=None):
         time.sleep(5)  # (journalctl gone: again)
 
 
+# --- the data decoders' logs: dumpvdl2, acarsdec, AIS-catcher, Dire Wolf ---
+
+def follow_glob(patterns, q, poll=0.5, rescan=5.0, max_age=86400.0):
+    """New lines of every file matching the (pattern, source) pairs, as
+    (source, time, line, path) into q. The decoders begin a new file each
+    day (vdl2_YYYYMMDD.json, Dire Wolf's YYYY-MM-DD.log): the patterns are
+    looked at again every few seconds, and a file found then is read from
+    its start; those there when started, from their end. Files not written
+    in a day are let go."""
+    files = {}   # path -> (file, source)
+    first = True
+    last = 0.0
+    while True:
+        now = time.time()
+        if now - last >= rescan:
+            last = now
+            for pattern, source in patterns:
+                for path in glob.glob(os.path.expanduser(pattern)):
+                    if path in files:
+                        continue
+                    try:
+                        if now - os.stat(path).st_mtime > max_age:
+                            continue
+                        f = open(path, 'rb')
+                    except OSError:
+                        continue
+                    if first:
+                        f.seek(0, os.SEEK_END)
+                    files[path] = (f, source)
+            for path, (f, _) in list(files.items()):
+                try:
+                    gone = now - os.stat(path).st_mtime > max_age * 1.1
+                except OSError:
+                    gone = True
+                if gone:
+                    f.close()
+                    del files[path]
+            first = False
+        got = False
+        for path, (f, source) in files.items():
+            while True:
+                at = f.tell()
+                line = f.readline()
+                if not line.endswith(b'\n'):
+                    f.seek(at)   # (half a line: again later)
+                    break
+                q.put((source, time.time(), line.decode(errors='replace'), path))
+                got = True
+        if not got:
+            time.sleep(poll)
+
+
+def _set(out, key, v):
+    if v is not None and v != '':
+        out[key] = v
+
+
+def _mhz(hz):
+    return round(hz / 1e6, 4) if isinstance(hz, (int, float)) else None
+
+
+def vdl2_message(line):
+    """A dumpvdl2 JSON line: an aircraft message (one carrying ACARS) as an
+    acars payload; None for the link's own frames (most of them)"""
+    try:
+        v = json.loads(line)['vdl2']
+    except (ValueError, KeyError, TypeError):
+        return None
+    a = v.get('avlc') or {}
+    acars = a.get('acars')
+    if not isinstance(acars, dict):
+        return None
+    out = {'via': 'vdl2', 'frequency': _mhz(v.get('freq'))}
+    _set(out, 'tail', (acars.get('reg') or '').lstrip('.'))
+    _set(out, 'flight', acars.get('flight'))
+    _set(out, 'label', acars.get('label'))
+    _set(out, 'text', acars.get('msg_text'))
+    _set(out, 'aircraft', (a.get('src') or {}).get('addr') if (a.get('src') or {}).get('type') == 'Aircraft' else None)
+    if isinstance(v.get('sig_level'), (int, float)):
+        out['level'] = round(v['sig_level'], 1)
+    t = v.get('t') or {}
+    _set(out, 'time', t.get('sec'))
+    return out
+
+
+def acars_message(line):
+    """An acarsdec JSON line as an acars payload"""
+    try:
+        j = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(j, dict):
+        return None
+    out = {'via': 'acars', 'frequency': j.get('freq')}
+    _set(out, 'tail', (j.get('tail') or '').lstrip('.'))
+    _set(out, 'flight', j.get('flight'))
+    _set(out, 'label', j.get('label'))
+    _set(out, 'text', j.get('text'))
+    _set(out, 'level', j.get('level'))
+    if isinstance(j.get('timestamp'), (int, float)):
+        out['time'] = int(j['timestamp'])
+    return out
+
+
+AIS_FIELDS = ('mmsi', 'type', 'shipname', 'callsign', 'shiptype_text', 'destination', 'lat', 'lon',
+              'speed', 'course', 'heading', 'status_text', 'country')
+
+
+def ais_message(line):
+    """An AIS-catcher JSON line: the vessel's (or station's) fields that mean
+    something on a map"""
+    try:
+        j = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(j, dict) or 'mmsi' not in j:
+        return None
+    out = {}
+    for k in AIS_FIELDS:
+        v = j.get(k)
+        if k in ('lat', 'lon') and (not isinstance(v, (int, float)) or abs(v) > (90 if k == 'lat' else 180)):
+            continue   # (91 and 181: not available)
+        if k == 'speed' and isinstance(v, (int, float)) and v >= 102.3:
+            continue
+        if k == 'heading' and v == 511:
+            continue
+        _set(out, k, v.strip() if isinstance(v, str) else v)
+    if isinstance(j.get('signalpower'), (int, float)):
+        out['level'] = round(j['signalpower'], 1)
+    if isinstance(j.get('rxuxtime'), (int, float)):
+        out['time'] = int(j['rxuxtime'])
+    return out
+
+
+DIREWOLF_COLUMNS = ('chan', 'utime', 'isotime', 'source', 'heard', 'level', 'error', 'dti', 'name', 'symbol',
+                    'latitude', 'longitude', 'speed', 'course', 'altitude', 'frequency', 'offset', 'tone',
+                    'system', 'status', 'telemetry', 'comment')
+
+
+def direwolf_message(line, channel):
+    """A Dire Wolf log line (its CSV) as an aprs or packet payload; None for
+    its header"""
+    try:
+        row = next(csv.reader([line]))
+    except (csv.Error, StopIteration):
+        return None
+    if len(row) < len(DIREWOLF_COLUMNS) or row[0] == 'chan':
+        return None
+    r = dict(zip(DIREWOLF_COLUMNS, row))
+    out = {'channel': channel}
+    for k in ('source', 'heard', 'name', 'symbol', 'status', 'comment'):
+        _set(out, k, r[k].strip())
+    for k in ('latitude', 'longitude', 'speed', 'course', 'altitude', 'frequency'):
+        try:
+            out[k] = float(r[k])
+        except ValueError:
+            pass
+    try:
+        out['time'] = int(r['utime'])
+    except ValueError:
+        pass
+    try:
+        out['level'] = int(r['level'].split('(')[0])   # (Dire Wolf's "71(7/8)": the audio level, mark/space)
+    except ValueError:
+        pass
+    return out
+
+
+def direwolf_channel(path):
+    """The log's channel, from its directory: ~/aprs aprs, ~/aprs-iss iss,
+    ~/packet/145090 packet 145.090"""
+    parts = Path(path).parts
+    if len(parts) >= 3 and parts[-3] == 'packet':
+        n = parts[-2]
+        return f'packet {n[:3]}.{n[3:]}' if n.isdigit() and len(n) == 6 else f'packet {n}'
+    return {'aprs': 'aprs', 'aprs-iss': 'iss'}.get(parts[-2] if len(parts) >= 2 else '', parts[-2])
+
+
+DECODER_LOGS = [('~/vdl2/vdl2_*.json', 'vdl2'), ('~/acars/acars-*.json', 'acars'), ('~/ais/ais_*.json', 'ais'),
+                ('~/aprs/*.log', 'direwolf'), ('~/aprs-iss/*.log', 'direwolf'), ('~/packet/*/*.log', 'direwolf')]
+
+# (the rates' sensors: their names in Home Assistant)
+RATES = {'vdl2': 'VDL2 frames', 'aircraft': 'Aircraft messages', 'ais': 'AIS messages', 'aprs': 'APRS packets',
+         'iss': 'ISS APRS packets', 'packet': 'Packet frames'}
+
+
+class Rates:
+    """Each decoder's messages in the last hour, published (retained) every
+    minute as one rates message, with Home Assistant's MQTT discovery for a
+    sensor of each: a dashboard's, and a dead decoder's alarm"""
+
+    def __init__(self, emit_retained, prefix, host, window=3600.0):
+        self.emit, self.prefix, self.host, self.window = emit_retained, prefix, host, window
+        self.times = {k: collections.deque() for k in RATES}
+        self.last_sent = 0.0
+        self.discovered = None
+
+    def count(self, kind, now):
+        if kind in self.times:
+            self.times[kind].append(now)
+
+    def tick(self, now, every=60.0):
+        if now - self.last_sent < every:
+            return
+        self.last_sent = now
+        if self.discovered is None or now - self.discovered > 3600:   # (again hourly: a broker without persistence, restarted)
+            self.discovered = now
+            for k, name in RATES.items():
+                uid = f'ka9q_{self.host}_{k}_per_hour'
+                self.emit(f'homeassistant/sensor/{uid}/config', json.dumps({
+                    'name': f'{name} per hour', 'unique_id': uid,
+                    'state_topic': f'{self.prefix}/rates', 'value_template': f'{{{{ value_json.{k} }}}}',
+                    'unit_of_measurement': 'msg/h', 'state_class': 'measurement', 'icon': 'mdi:radio-tower',
+                    'availability_topic': f'{self.prefix}/status',
+                    'device': {'identifiers': [f'ka9q_{self.host}'], 'name': f'ka9q-radio {self.host}',
+                               'manufacturer': 'ka9q-radio'}}, separators=(',', ':')))
+        out = {}
+        for k, d in self.times.items():
+            while d and d[0] < now - self.window:
+                d.popleft()
+            out[k] = len(d)
+        out['time'] = int(now)
+        self.emit(f'{self.prefix}/rates', json.dumps(out, separators=(',', ':')))
+
+
+def decoder_line(source, msg, path, now, emit, rates):
+    """One decoder log line: its message emitted, its rate counted"""
+    if source == 'vdl2':
+        rates.count('vdl2', now)
+        p = vdl2_message(msg)
+        if p:
+            rates.count('aircraft', now)
+            emit('acars', p)
+    elif source == 'acars':
+        p = acars_message(msg)
+        if p:
+            rates.count('aircraft', now)
+            emit('acars', p)
+    elif source == 'ais':
+        p = ais_message(msg)
+        if p:
+            rates.count('ais', now)
+            emit('ais', p)
+    elif source == 'direwolf':
+        channel = direwolf_channel(path)
+        p = direwolf_message(msg, channel)
+        if p:
+            kind = 'packet' if channel.startswith('packet') else 'aprs'
+            rates.count('iss' if channel == 'iss' else kind, now)
+            emit(kind, p)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], epilog='See contrib/radio-mqtt.md.')
     ap.add_argument('--broker', default='localhost', help='HOST[:PORT] (default localhost:1883)')
@@ -1052,6 +1308,10 @@ def main(argv=None):
     ap.add_argument('--same', default='~/same/alerts.jsonl',
                     help="same's JSON log: weather radio alerts (default ~/same/alerts.jsonl, as same.service "
                          "keeps it, waited for if it isn't there yet; '' for none)")
+    ap.add_argument('--decoders', action=argparse.BooleanOptionalAction, default=True,
+                    help="the data decoders' logs (dumpvdl2's ~/vdl2, acarsdec's ~/acars, AIS-catcher's ~/ais, "
+                         "Dire Wolf's ~/aprs, ~/aprs-iss, ~/packet/*): acars, ais, aprs, packet and rates messages, "
+                         "and Home Assistant discovery for the rates (default on, where they are)")
     ap.add_argument('--print', action='store_true', help='print the messages too')
     a = ap.parse_args(argv)
     host, _, port = a.broker.partition(':')
@@ -1073,6 +1333,13 @@ def main(argv=None):
         if a.print:
             print(f'{topic} {text}', flush=True)
         sender.put(topic, text)
+
+    def emit_retained(topic, text):
+        if a.print:
+            print(f'{topic} {text}', flush=True)
+        sender.put(topic, text, retain=True)
+
+    rates = Rates(emit_retained, prefix, socket.gethostname().split('.')[0])
 
     rtl433_base = (a.rtl433_prefix or f'rtl_433/{socket.gethostname().split(".")[0]}').rstrip('/')
 
@@ -1102,11 +1369,15 @@ def main(argv=None):
         same_log = Path(os.path.expanduser(a.same))
         threading.Thread(target=follow_alerts, args=(same_log, 'same', alert_lines, cursors['same']), daemon=True).start()
     threading.Thread(target=alert_reader, args=(alert_lines, sender, prefix, cursors, a.print), daemon=True).start()
+    if a.decoders:
+        threading.Thread(target=follow_glob, args=(DECODER_LOGS, q), daemon=True).start()
     calls = Calls(emit)
     while True:
         try:
-            source, t, msg, _ = q.get(timeout=1)
-            if source == 'radiod':
+            source, t, msg, path = q.get(timeout=1)
+            if source in ('vdl2', 'acars', 'ais', 'direwolf'):
+                decoder_line(source, msg, path, t, emit, rates)
+            elif source == 'radiod':
                 radiod_line(msg, t, calls, emit)
             elif source == 'rtl433':
                 for topic, text in rtl433_messages(msg, rtl433_base):
@@ -1116,6 +1387,8 @@ def main(argv=None):
         except queue.Empty:
             pass
         calls.sweep(time.time())
+        if a.decoders:
+            rates.tick(time.time())
 
 
 if __name__ == '__main__':

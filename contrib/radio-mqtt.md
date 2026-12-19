@@ -28,6 +28,11 @@ Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
 | `newtalker` | the hourly talker tally (freqs-talkers) found a radio new on a talkgroup in freqs.conf's `watch` | `event` (an ID, the same if announced again), `system`, `section`, `channel`, `frequency`, `talkgroup`, `name`, `source`, `first` (or `unit` for a private call) |
 | `same` | a weather radio alert (SAME) is decoded (`type` alert), and its message recorded (`type` recorded), by same (`same(1)`), from its `alerts.jsonl` (`--same`, default `~/same/alerts.jsonl`) | as same logs it: `text` (the header), `originator`, `event` (TOR, SVR, RWT...), `event_name`, `locations` (PSSCCC codes), `purge_minutes`, `issued` (UTC), `sender`, `agreed` (two of its three bursts the same), `bursts`, `repeat` (heard already while in force), `until` (when it stops being in force: issued, its purge time and 5 minutes' grace; Unix seconds), `expired` (heard after its time, or past `until` when the bridge sent it), `wanted` (for a location in same's `-L`), `frequency`, `time` (local, as logged), `heard` (the same, Unix seconds), `id` (the alert's, its recording's the same: `heard`, frequency and event); and `file`, `seconds` once recorded |
 | `event` | Capacity Plus's rest channel moving and private activity, a control channel found or lost, an LTR repeater naming itself | `channel`, `text` |
+| `acars` | an aircraft message: from acarsdec, or a VDL2 frame carrying ACARS from dumpvdl2 (the link's own frames aren't sent) | `via` (acars, vdl2), `frequency` (MHz), `tail`, `flight`, `label`, `text`, `aircraft` (VDL2: its ICAO address), `level` (dBFS), `time` |
+| `ais` | an AIS message (AIS-catcher) | `mmsi`, `type` (the message's), `shipname`, `callsign`, `shiptype_text`, `destination`, `lat`, `lon`, `speed` (knots), `course`, `heading`, `status_text`, `country`, `level`, `time`: those it has (a position report has no name, a static report no position) |
+| `aprs` | an APRS packet (Dire Wolf: the 144.390 iGate's, the ISS's) | `channel` (aprs, iss), `source`, `heard` (the station it came from directly: a digipeater, or itself), `name`, `symbol`, `latitude`, `longitude`, `speed`, `course`, `altitude`, `frequency` (one it gives), `status`, `comment`, `level` (Dire Wolf's audio level), `time` |
+| `packet` | a frame on another packet channel (Dire Wolf, packet@.service) | as `aprs`; `channel` (`packet 145.090`) |
+| `rates` | every minute (retained) | each decoder's messages in the last hour: `vdl2` (every frame), `aircraft` (`acars` messages), `ais`, `aprs`, `iss`, `packet`; `time` |
 | `status` | `online` (retained); `offline` when the bridge goes (the broker sends it) | |
 
 Calls come from followed trunked calls (their voice lanes) and from
@@ -83,6 +88,33 @@ or, without a broker, what it would publish:
 ```sh
 ~/ka9q-radio/contrib/radio-mqtt --print --broker 127.0.0.1:1 2>/dev/null
 ```
+
+## The data decoders
+
+With `--decoders` (the default), radio-mqtt also reads the data decoders'
+logs where they keep them:
+- dumpvdl2: `~/vdl2/vdl2_*.json`
+- acarsdec: `~/acars/acars-*.json`
+- AIS-catcher: `~/ais/ais_*.json`
+- Dire Wolf: `~/aprs`, `~/aprs-iss` and `~/packet/*`, each `*.log`
+
+(contrib/acars-vdl2.md, ais.md and aprs.md set these up.)
+
+Each decoder begins a new file every day. radio-mqtt looks for new files
+every few seconds and reads a new one from its start. A file already there
+when radio-mqtt starts is read from its end: these messages are live, like
+calls, and aren't caught up after a restart. `--no-decoders` turns them off.
+
+The `rates` message also announces a sensor for each rate to Home
+Assistant's MQTT discovery (`homeassistant/sensor/ka9q_<host>_<rate>_per_hour/config`,
+retained, again hourly). They appear under a device, `ka9q-radio <host>`,
+with nothing to configure, and go unavailable when the bridge does. A rate
+that falls to 0 while the others don't is a decoder that has stopped: an
+automation's trigger (below).
+
+On a second receiver, run a radio-mqtt of its own there, for its radiod.
+With `--radiod radiod@vhf`, for example, its topics go under `ka9q/<its host>/`
+(here `ka9q/vhf/`), apart from the other's.
 
 ## rtl_433's readings
 
@@ -158,6 +190,24 @@ A talkgroup watch (calls starting on talkgroups 218 or 224):
     - action: notify.mobile_app_your_phone
       data:
         message: "TG {{ trigger.payload_json.talkgroup }} on {{ trigger.payload_json.frequency }} MHz"
+```
+
+A decoder gone quiet. The sensors are the discovered ones, and Home Assistant
+names their entities from the device's and the sensor's names, such as
+`sensor.ka9q_radio_vhf_vdl2_frames_per_hour` (check yours on the device's
+page):
+
+```yaml
+- alias: VDL2 decoder stopped
+  triggers:
+    - trigger: numeric_state
+      entity_id: sensor.ka9q_radio_vhf_vdl2_frames_per_hour
+      below: 1
+      for: "00:30:00"
+  actions:
+    - action: notify.mobile_app_your_phone
+      data:
+        message: "No VDL2 frames on vhf for 30 minutes"
 ```
 
 And a sensor with the last call (in `configuration.yaml`):

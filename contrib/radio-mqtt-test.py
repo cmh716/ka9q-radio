@@ -887,12 +887,116 @@ check(live_took < 0.5 and backlog > 0 and snd6.dropped >= 15,
       f'the broker away, the alerts\' queue full: their reader waits ({backlog} lines left), live puts return at once ({live_took:.3f} s), the oldest live dropped ({snd6.dropped})')
 fm6.ok = True
 for _ in range(200):
-    if lines6.qsize() == 0 and sum(1 for x in fm6.sent if '"TO' in x) == 6:
+    if lines6.qsize() == 0 and sum(1 for x in fm6.sent if '"TO' in x) == 6 \
+            and rm.read_cursor(gdir / 'same.cursor') == '1 2 6':   # (the cursor saved just after the last is sent)
         break
     _t.sleep(0.05)
 alerts6 = [x for x in fm6.sent if '"TO' in x]
 check(len(alerts6) == 6 and rm.read_cursor(gdir / 'same.cursor') == '1 2 6',
       f'...the broker back: all six alerts sent, the cursor at the last ({len(alerts6)}, {rm.read_cursor(gdir / "same.cursor")})')
+
+# --- the data decoders' logs ---
+
+vdl2_line = ('{"vdl2":{"freq":136975000,"sig_level":-21.23,"t":{"sec":1797689058,"usec":0},'
+             '"avlc":{"src":{"addr":"A33741","type":"Aircraft"},"acars":{"reg":".N306SW","flight":"AA2723",'
+             '"label":"H1","msg_text":"HELLO"}}}}')
+check(rm.vdl2_message(vdl2_line) == {'via': 'vdl2', 'frequency': 136.975, 'tail': 'N306SW', 'flight': 'AA2723',
+                                     'label': 'H1', 'text': 'HELLO', 'aircraft': 'A33741', 'level': -21.2,
+                                     'time': 1797689058},
+      f'a VDL2 frame carrying ACARS: an acars message ({rm.vdl2_message(vdl2_line)})')
+check(rm.vdl2_message('{"vdl2":{"freq":136975000,"avlc":{"frame_type":"S"}}}') is None
+      and rm.vdl2_message('not json') is None and rm.vdl2_message('[]') is None,
+      "...the link's own frames, and what isn't dumpvdl2's, none")
+acars_line = ('{"timestamp":1797717332.86,"freq":129.125,"level":-20.0,"tail":"CFEKH","flight":"QK8482",'
+              '"label":"16","text":"N4448.77"}')
+check(rm.acars_message(acars_line) == {'via': 'acars', 'frequency': 129.125, 'tail': 'CFEKH', 'flight': 'QK8482',
+                                       'label': '16', 'text': 'N4448.77', 'level': -20.0, 'time': 1797717332},
+      f'an acarsdec line: an acars message ({rm.acars_message(acars_line)})')
+ais_line = ('{"mmsi":368153930,"type":1,"lat":42.877296,"lon":-78.913887,"speed":7.8,"course":72.1,"heading":511,'
+            '"shipname":"JONCAIRE II ","signalpower":-32.71,"rxuxtime":1797713599.9,"nmea":["!AIVDM"]}')
+check(rm.ais_message(ais_line) == {'mmsi': 368153930, 'type': 1, 'shipname': 'JONCAIRE II', 'lat': 42.877296,
+                                   'lon': -78.913887, 'speed': 7.8, 'course': 72.1, 'level': -32.7,
+                                   'time': 1797713599},
+      f'an AIS-catcher line: its map fields, heading 511 (none) left out ({rm.ais_message(ais_line)})')
+check(rm.ais_message('{"lat":91,"lon":181,"mmsi":1}') == {'mmsi': 1} and rm.ais_message('{"class":"x"}') is None,
+      '...91/181 (no position) left out; without an MMSI, none')
+dw = ('0,1797718340,2026-12-19T22:12:20Z,W2PW-9,W2KCH-2?,74(9/6),0,`,W2PW-9,/>,42.834000,-78.793167,52,167,188,'
+      ',,,,Off Duty,,"a comment, with a comma"')
+check(rm.direwolf_message(dw, 'aprs') == {'channel': 'aprs', 'source': 'W2PW-9', 'heard': 'W2KCH-2?',
+                                          'name': 'W2PW-9', 'symbol': '/>', 'status': 'Off Duty',
+                                          'comment': 'a comment, with a comma', 'latitude': 42.834,
+                                          'longitude': -78.793167, 'speed': 52.0, 'course': 167.0,
+                                          'altitude': 188.0, 'time': 1797718340, 'level': 74},
+      f"a Dire Wolf log line: an aprs message ({rm.direwolf_message(dw, 'aprs')})")
+check(rm.direwolf_message(','.join(rm.DIREWOLF_COLUMNS), 'aprs') is None and rm.direwolf_message('0,1', 'aprs') is None,
+      '...its header, and a short line, none')
+check([rm.direwolf_channel(x) for x in ('/h/aprs/2026-12-19.log', '/h/aprs-iss/2026-12-19.log',
+                                        '/h/packet/145090/2026-12-19.log')] == ['aprs', 'iss', 'packet 145.090'],
+      "Dire Wolf's channel from its log's directory")
+
+out_d = []
+rates_out = []
+rt = rm.Rates(lambda t, x: rates_out.append((t, x)), 'ka9q/vhf', 'vhf', window=100.0)
+for kind, line, path in (('vdl2', vdl2_line, None), ('vdl2', '{"vdl2":{"freq":1}}', None),
+                         ('acars', acars_line, None), ('ais', ais_line, None),
+                         ('direwolf', dw, '/h/aprs/x.log'), ('direwolf', dw, '/h/aprs-iss/x.log'),
+                         ('direwolf', dw, '/h/packet/145090/x.log')):
+    rm.decoder_line(kind, line, path, 1000.0, lambda k, p: out_d.append(k), rt)
+check(out_d == ['acars', 'acars', 'ais', 'aprs', 'aprs', 'packet'],
+      f'decoder lines: their messages (a link frame none) ({out_d})')
+rt.tick(1050.0)
+disc = [t for t, _ in rates_out if t.startswith('homeassistant/sensor/')]
+rate = [_json.loads(x) for t, x in rates_out if t == 'ka9q/vhf/rates']
+check(len(disc) == len(rm.RATES) and rate and rate[0] == {'vdl2': 2, 'aircraft': 2, 'ais': 1, 'aprs': 1, 'iss': 1,
+                                                         'packet': 1, 'time': 1050},
+      f'the rates: a discovery config for each, and the counts ({len(disc)}, {rate})')
+conf = _json.loads(dict(rates_out)['homeassistant/sensor/ka9q_vhf_ais_per_hour/config'])
+check(conf['state_topic'] == 'ka9q/vhf/rates' and conf['value_template'] == '{{ value_json.ais }}'
+      and conf['availability_topic'] == 'ka9q/vhf/status',
+      f"...a sensor's config: the rates topic, its field, the bridge's status ({conf})")
+rates_out.clear()
+rt.tick(1080.0)
+check(rates_out == [], '...not again within the minute')
+rt.tick(1200.0)
+check([t for t, _ in rates_out] == ['ka9q/vhf/rates'] and _json.loads(rates_out[0][1])['vdl2'] == 0,
+      f'...a minute on: no discovery again (hourly), the old counted out ({rates_out})')
+
+# follow_glob: a file there at the start from its end, one begun since from its start
+gd = Path(_tf.mkdtemp())
+(gd / 'old_1.json').write_text('before\n')
+gq = _q.Queue()
+threading.Thread(target=rm.follow_glob, args=([(str(gd / '*.json'), 'x')], gq, 0.02, 0.05), daemon=True).start()
+_t.sleep(0.2)
+with open(gd / 'old_1.json', 'a') as f:
+    f.write('more\nhalf')
+(gd / 'new_2.json').write_text('first\nsecond\n')
+got = []
+for _ in range(100):
+    try:
+        got.append(gq.get(timeout=0.05))
+    except _q.Empty:
+        if len(got) >= 3:
+            break
+lines = sorted((Path(p).name, m) for _, _, m, p in got)
+check(lines == [('new_2.json', 'first\n'), ('new_2.json', 'second\n'), ('old_1.json', 'more\n')],
+      f'follow_glob: a file there at the start from its end, one begun since from its start, half a line held ({lines})')
+
+# Sender: a retained message sent retained
+class RetainMqtt(FakeMqtt):
+    def publish(self, topic, payload, retain=False, qos=0, prepare=None):
+        self.flags.append((topic, retain))
+        return True
+rq = RetainMqtt()
+rq.flags = []
+rsnd = rm.Sender(rq)   # (its own thread sending, as in the bridge)
+rsnd.put('a', 'x', retain=True)
+rsnd.put('b', 'y')
+for _ in range(100):
+    if len(rq.flags) >= 2:
+        break
+    _t.sleep(0.02)
+rq.flags = [r for _, r in rq.flags]
+check(rq.flags == [True, False], f'a retained message queued as retained, the rest not ({rq.flags})')
 
 print('radio-mqtt tests ' + ('FAILED' if failures else 'passed'))
 sys.exit(1 if failures else 0)
