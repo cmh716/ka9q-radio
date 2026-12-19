@@ -25,6 +25,8 @@ WorkingDirectory=%h
 # (vdl2-pipe: pcmrecord's IQ to dumpvdl2, both its children; it exits when
 # either does, stopping the other, so systemd restarts the pair)
 ExecStart=%h/ka9q-radio/contrib/vdl2-pipe
+# (143: stopped by SIGTERM, as systemd stops it: not a failure)
+SuccessExitStatus=143
 Restart=always
 RestartSec=10
 

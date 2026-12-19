@@ -24,6 +24,8 @@ WorkingDirectory=%h
 # (acars-pipe: pcmrecord --exec, an acarsdec for each channel; any of them
 # ending ends it, so systemd restarts the lot)
 ExecStart=%h/ka9q-radio/contrib/acars-pipe
+# (143: stopped by SIGTERM, as systemd stops it: not a failure)
+SuccessExitStatus=143
 Restart=always
 RestartSec=10
 

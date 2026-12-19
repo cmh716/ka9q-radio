@@ -97,11 +97,12 @@ exits when any of them does (as `aprs-pipe`), so systemd restarts them.
 |---|---|
 | aiscatcher.org's community map | `-X on` |
 | aprs.fi | `-H http://aprs.fi/jsonais/post/KEY ID CALLSIGN PROTOCOL APRS INTERVAL 30` (KEY: aprs.fi's, CALLSIGN: the station's) |
+| airframes.io | `-H http://feed.airframes.io:5599 ID STATION-ID PROTOCOL AIRFRAMES INTERVAL 15 RESPONSE on` (STATION-ID: the station's page there, eg `XX-XXXX-MARINE`; `RESPONSE on` logs each batch's `return code 200 ... OK` in the journal) ([Airframes](https://community.airframes.io/t/airframes-ais-catcher-http-ingest-is-live/83)) |
 | MarineTraffic, VesselFinder, AISHub, ... | `-u HOST PORT` each (NMEA by UDP: each gives its host and port when a station is registered) |
 | an MQTT broker (Home Assistant) | `-Q mqtt://BROKER:1883` (its topic and other settings: AIS-catcher's MQTT documentation) |
 
 Several can be given together:
-`AIS_OPTIONS="-X on -u HOST PORT"`.
+`AIS_OPTIONS="-X on -u HOST PORT"`. Here, from December 2026: aiscatcher.org (`-X on`) and airframes.io.
 
 ## Tests (December 2026)
 

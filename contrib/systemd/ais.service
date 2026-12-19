@@ -24,6 +24,8 @@ WorkingDirectory=%h
 # (ais-pipe: pcmrecord, AIS-catcher and a logger, its children; it exits
 # when any does, stopping the rest, so systemd restarts them)
 ExecStart=%h/ka9q-radio/contrib/ais-pipe
+# (143: stopped by SIGTERM, as systemd stops it: not a failure)
+SuccessExitStatus=143
 Restart=always
 RestartSec=10
 
