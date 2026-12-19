@@ -1,5 +1,5 @@
 #!/bin/bash
-# vdl2-pipe: radiod's VDL Mode 2 IQ channel to dumpvdl2 (contrib/vdl2.md), as
+# vdl2-pipe: radiod's VDL Mode 2 IQ channel to dumpvdl2 (contrib/acars-vdl2.md), as
 # contrib/systemd/vdl2.service runs it: pcmrecord passes the channel's IQ
 # (16-bit, the section's encoding = s16le) raw to dumpvdl2 on standard
 # input; dumpvdl2 splits out the VDL2 channels and decodes them.
@@ -34,7 +34,7 @@ station=${VDL2_STATION_ID:-} feed=${VDL2_FEED:-}
 here=$(cd "$(dirname "$0")" && pwd)
 pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
 dumpvdl2=${DUMPVDL2:-$(command -v dumpvdl2 || echo "$HOME/.local/bin/dumpvdl2")}
-[ -x "$dumpvdl2" ] || { echo "dumpvdl2 isn't installed: contrib/vdl2.md" >&2; exit 69; }
+[ -x "$dumpvdl2" ] || { echo "dumpvdl2 isn't installed: contrib/acars-vdl2.md" >&2; exit 69; }
 mkdir -p "$dir"
 args=(--iq-file - --sample-format S16_LE --oversample "$oversample"
       --centerfreq "$center" --utc --decode-fragments

@@ -1,9 +1,9 @@
 # vdl2: VDL Mode 2 (aircraft data link, 136.650-136.975 MHz) decoded by
-# dumpvdl2 from radiod's IQ channel (contrib/vdl2.md). contrib/vdl2-pipe runs
+# dumpvdl2 from radiod's IQ channel (contrib/acars-vdl2.md). contrib/vdl2-pipe runs
 # pcmrecord, passing the channel's IQ (16-bit, the section's encoding = s16le)
 # to dumpvdl2, which logs every message in ~/vdl2/vdl2_YYYYMMDD.log (text) and
 # .json, and sends the JSON on to airframes.io if its settings say so.
-# Its settings in ~/.config/vdl2.conf (contrib/vdl2.md), eg
+# Its settings in ~/.config/vdl2.conf (contrib/acars-vdl2.md), eg
 #   VDL2_GROUP=vdl2.local
 #   VDL2_SSRC=136812
 #   VDL2_CENTER=136812500

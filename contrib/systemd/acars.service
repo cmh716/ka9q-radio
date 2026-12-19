@@ -1,0 +1,31 @@
+# acars: ACARS (aircraft data link, 129-132 MHz) decoded by acarsdec from
+# radiod's IQ channels (contrib/acars-vdl2.md), a user service in place of
+# ka9q-radio's system acars.service (which runs as radio, logs in /var/log).
+# contrib/acars-pipe runs pcmrecord --exec, one acarsdec per channel, which
+# logs every message in ~/acars/acars-SSRC_YYYYMMDD.log (text) and .json,
+# and sends the JSON on to airframes.io if its settings say so.
+# Its settings in ~/.config/acars.conf (contrib/acars-vdl2.md), eg
+#   ACARS_GROUP=acars.local
+#   ACARS_STATION_ID=
+#   ACARS_FEED=
+#   cp acars.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now acars
+#   sudo loginctl enable-linger $USER      # (to start at boot, logged in or not)
+# Messages as they come: tail -f ~/acars/acars-*_$(date -u +%Y%m%d).log
+[Unit]
+Description=acars: ACARS messages decoded by acarsdec from radiod's channels
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=%E/acars.conf
+WorkingDirectory=%h
+# (acars-pipe: pcmrecord --exec, an acarsdec for each channel; any of them
+# ending ends it, so systemd restarts the lot)
+ExecStart=%h/ka9q-radio/contrib/acars-pipe
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

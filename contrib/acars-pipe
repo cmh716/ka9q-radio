@@ -1,0 +1,54 @@
+#!/bin/bash
+# acars-pipe: radiod's ACARS channels to acarsdec (contrib/acars-vdl2.md), as
+# contrib/systemd/acars.service runs it: pcmrecord --exec starts one acarsdec
+# per channel (SSRC), passing it the channel's IQ (48 kHz, 16-bit) with the
+# channel's frequency, which acarsdec puts in each message (it can't know it
+# from audio: that's why the section is IQ, not AM).
+#
+# Its settings come from the environment (~/.config/acars.conf, by the
+# service):
+#   ACARS_GROUP       radiod's data group (acars.local)
+#   ACARS_DIR         logs, a file a day for each channel:
+#                     acars-SSRC_YYYYMMDD.log (text) and .json (a JSON
+#                     object a line) (~/acars)
+#   ACARS_KEEP_DAYS   logs older than this deleted, checked hourly (7)
+#   ACARS_STATION_ID  your station's name in the JSON and on airframes.io
+#   ACARS_FEED        host:port to send JSON to by UDP, eg
+#                     feed.airframes.io:5550; empty, none
+#
+# pcmrecord exits when any acarsdec does (SIGPIPE), and this script with it,
+# so systemd restarts the lot. pcmrecord's idle timeout is a year (-t): an IQ
+# channel never squelches, but a radiod restart mustn't end it (--reacquire
+# isn't needed for --exec: a new session starts with the stream).
+# PCMRECORD and ACARSDEC, if set, are the programs to run (a test's).
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -u
+group=${ACARS_GROUP:-acars.local} dir=${ACARS_DIR:-$HOME/acars}
+keep=${ACARS_KEEP_DAYS:-7} station=${ACARS_STATION_ID:-} feed=${ACARS_FEED:-}
+here=$(cd "$(dirname "$0")" && pwd)
+pcmrecord=${PCMRECORD:-$(command -v pcmrecord || echo "$here/../src/pcmrecord")}
+acarsdec=${ACARSDEC:-$(command -v acarsdec || echo "$HOME/.local/bin/acarsdec")}
+[ -x "$acarsdec" ] || { echo "acarsdec isn't installed: contrib/acars-vdl2.md" >&2; exit 69; }
+mkdir -p "$dir"
+# (pcmrecord expands $s (SSRC), $m (MHz) and $r (sample rate) for each
+# channel; the rest is expanded here, once)
+cmd="$acarsdec --iqfile file=/dev/stdin,sr=\$r,format=S16 -c \$m -T"
+cmd+=" --output full:file:path=$dir/acars-\$s.log,rotate=daily"
+cmd+=" --output json:file:path=$dir/acars-\$s.json,rotate=daily"
+[ -n "$station" ] && cmd+=" -i $station"
+[ -n "$feed" ] && cmd+=" --output json:udp:host=${feed%:*},port=${feed##*:}"
+cmd+=" \$m"
+"$pcmrecord" --raw -t 31536000 --exec "$cmd" "$group" &
+p=$!
+trap 'kill -TERM $p 2>/dev/null; wait $p; exit 143' TERM INT
+prune() { find "$dir" -maxdepth 1 -name 'acars-*' -mtime +"$keep" -delete; }
+prune
+n=0
+while kill -0 $p 2>/dev/null; do
+  sleep 0.5
+  n=$((n + 1))
+  [ $((n % 7200)) = 0 ] && prune
+done
+wait $p
+echo "acars-pipe: pcmrecord exited ($?)" >&2
+exit 1
