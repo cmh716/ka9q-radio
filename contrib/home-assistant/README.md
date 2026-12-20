@@ -140,8 +140,10 @@ GeoJSON integration turns each one into a map entity:
 1. Settings, Devices & services, Add integration, **GeoJSON**.
 2. Its URL: `http://<host>:8101/`.
 3. Its centre: your home's latitude and longitude.
-4. Its radius in km: 100 takes in Lake Erie and Lake Ontario's shore, while
-   APRS stations heard through digipeaters can be much farther.
+4. Its radius in km: not its default, 20, which drops nearly everything.
+   Anything farther from the centre than the radius is left out, and APRS
+   stations heard through digipeaters, and ships across Lake Ontario, are
+   100-250 km away: 300 takes them in.
 
 It looks every 5 minutes. A position stays in the feed for an hour after
 it was last heard (`--geojson-age`). The feed starts empty when radio-mqtt
