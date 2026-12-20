@@ -1305,7 +1305,9 @@ class Positions:
     Home Assistant's GeoJSON integration (geo_json_events) polls it and keeps
     a map entity for each, gone once it ages out (`--geojson-age`). A ship's
     name comes in its static reports, apart from its positions: kept by
-    MMSI and joined to them. AIS base stations (type 4) are left out."""
+    MMSI and joined to them. AIS base stations (type 4) are left out.
+    Their IDs are ais-<MMSI> and, short for the map's label, the bare
+    callsign (aprs- before one that could be taken for a ship's)."""
 
     def __init__(self, max_age=3600.0, names=5000):
         self.max_age = max_age
@@ -1357,7 +1359,8 @@ class Positions:
             if k in p:
                 props[k] = p[k]
         with self.lock:
-            self.points[f'aprs-{p["source"]}'] = (now, lon, lat, props)
+            call = p['source']
+            self.points[f'aprs-{call}' if call.lower().startswith(('ais-', 'aprs-')) else call] = (now, lon, lat, props)
             if now - self.pruned > 60:
                 self._prune(now)
 

@@ -1023,13 +1023,13 @@ pos.aprs({'source': 'W2PW-9', 'latitude': 42.8, 'longitude': -78.7, 'symbol': '/
 pos.aprs({'source': 'NOPOS', 'comment': 'x'}, 1002.0)
 g = _json.loads(pos.geojson(1050.0))
 feats = {f['id']: f for f in g['features']}
-check(g['type'] == 'FeatureCollection' and sorted(feats) == ['ais-5', 'aprs-W2PW-9']
+check(g['type'] == 'FeatureCollection' and set(feats) == {'ais-5', 'W2PW-9'}
       and feats['ais-5']['properties']['title'] == 'JONCAIRE II'
       and feats['ais-5']['geometry']['coordinates'] == [-78.9, 42.9]
-      and feats['aprs-W2PW-9']['properties']['title'] == 'W2PW-9' and feats['ais-5']['properties']['age'] == 50,
+      and feats['W2PW-9']['properties']['title'] == 'W2PW-9' and feats['ais-5']['properties']['age'] == 50,
       f"positions: a ship (its name from a static report), an APRS station; no base station, none without a position ({g})")
 check(_json.loads(pos.geojson(1101.5))['features'] and
-      [f['id'] for f in _json.loads(pos.geojson(1101.5))['features']] == ['aprs-W2PW-9'],
+      [f['id'] for f in _json.loads(pos.geojson(1101.5))['features']] == ['W2PW-9'],
       '...a position older than the age left out')
 import urllib.request as _ur
 live = rm.Positions()
@@ -1039,18 +1039,23 @@ with _ur.urlopen(f'http://127.0.0.1:{srv.server_address[1]}/') as r:
     body, ctype = _json.loads(r.read()), r.headers['Content-Type']
 srv.shutdown()
 check(body['type'] == 'FeatureCollection' and ctype == 'application/geo+json'
-      and [f['id'] for f in body['features']] == ['aprs-K2X'],
+      and [f['id'] for f in body['features']] == ['K2X'],
       f'...served over HTTP as GeoJSON, with the positions ({ctype}, {body})')
 pp = rm.Positions(max_age=10.0)
 pp.aprs({'source': 'OLD', 'latitude': 1.0, 'longitude': 1.0}, 0.0)
 pp.aprs({'source': 'NEW', 'latitude': 1.0, 'longitude': 1.0}, 100.0)   # (a minute on: the old let go, unasked)
-check(sorted(pp.points) == ['aprs-NEW'], f'...aged-out positions let go as others come, not only when asked ({sorted(pp.points)})')
+check(sorted(pp.points) == ['NEW'], f'...aged-out positions let go as others come, not only when asked ({sorted(pp.points)})')
 pos2 = rm.Positions()
 out_p = []
 rm.decoder_line('ais', '{"mmsi":7,"type":1,"lat":42.1,"lon":-78.1}', None, 10.0, lambda k, p: out_p.append(k),
                 rm.Rates(lambda t, x: None, 'p', 'h'), pos2)
 check([f['id'] for f in _json.loads(pos2.geojson(10.0))['features']] == ['ais-7'],
       'decoder lines: positions kept as they come')
+pos3 = rm.Positions()
+pos3.ais({'mmsi': 7, 'type': 1, 'lat': 42.1, 'lon': -78.1}, 10.0)
+pos3.aprs({'source': 'ais-7', 'latitude': 42.2, 'longitude': -78.2}, 10.0)
+pos3.aprs({'source': 'aprs-ais-7', 'latitude': 42.3, 'longitude': -78.3}, 10.0)
+check(set(pos3.points) == {'ais-7', 'aprs-ais-7', 'aprs-aprs-ais-7'}, f'an APRS name like a ship\'s ID kept apart ({sorted(pos3.points)})')
 
 # Sender: a retained message sent retained
 class RetainMqtt(FakeMqtt):

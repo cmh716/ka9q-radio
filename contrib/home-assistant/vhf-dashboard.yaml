@@ -63,7 +63,9 @@ views:
         entities:
           - zone.home
         geo_location_sources:
-          - geo_json_events
+          - source: geo_json_events
+            label_mode: attribute
+            attribute: external_id
 
       # AIS-catcher's own map: ships with their tracks and details. Plain HTTP:
       # a browser shows it only while Home Assistant is opened over HTTP too

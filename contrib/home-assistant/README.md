@@ -152,8 +152,11 @@ starts, and fills as ships and stations are heard.
 Each point is a `geo_location` entity named for the ship (once AIS has
 given its name, otherwise its MMSI) or the APRS callsign. Home Assistant
 gives it only the standard attributes: its position, its distance from the
-centre, `source` (`geo_json_events`) and `external_id` (`ais-<MMSI>`,
-`aprs-<callsign>`, which tells a ship from a station). Speed, course and
+centre, `source` (`geo_json_events`) and `external_id` (`ais-<MMSI>` for
+a ship, the callsign for an APRS station, with `aprs-` before one that
+itself starts `ais-` or `aprs-`). The dashboard's map labels each
+marker with its `external_id`: by default a marker shows only the initials
+of the name, one letter for a callsign. Speed, course and
 the rest are in the feed but not passed on: AIS-catcher's map and the
 package's last-ship and last-APRS sensors show those.
 
