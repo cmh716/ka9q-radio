@@ -1,70 +1,74 @@
 # A Home Assistant dashboard view of the VHF receiver's data decoders:
 # vhf-package.yaml's entities, radio-mqtt's discovered rate sensors, the
 # GeoJSON map (radio-mqtt --geojson) and AIS-catcher's own web map. See
-# README.md ("The VHF decoders") for where to paste it, and change
-# http://vhf:8100 to your AIS-catcher's address.
+# README.md ("The VHF decoders"). A whole dashboard: paste it into a new
+# dashboard's raw configuration editor. For a tab of an existing dashboard,
+# paste only the view (from "- path: vhf") under its views:. Change
+# http://vhf:8100 to your AIS-catcher's address if vhf doesn't resolve.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 title: VHF
-path: vhf
-icon: mdi:radar
-cards:
-  - type: entities
-    title: Latest
-    entities:
-      - entity: binary_sensor.vhf_radio_bridge
-        name: radio-mqtt (vhf)
-      - entity: sensor.vhf_last_aircraft_message
-        name: Aircraft
-      - entity: sensor.vhf_last_ship
-        name: Ship
-      - entity: sensor.vhf_last_aprs_station
-        name: APRS
+views:
+  - path: vhf
+    title: VHF
+    icon: mdi:radar
+    cards:
+      - type: entities
+        title: Latest
+        entities:
+          - entity: binary_sensor.vhf_radio_bridge
+            name: radio-mqtt (vhf)
+          - entity: sensor.vhf_last_aircraft_message
+            name: Aircraft
+          - entity: sensor.vhf_last_ship
+            name: Ship
+          - entity: sensor.vhf_last_aprs_station
+            name: APRS
 
-  - type: glance
-    title: Messages in the last hour
-    columns: 3
-    entities:
-      - entity: sensor.ka9q_radio_vhf_vdl2_frames_per_hour
-        name: VDL2 frames
-      - entity: sensor.ka9q_radio_vhf_aircraft_messages_per_hour
-        name: Aircraft
-      - entity: sensor.ka9q_radio_vhf_ais_messages_per_hour
-        name: AIS
-      - entity: sensor.ka9q_radio_vhf_aprs_packets_per_hour
-        name: APRS
-      - entity: sensor.ka9q_radio_vhf_iss_aprs_packets_per_hour
-        name: ISS
-      - entity: sensor.ka9q_radio_vhf_packet_frames_per_hour
-        name: Packet
+      - type: glance
+        title: Messages in the last hour
+        columns: 3
+        entities:
+          - entity: sensor.ka9q_radio_vhf_vdl2_frames_per_hour
+            name: VDL2 frames
+          - entity: sensor.ka9q_radio_vhf_aircraft_messages_per_hour
+            name: Aircraft
+          - entity: sensor.ka9q_radio_vhf_ais_messages_per_hour
+            name: AIS
+          - entity: sensor.ka9q_radio_vhf_aprs_packets_per_hour
+            name: APRS
+          - entity: sensor.ka9q_radio_vhf_iss_aprs_packets_per_hour
+            name: ISS
+          - entity: sensor.ka9q_radio_vhf_packet_frames_per_hour
+            name: Packet
 
-  - type: history-graph
-    title: Decoders through the day
-    hours_to_show: 48
-    entities:
-      - entity: sensor.ka9q_radio_vhf_aircraft_messages_per_hour
-        name: Aircraft
-      - entity: sensor.ka9q_radio_vhf_ais_messages_per_hour
-        name: AIS
-      - entity: sensor.ka9q_radio_vhf_aprs_packets_per_hour
-        name: APRS
+      - type: history-graph
+        title: Decoders through the day
+        hours_to_show: 48
+        entities:
+          - entity: sensor.ka9q_radio_vhf_aircraft_messages_per_hour
+            name: Aircraft
+          - entity: sensor.ka9q_radio_vhf_ais_messages_per_hour
+            name: AIS
+          - entity: sensor.ka9q_radio_vhf_aprs_packets_per_hour
+            name: APRS
 
-  # Ships and APRS stations from the GeoJSON integration (radio-mqtt
-  # --geojson): each a geo_location entity while it's within the
-  # integration's radius and heard in the last hour
-  - type: map
-    title: Ships and APRS stations
-    default_zoom: 9
-    theme_mode: auto
-    entities:
-      - zone.home
-    geo_location_sources:
-      - geo_json_events
+      # Ships and APRS stations from the GeoJSON integration (radio-mqtt
+      # --geojson): each a geo_location entity while it's within the
+      # integration's radius and heard in the last hour
+      - type: map
+        title: Ships and APRS stations
+        default_zoom: 9
+        theme_mode: auto
+        entities:
+          - zone.home
+        geo_location_sources:
+          - geo_json_events
 
-  # AIS-catcher's own map: ships with their tracks and details. Plain HTTP:
-  # a browser shows it only while Home Assistant is opened over HTTP too
-  # (on the home network, not through an HTTPS address)
-  - type: iframe
-    title: AIS-catcher
-    url: http://vhf:8100
-    aspect_ratio: 75%
+      # AIS-catcher's own map: ships with their tracks and details. Plain HTTP:
+      # a browser shows it only while Home Assistant is opened over HTTP too
+      # (on the home network, not through an HTTPS address)
+      - type: iframe
+        title: AIS-catcher
+        url: http://vhf:8100
+        aspect_ratio: 75%

@@ -104,10 +104,13 @@ Wolf: contrib/acars-vdl2.md, ais.md, aprs.md), from its own radio-mqtt
 
 - `vhf-package.yaml`: its bridge's status, the last aircraft message, ship
   and APRS station, and alerts for a decoder stopped and the bridge offline.
-  Copy it to `/config/packages/vhf.yaml`. Its topics are under `ka9q/vhf`:
-  change them if your host's name differs.
-- `vhf-dashboard.yaml`: a view, pasted under `views:` like
-  `radio-dashboard.yaml`. It has:
+  Copy it to `/config/packages/vhf.yaml` (packages on, as in "The
+  package"), check the configuration, then restart Home Assistant: until
+  then its entities aren't found. Its topics are under `ka9q/vhf`: change
+  them if your host's name differs.
+- `vhf-dashboard.yaml`: a whole dashboard, for a new dashboard's raw
+  configuration editor. For a tab of an existing one, paste only its view
+  (from `- path: vhf`) under that dashboard's `views:`. It has:
   - the latest of each kind
   - the decoders' hourly rates (sensors radio-mqtt announces itself)
   - a map of ships and APRS stations
