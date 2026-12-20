@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for radio-package.yaml's weather radio alert: its condition and
+"""Tests for radio_package.yaml's weather radio alert: its condition and
 messages rendered with Jinja2 (Home Assistant's template language; its few
 own functions here stand-ins: as_timestamp, now, timestamp_custom) over
 same messages as radio-mqtt sends them. Needs python3-jinja2 and
@@ -14,7 +14,7 @@ import jinja2
 import yaml
 
 class L(yaml.SafeLoader): pass
-d = yaml.load(open(Path(__file__).resolve().parent / "radio-package.yaml"), Loader=L)
+d = yaml.load(open(Path(__file__).resolve().parent / "radio_package.yaml"), Loader=L)
 auto = [a for a in d['automation'] if a['id'] == 'weather_radio_alert'][0]
 env = jinja2.Environment()
 env.globals['as_timestamp'] = lambda t: t.timestamp()

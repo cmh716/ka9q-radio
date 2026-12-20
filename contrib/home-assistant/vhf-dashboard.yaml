@@ -1,5 +1,5 @@
 # A Home Assistant dashboard view of the VHF receiver's data decoders:
-# vhf-package.yaml's entities, radio-mqtt's discovered rate sensors, the
+# vhf_package.yaml's entities, radio-mqtt's discovered rate sensors, the
 # GeoJSON map (radio-mqtt --geojson) and AIS-catcher's own web map. See
 # README.md ("The VHF decoders"). A whole dashboard: paste it into a new
 # dashboard's raw configuration editor. For a tab of an existing dashboard,

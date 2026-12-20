@@ -5,7 +5,7 @@ Assistant: sensors for calls, radio IDs and Morse callsigns, daily call
 counts per system, alerts, and a dashboard view. Home Assistant needs its
 MQTT integration, connected to the broker radio-mqtt publishes to.
 
-- `radio-package.yaml`: the sensors and automations, as a package.
+- `radio_package.yaml`: the sensors and automations, as a package.
 - `radio-dashboard.yaml`: a dashboard view of them.
 - `radio-package-test.py`: tests of the weather radio alert's templates (Jinja2).
 
@@ -18,7 +18,8 @@ MQTT integration, connected to the broker radio-mqtt publishes to.
      packages: !include_dir_named packages
    ```
 
-2. Copy `radio-package.yaml` to `/config/packages/radio.yaml`.
+2. Copy `radio_package.yaml` into `/config/packages/`. (The file's name
+   is the package's: Home Assistant refuses one with a hyphen.)
 3. Edit it for your receiver:
    - **Topics:** they're under `ka9q/uhf`, radio-mqtt's default
      `ka9q/<host>`. Change every `ka9q/uhf` if your prefix differs.
@@ -102,12 +103,11 @@ A second receiver's data decoders (dumpvdl2, acarsdec, AIS-catcher, Dire
 Wolf: contrib/acars-vdl2.md, ais.md, aprs.md), from its own radio-mqtt
 (radio-mqtt.md, "The data decoders"):
 
-- `vhf-package.yaml`: its bridge's status, the last aircraft message, ship
+- `vhf_package.yaml`: its bridge's status, the last aircraft message, ship
   and APRS station, and alerts for a decoder stopped and the bridge offline.
-  Copy it to `/config/packages/vhf.yaml` (packages on, as in "The
-  package"; the file's name is the package's, and a name with a hyphen,
-  such as `vhf-package.yaml`, is refused), check the configuration, then restart Home Assistant: until
-  then its entities aren't found. Its topics are under `ka9q/vhf`: change
+  Copy it into `/config/packages/` (packages on, as in "The package"),
+  check the configuration, then restart Home Assistant: until then its
+  entities aren't found. Its topics are under `ka9q/vhf`: change
   them if your host's name differs.
 - `vhf-dashboard.yaml`: a whole dashboard, for a new dashboard's raw
   configuration editor. For a tab of an existing one, paste only its view

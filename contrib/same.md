@@ -228,7 +228,7 @@ as it's sent, those past it marked `expired`. See
 
 ## 7. Home Assistant
 
-The package (`home-assistant/radio-package.yaml`; see
+The package (`home-assistant/radio_package.yaml`; see
 `home-assistant/README.md` to install it) adds:
 
 - `sensor.weather_radio_last_alert`: every alert heard, eg `Tornado
