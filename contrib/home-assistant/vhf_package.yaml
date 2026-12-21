@@ -87,7 +87,45 @@ template:
           longitude: "{{ trigger.payload_json.get('longitude') }}"
           speed: "{{ trigger.payload_json.get('speed') }}"
 
+  # APRS messages (radio-mqtt's aprs_message: messages and bulletins, not
+  # acks or telemetry)
+  - triggers:
+      - trigger: mqtt
+        topic: ka9q/vhf/aprs_message
+        value_template: "{{ value_json.kind in ['message', 'bulletin'] }}"
+        payload: "True"
+    sensor:
+      - name: VHF last APRS message
+        unique_id: vhf_last_aprs_message
+        icon: mdi:message-text
+        state: >-
+          {% set j = trigger.payload_json %}
+          {{- (j.source ~ ' to ' ~ j.addressee ~ ': ' ~ j.get('text', ''))[:250] }}
+        attributes:
+          source: "{{ trigger.payload_json.source }}"
+          addressee: "{{ trigger.payload_json.addressee }}"
+          text: "{{ trigger.payload_json.get('text') }}"
+          kind: "{{ trigger.payload_json.kind }}"
+          channel: "{{ trigger.payload_json.channel }}"
+          heard_via: "{{ trigger.payload_json.get('heard') }}"
+          igate: "{{ trigger.payload_json.get('via') }}"
+
 automation:
+  # An APRS message to your callsign (radio-mqtt --mycall sets to_me)
+  - alias: VHF APRS message to me
+    id: vhf_aprs_message_to_me
+    mode: queued
+    triggers:
+      - trigger: mqtt
+        topic: ka9q/vhf/aprs_message
+        value_template: "{{ value_json.get('to_me') == true and value_json.kind == 'message' }}"
+        payload: "True"
+    actions:
+      - action: notify.notify
+        data:
+          title: "APRS message from {{ trigger.payload_json.source }}"
+          message: "To {{ trigger.payload_json.addressee }}: {{ trigger.payload_json.get('text', '') }}"
+
   # A decoder stopped: its rate at 0 for 30 minutes while radio-mqtt is up.
   # (The entity IDs are Home Assistant's from the discovered sensors' names:
   # check them on the "ka9q-radio vhf" device's page.) The ISS and the

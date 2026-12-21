@@ -1253,6 +1253,111 @@ def direwolf_channel(path):
     return {'aprs': 'aprs', 'aprs-iss': 'iss'}.get(parts[-2] if len(parts) >= 2 else '', parts[-2])
 
 
+
+# --- APRS messages: from Dire Wolf's own output (its journal) ---
+# Its log has no addressee, and an ack's text is empty there; its packets as it
+# prints them have both: "[0.3] SRC>DEST,PATH:INFO". (Its "[ig>tx]" lines,
+# from APRS-IS, weren't heard, nor its own "[0H]" and "[0L]": left out.)
+DW_PACKET = re.compile(r'\[\d+(?:\.\d+){0,2}\] (.+)$')   # (received: [0.3]; not sent, [0H] [0L])
+APRS_HEADER = re.compile(r'([A-Za-z0-9/-]{1,9})>([^:]*):(.*)$')
+APRS_ALIAS = re.compile(r'(WIDE|TRACE|RELAY|TEMP|ECHO|GATE)\d*(-\d+)?$', re.I)
+APRS_NUMBER = re.compile(r'\{([A-Za-z0-9]{1,5})(?:\}[A-Za-z0-9]{0,5})?$')
+APRS_ACK = re.compile(r'(ack|rej)([A-Za-z0-9]{1,5})(?:\}[A-Za-z0-9]{0,5})?$')
+APRS_TELEMETRY = ('PARM.', 'UNIT.', 'EQNS.', 'BITS.')
+
+
+def aprs_heard(source, path):
+    """The station heard directly: the last digipeater that marked the path
+    (*), with ? when it's a generic alias's (WIDE2*: the call before it, as
+    Dire Wolf guesses); the source itself when none did"""
+    hops = path.split(',')[1:]
+    for i in range(len(hops) - 1, -1, -1):
+        if hops[i].endswith('*'):
+            h = hops[i][:-1]
+            if not APRS_ALIAS.match(h):
+                return h
+            return f'{hops[i - 1]}?' if i > 0 and not APRS_ALIAS.match(hops[i - 1]) else None
+    return source
+
+
+def aprs_message(line, channel, mycall=None):
+    """A Dire Wolf packet line, if it's an APRS message (also one an iGate put
+    on the air from APRS-IS: a third-party packet, its iGate in via), as an
+    aprs_message payload; None otherwise"""
+    m = DW_PACKET.match(line.strip())
+    h = APRS_HEADER.match(m.group(1)) if m else None
+    if not h:
+        return None
+    source, path, info = h.groups()
+    info = re.sub(r'(<0x0[da]>| )+$', '', info)   # (a trailing CR or LF, as Dire Wolf escapes them)
+    out = {'channel': channel}
+    _set(out, 'heard', aprs_heard(source, path))
+    if info.startswith('}'):
+        inner = APRS_HEADER.match(info[1:])
+        if not inner:
+            return None
+        out['via'] = source
+        source, _, info = inner.groups()
+    if len(info) < 11 or info[0] != ':' or info[10] != ':':
+        return None
+    addressee, text = info[1:10].strip(), info[11:]
+    if not addressee:
+        return None
+    out.update(source=source, addressee=addressee)
+    a = APRS_ACK.match(text)
+    if a:
+        out['kind'], out['number'] = a.group(1), a.group(2)
+    else:
+        n = APRS_NUMBER.search(text)
+        if n:
+            out['number'] = n.group(1)
+            text = text[:n.start()]
+        if addressee.upper().startswith(('BLN', 'NWS', 'SKY', 'CWA', 'BOM')):
+            out['kind'] = 'bulletin'
+        elif text.startswith(APRS_TELEMETRY):
+            out['kind'] = 'telemetry'
+        else:
+            out['kind'] = 'message'
+        out['text'] = text.rstrip()
+    if mycall:
+        out['to_me'] = addressee.upper().split('-')[0] == mycall.upper().split('-')[0]
+    return out
+
+
+class AprsMessages:
+    """APRS messages, each once: a message is heard again through each
+    digipeater, and again when it's retried (its copies within window
+    seconds dropped)"""
+
+    def __init__(self, mycall=None, window=600.0):
+        self.mycall = mycall
+        self.window = window
+        self.seen = {}
+
+    def line(self, line, channel, now):
+        p = aprs_message(line, channel, self.mycall)
+        if p is None:
+            return None
+        key = (p['source'], p['addressee'], p['kind'], p.get('number'), p.get('text'))
+        if now - self.seen.get(key, -math.inf) < self.window:
+            return None
+        self.seen[key] = now
+        if len(self.seen) > 2000:
+            self.seen = {k: t for k, t in self.seen.items() if now - t < self.window}
+        p['time'] = int(now)
+        return p
+
+
+def aprs_unit_channel(unit):
+    """A Dire Wolf unit's channel: aprs aprs, packet@iss iss, packet@145090
+    packet 145.090"""
+    if unit.startswith('packet@'):
+        n = unit[len('packet@'):]
+        if n == 'iss':
+            return 'iss'
+        return f'packet {n[:3]}.{n[3:]}' if n.isdigit() and len(n) == 6 else f'packet {n}'
+    return unit
+
 DECODER_LOGS = [('~/vdl2/vdl2_*.json', 'vdl2'), ('~/acars/acars-*.json', 'acars'), ('~/ais/ais_*.json', 'ais'),
                 ('~/aprs/*.log', 'direwolf'), ('~/aprs-iss/*.log', 'direwolf'), ('~/packet/*/*.log', 'direwolf')]
 
@@ -1400,8 +1505,9 @@ def serve_geojson(positions, host, port):
     return server
 
 
-def decoder_line(source, msg, path, now, emit, rates, positions=None):
-    """One decoder log line: its message emitted, its rate counted"""
+def decoder_line(source, msg, path, now, emit, rates, positions=None, messages=None):
+    """One decoder log line: its message emitted, its rate counted (aprsmsg:
+    a Dire Wolf journal line, path its channel)"""
     if source == 'vdl2':
         rates.count('vdl2', now)
         p = vdl2_message(msg)
@@ -1420,6 +1526,10 @@ def decoder_line(source, msg, path, now, emit, rates, positions=None):
             emit('ais', p)
             if positions is not None:
                 positions.ais(p, now)
+    elif source == 'aprsmsg':
+        p = messages.line(msg, path, now) if messages is not None else None
+        if p:
+            emit('aprs_message', p)
     elif source == 'direwolf':
         channel = direwolf_channel(path)
         p = direwolf_message(msg, channel)
@@ -1459,6 +1569,10 @@ def main(argv=None):
                          "Without HOST, on every interface, and without a password: 127.0.0.1:PORT to keep it in")
     ap.add_argument('--geojson-age', type=float, default=3600.0,
                     help='seconds a position stays in the GeoJSON after it was last heard (default 3600)')
+    ap.add_argument('--aprs-units', default='aprs,packet@iss',
+                    help="Dire Wolf's systemd units (user) whose output has APRS messages, comma-separated "
+                         "(with --decoders; default aprs,packet@iss; '' for none): aprs_message messages")
+    ap.add_argument('--mycall', help="your callsign: an APRS message to it (any SSID) has to_me true")
     ap.add_argument('--print', action='store_true', help='print the messages too')
     a = ap.parse_args(argv)
     host, _, port = a.broker.partition(':')
@@ -1521,15 +1635,26 @@ def main(argv=None):
         same_log = Path(os.path.expanduser(a.same))
         threading.Thread(target=follow_alerts, args=(same_log, 'same', alert_lines, cursors['same']), daemon=True).start()
     threading.Thread(target=alert_reader, args=(alert_lines, sender, prefix, cursors, a.print), daemon=True).start()
+    messages = None
     if a.decoders:
         threading.Thread(target=follow_glob, args=(DECODER_LOGS, q), daemon=True).start()
+        units = [u.strip() for u in (a.aprs_units or '').split(',') if u.strip()]
+        if units:
+            messages = AprsMessages(a.mycall)
+        for unit in units:
+            # (its packets with a message in them, or a third party's: "::")
+            threading.Thread(target=follow, args=(['journalctl', '--user', '-f', '-n', '0', '-o', 'json', '-u', unit,
+                                                   '-g', r'^\[[0-9][0-9.]*\] .*::'], f'aprsmsg:{aprs_unit_channel(unit)}', q),
+                             daemon=True).start()
     calls = Calls(emit)
     while True:
         try:
             source, t, msg, path = q.get(timeout=1)
-            if source in ('vdl2', 'acars', 'ais', 'direwolf'):
+            if source.startswith('aprsmsg:'):   # (journal lines: the channel in the source's name)
+                source, path = 'aprsmsg', source[len('aprsmsg:'):]
+            if source in ('vdl2', 'acars', 'ais', 'direwolf', 'aprsmsg'):
                 try:
-                    decoder_line(source, msg, path, t, emit, rates, positions)
+                    decoder_line(source, msg, path, t, emit, rates, positions, messages)
                 except Exception as e:   # (one odd record mustn't stop the bridge: skipped, said)
                     print(f'radio-mqtt: {path}: a line skipped ({type(e).__name__}: {e}): {msg[:200]!r}',
                           file=sys.stderr, flush=True)

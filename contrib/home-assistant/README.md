@@ -103,8 +103,9 @@ A second receiver's data decoders (dumpvdl2, acarsdec, AIS-catcher, Dire
 Wolf: contrib/acars-vdl2.md, ais.md, aprs.md), from its own radio-mqtt
 (radio-mqtt.md, "The data decoders"):
 
-- `vhf_package.yaml`: its bridge's status, the last aircraft message, ship
-  and APRS station, and alerts for a decoder stopped and the bridge offline.
+- `vhf_package.yaml`: its bridge's status, the last aircraft message, ship,
+  APRS station and APRS message, and alerts for a decoder stopped, the
+  bridge offline and an APRS message to you (radio-mqtt `--mycall`).
   Copy it into `/config/packages/` (packages on, as in "The package"),
   check the configuration, then restart Home Assistant: until then its
   entities aren't found. Its topics are under `ka9q/vhf`: change

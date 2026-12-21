@@ -24,6 +24,8 @@ views:
             name: Ship
           - entity: sensor.vhf_last_aprs_station
             name: APRS
+          - entity: sensor.vhf_last_aprs_message
+            name: APRS message
 
       - type: glance
         title: Messages in the last hour

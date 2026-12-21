@@ -1057,6 +1057,40 @@ pos3.aprs({'source': 'ais-7', 'latitude': 42.2, 'longitude': -78.2}, 10.0)
 pos3.aprs({'source': 'aprs-ais-7', 'latitude': 42.3, 'longitude': -78.3}, 10.0)
 check(set(pos3.points) == {'ais-7', 'aprs-ais-7', 'aprs-aprs-ais-7'}, f'an APRS name like a ship\'s ID kept apart ({sorted(pos3.points)})')
 
+# APRS messages, from Dire Wolf's journal lines
+d = rm.aprs_message('[0.2] VE3SKH-1>APSTKA,VE3RSB,WIDE1,W2KCH-2,WIDE2*::OTA      :@K0AJG-7 Good evening!{66', 'aprs')
+check(d == {'channel': 'aprs', 'heard': 'W2KCH-2?', 'source': 'VE3SKH-1', 'addressee': 'OTA', 'number': '66',
+            'kind': 'message', 'text': '@K0AJG-7 Good evening!'}, f'aprs message: its parts, the digipeater guessed ({d})')
+d = rm.aprs_message('[0.3] N3TJJ-7>APMI06,K2ILH-2*:}SMS>APOSMS,TCPIP,N3TJJ-7*::KD3EKI-7 :ack2', 'iss', 'kd3eki')
+check(d == {'channel': 'iss', 'heard': 'K2ILH-2', 'via': 'N3TJJ-7', 'source': 'SMS', 'addressee': 'KD3EKI-7',
+            'kind': 'ack', 'number': '2', 'to_me': True}, f'aprs message: a third party\'s ack, to me (any SSID) ({d})')
+d = rm.aprs_message('[0.2] KB2HSH>CQ::OTA      :CHASE KK7QZI<0x0d>', 'aprs', 'KC9ZZZ')
+check(d is not None and d['heard'] == 'KB2HSH' and d['text'] == 'CHASE KK7QZI' and 'number' not in d
+      and d['to_me'] is False, f'aprs message: heard directly, no number, its CR gone ({d})')
+d = rm.aprs_message('[0.2] W2X>APRS::W2X      :PARM.Volts,Temp{4}AB', 'aprs')
+check(d['kind'] == 'telemetry' and d['number'] == '4' and d['text'] == 'PARM.Volts,Temp', f'aprs message: telemetry ({d})')
+check([rm.aprs_message(f'[0.2] W2X>APRS::{a:9}:Net tonight', 'aprs')['kind'] for a in ('BLN1', 'NWS-WARN', 'SKYBUF', 'CWABUF')]
+      == ['bulletin'] * 4, 'aprs message: bulletins, weather ones too')
+d = rm.aprs_message('[0.2.1] W2X>APRS::W2Y      :a <0x41> kept<0x0d>', 'aprs')
+check(d is not None and d['text'] == 'a <0x41> kept', f'aprs message: a slice\'s, only the CR at its end gone ({d})')
+check([rm.aprs_message(x, 'aprs') for x in (
+    '[0.2] VE3GXV>BEACON,K2ILH-2*:!4335.12N/07938.98W-PHG4130',          # (a position)
+    '[ig>tx] OTA>APZ100,TCPIP*,qAC,T2RDU::VE3SKH-1 :ack66',               # (from APRS-IS, not heard)
+    '[0H] KC9ZZZ>APRS::OTA      :sent, not heard', '[0L] KC9ZZZ>APRS::OTA      :sent',
+    '[0.2] W2X>APRS::         :nobody', '[0.2] W2X>APRS::SHORT:x', '[0.2] W2X>APRS:}garbled', 'Digipeater WIDE2')]
+      == [None] * 8, 'aprs message: the rest left out')
+check([rm.aprs_unit_channel(u) for u in ('aprs', 'packet@iss', 'packet@145090')] == ['aprs', 'iss', 'packet 145.090'],
+      'aprs message: channels from units')
+am = rm.AprsMessages()
+line = '[0.2] KB2HSH>CQ,K2ILH-2*::OTA      :hello{1'
+got = [am.line(line, 'aprs', 0.0), am.line(line.replace('K2ILH-2*', 'W2KCH-2*'), 'aprs', 5.0), am.line(line, 'aprs', 700.0)]
+check(got[0] is not None and got[1] is None and got[2] is not None and got[0]['time'] == 0 and 'to_me' not in got[0],
+      'aprs messages: each once, the digipeaters\' copies dropped, again after the window')
+out_m = []
+rm.decoder_line('aprsmsg', line, 'aprs', 10.0, lambda k, p: out_m.append((k, p['text'])),
+                rm.Rates(lambda t, x: None, 'p', 'h'), None, rm.AprsMessages())
+check(out_m == [('aprs_message', 'hello')], f'decoder lines: an aprs message emitted ({out_m})')
+
 # Sender: a retained message sent retained
 class RetainMqtt(FakeMqtt):
     def publish(self, topic, payload, retain=False, qos=0, prepare=None):

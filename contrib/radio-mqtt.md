@@ -31,6 +31,7 @@ Under `ka9q/<host>/` (`--prefix` to change), each a JSON object:
 | `acars` | an aircraft message: from acarsdec, or a VDL2 frame carrying ACARS from dumpvdl2 (the link's own frames aren't sent) | `via` (acars, vdl2), `frequency` (MHz), `tail`, `flight`, `label`, `text`, `aircraft` (VDL2: its ICAO address), `level` (dBFS), `time` |
 | `ais` | an AIS message (AIS-catcher) | `mmsi`, `type` (the message's), `shipname`, `callsign`, `shiptype_text`, `destination`, `lat`, `lon`, `speed` (knots), `course`, `heading`, `status_text`, `country`, `level`, `time`: those it has (a position report has no name, a static report no position) |
 | `aprs` | an APRS packet (Dire Wolf: the 144.390 iGate's, the ISS's) | `channel` (aprs, iss), `source`, `heard` (the station it came from directly: a digipeater, or itself), `name`, `symbol`, `latitude`, `longitude`, `speed`, `course`, `altitude`, `frequency` (one it gives), `status`, `comment`, `level` (Dire Wolf's audio level), `time` |
+| `aprs_message` | an APRS message heard (Dire Wolf's own output, `--aprs-units`), once: not again for its copies through other digipeaters or its retries within 10 minutes | `channel` (aprs, iss), `source`, `addressee`, `kind` (message, ack, rej, bulletin, telemetry), `text` (none for an ack or rej), `number` (the message's: an ack's is the one it acknowledges), `heard` (the digipeater, `?` when Dire Wolf's guess, or the source), `via` (the iGate that put an APRS-IS message on the air), `to_me` (with `--mycall`: addressed to your callsign, any SSID), `time` |
 | `packet` | a frame on another packet channel (Dire Wolf, packet@.service) | as `aprs`; `channel` (`packet 145.090`) |
 | `rates` | every minute (retained) | each decoder's messages in the last hour: `vdl2` (every frame), `aircraft` (`acars` messages), `ais`, `aprs`, `iss`, `packet`; `time` |
 | `status` | `online` (retained); `offline` when the bridge goes (the broker sends it) | |
@@ -99,6 +100,14 @@ logs where they keep them:
 - Dire Wolf: `~/aprs`, `~/aprs-iss` and `~/packet/*`, each `*.log`
 
 (contrib/acars-vdl2.md, ais.md and aprs.md set these up.)
+
+APRS messages come from Dire Wolf's own output instead: its log has no
+addressee, and an ack's number isn't in it. radio-mqtt follows the journals
+of the units in `--aprs-units` (default `aprs,packet@iss`), each Dire Wolf's
+lines with a message in them. With `--mycall` your callsign, a message to it
+has `to_me` true: an alert's trigger (contrib/home-assistant/vhf_package.yaml).
+Messages from APRS-IS that Dire Wolf would put on the air (its `[ig>tx]`
+lines) weren't heard, and aren't sent.
 
 Each decoder begins a new file every day. radio-mqtt looks for new files
 every few seconds and reads a new one from its start. A file already there
