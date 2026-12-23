@@ -29,6 +29,13 @@ static void spawn(char *const argv[]);
 extern char **environ;
 
 int avahi_start(char const *service_name,char const *service_type,int const service_port,char const *dns_name,uint32_t address,char const *description){
+  if(service_name == NULL || service_type == NULL || dns_name == NULL){
+    fprintf(stderr,"avahi_start: no %s given; not advertised\n",
+	    service_name == NULL ? "service name" : service_type == NULL ? "service type" : "DNS name");
+    return -1;
+  }
+  if(description == NULL)
+    description = "";
   int pid = getpid(); // Advertise our pid, not the publisher's
   if(Static_avahi){
     // Just put in /etc/avahi/services
@@ -41,7 +48,7 @@ int avahi_start(char const *service_name,char const *service_type,int const serv
     snprintf(host_string,sizeof host_string,"--host=%s",dns_name);
     char pid_string[32];
     snprintf(pid_string,sizeof pid_string,"pid=%d",pid);
-    char hostname[sysconf(_SC_HOST_NAME_MAX) + 1];
+    char hostname[256]; // fixed: sysconf(_SC_HOST_NAME_MAX) can be -1; POSIX host names are at most 255 bytes
     if(gethostname(hostname,sizeof hostname) != 0)
       hostname[0] = '\0';
     hostname[sizeof hostname - 1] = '\0';
@@ -101,8 +108,10 @@ int avahi_publish_service(char const *service_name, char const *service_type, ch
     FREE(sanitized_name);
     return -1;
   }
-  char hostname[sysconf(_SC_HOST_NAME_MAX)];
-  gethostname(hostname,sizeof(hostname));
+  char hostname[256];
+  if(gethostname(hostname,sizeof hostname) != 0)
+    hostname[0] = '\0';
+  hostname[sizeof hostname - 1] = '\0';
 
   fputs("<service-group>\n",fp);
   fprintf(fp,"<name>%s</name>\n",service_name);
